@@ -125,6 +125,7 @@ func main() {
 		log.Fatalf("celeris: %v", err)
 	}
 	// gc-option:end
+	_ = gcPercent // BISECT: this celeris commit has no Config.GCPercent
 	srv := celeris.New(celeris.Config{
 		Addr:            *bind,
 		Engine:          spec.engineType,
@@ -135,7 +136,6 @@ func main() {
 		IdleTimeout:     120 * time.Second,
 		ShutdownTimeout: 10 * time.Second,
 		// gc-option:begin
-		GCPercent: gcPercent,
 		Workers:   workers,
 		// gc-option:end
 	})
