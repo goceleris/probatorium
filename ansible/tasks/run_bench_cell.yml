@@ -198,6 +198,32 @@
   changed_when: false
   when: inventory_hostname == bench_target
 
+# ---------- SCRZ-D1 capture (validator V6 inputs): read-only, SUT host only, OUTSIDE every measurement window ----------
+# scrz-validate.py V6 reads two things per column dir that this file did not write on main: rule-inputs.pre (the `== boot_id` line: one boot id for the
+# whole run) and cell.start.txt / cell.end.txt (the `== irq` rows of /proc/interrupts: the i40e TxRx vector totals, a counter that restarts at 0 on a
+# reboot: the --floor-sum check, amd64). This task is the START half: it runs before the server starts, reads two procfs files and writes two small files
+# (a few ms, no loadgen traffic yet). The END half is the task after the runner. Best effort: never fails the column.
+- name: "{{ cell.1 }} run={{ cell.0 }} | capture boot id + NIC interrupt rows before the server starts (V6 inputs, read-only)"
+  ansible.builtin.shell: |
+    d={{ cell_dir }}
+    {
+      echo "== rule-inputs.pre $(date +%s.%N)"
+      echo "== boot_id"; cat /proc/sys/kernel/random/boot_id 2>&1
+      echo "== end of rule-inputs.pre"
+    } > $d/rule-inputs.pre 2>&1
+    {
+      echo "== $(date +%s.%N)"
+      echo "== irq"; grep -E "enp|IPI0|IPI1" /proc/interrupts
+      echo "== irq effective_affinity_list smp_affinity_list"
+      echo "== end of snapshot start"
+    } > $d/cell.start.txt 2>&1
+    true
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false
+  when: inventory_hostname == bench_target
+
 - name: "{{ cell.1 }} run={{ cell.0 }} | start competitor server in background"
   # Root ONLY for the celeris SUT — see the privilege-gate fact above.
   become: "{{ cell_needs_root | bool }}"
@@ -620,6 +646,25 @@
     - inventory_hostname == "msa2-client"
     - hostvars[bench_target].cell_bound | default(false) | bool
     - (runner_run.rc | default(0)) != 0
+
+# SCRZ-D1 capture, END half (see the task before the server start): after the runner returned, before any teardown; read-only, SUT host only.
+- name: "{{ cell.1 }} run={{ cell.0 }} | capture NIC interrupt rows after the runner (V6 input, read-only)"
+  ansible.builtin.shell: |
+    d={{ cell_dir }}
+    {
+      echo "== $(date +%s.%N)"
+      echo "== irq"; grep -E "enp|IPI0|IPI1" /proc/interrupts
+      echo "== irq effective_affinity_list smp_affinity_list"
+      echo "== end of snapshot end"
+    } > $d/cell.end.txt 2>&1
+    true
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false
+  when:
+    - inventory_hostname == bench_target
+    - cell_bound | default(false) | bool
 
 # ---------- teardown for this cell ----------
 - name: "{{ cell.1 }} run={{ cell.0 }} | stop mpstat sampler (loadgen side)"
