@@ -92,6 +92,7 @@ var clientLoadTable = map[string]ClientLoad{
 	"driver-mc-multiget":    LoadLight, // 96k | 25k rps
 	"driver-mc-set":         LoadLight, // 130k | 29k rps
 	"driver-pg-read":        LoadLight, // 82k | 20k rps
+	"driver-pgsql-read":     LoadLight, // SCRZ-D1: database/sql twin of driver-pg-read (same hot row; not measured, classified like it)
 	"driver-pg-read-range":  LoadLight, // 54k | 16k rps, 1.4 | 0.4 Gbit/s
 	"driver-pg-update-tx":   LoadLight, // 10k | 2k rps
 	"driver-pg-write":       LoadLight, // 92k | 22k rps

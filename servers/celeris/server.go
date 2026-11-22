@@ -118,6 +118,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("celeris: %v", err)
 	}
+	// Opt-in loop count (celeris#1301 A/B, same block: see workers_env.go): unset leaves Config.Workers
+	// 0, the library default, so the process is exactly as before.
+	workers, err := workersFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("celeris: %v", err)
+	}
 	// gc-option:end
 	srv := celeris.New(celeris.Config{
 		Addr:            *bind,
@@ -130,6 +136,7 @@ func main() {
 		ShutdownTimeout: 10 * time.Second,
 		// gc-option:begin
 		GCPercent: gcPercent,
+		Workers:   workers,
 		// gc-option:end
 	})
 	registerRoutes(srv)
