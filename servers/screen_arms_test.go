@@ -37,8 +37,16 @@ func TestScreenArms(t *testing.T) {
 			if a.Baseline {
 				t.Errorf("%s is Baseline: invisible with baseline=false", n)
 			}
-			if a.Engine != m.Engine || a.Capabilities != m.Capabilities || a.Category != m.Category || len(a.SUTEnv) != 0 {
-				t.Errorf("%s: engine/capabilities/category/env differ from main", n)
+			// BP direct test: only A2 (-vmain) carries a column env, SO_BUSY_POLL on at 50 us (the Config field, same binary); A1 B1 B2 none.
+			wantEnv := 0
+			if i == 3 {
+				wantEnv = 1
+			}
+			if a.Engine != m.Engine || a.Capabilities != m.Capabilities || a.Category != m.Category || len(a.SUTEnv) != wantEnv {
+				t.Errorf("%s: engine/capabilities/category differ from main, or SUTEnv %v (want %d entries, only A2 has one)", n, a.SUTEnv, wantEnv)
+			}
+			if i == 3 && a.SUTEnv["PROBATORIUM_CELERIS_BUSY_POLL_US"] != "50" {
+				t.Errorf("%s: A2 must carry PROBATORIUM_CELERIS_BUSY_POLL_US=50, got %v", n, a.SUTEnv)
 			}
 			wantB := i == 1 || i == 2
 			gb, _ := a.Bin.(GoBinary)

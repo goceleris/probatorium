@@ -124,6 +124,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("celeris: %v", err)
 	}
+	// Opt-in SO_BUSY_POLL (celeris#1227, BP direct test, see busypoll_env.go): unset leaves
+	// Config.SocketBusyPoll 0, the library default (off), so the process is exactly as before.
+	busyPoll, err := busyPollFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("celeris: %v", err)
+	}
+	log.Printf("celeris: Config.SocketBusyPoll=%v (%s=%q)", busyPoll, busyPollEnv, os.Getenv(busyPollEnv))
 	// gc-option:end
 	srv := celeris.New(celeris.Config{
 		Addr:            *bind,
@@ -137,6 +144,8 @@ func main() {
 		// gc-option:begin
 		GCPercent: gcPercent,
 		Workers:   workers,
+		// SocketBusyPoll is the one field the BP direct test moves (A2 only, via the column's SUTEnv).
+		SocketBusyPoll: busyPoll,
 		// gc-option:end
 	})
 	registerRoutes(srv)

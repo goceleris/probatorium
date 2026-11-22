@@ -35,6 +35,10 @@ func init() {
 		}
 		x := a
 		x.Name = n + "-vmain"
+		// BP DIRECT TEST (celeris#1227, same source one Config field apart): A2 is the SAME servers/celeris binary and -engine as <E>
+		// (A1) with Config.SocketBusyPoll = 50 us, given by the column's own SUTEnv (servers/celeris/busypoll_env.go); A1 leaves the
+		// variable unset, so Config.SocketBusyPoll stays 0 (the library default, off). v1.5.11 (B1 B2) busy-polls at 50 us unconditionally.
+		x.SUTEnv = map[string]string{"PROBATORIUM_CELERIS_BUSY_POLL_US": "50"}
 		Registry[x.Name] = x
 		// PAIRED READ (celeris#1301): a fifth column per engine, the SAME servers/celeris binary and -engine as <E> with
 		// the loop reserve opted out (Config.Workers = runtime.GOMAXPROCS(0), servers/celeris/workers_env.go). "-wgomaxprocs"
