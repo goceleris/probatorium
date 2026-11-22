@@ -1,3 +1,5 @@
+//go:build ignore_gcpercent_bisect
+
 package main
 
 import (
