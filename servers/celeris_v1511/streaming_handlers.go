@@ -84,7 +84,8 @@ func mountStreamingHandlers(srv *celeris.Server, lifetime context.Context) *stre
 	// registers the connection as a broadcast receiver and parks until the peer
 	// (or the engine) closes it.
 	srv.GET("/ws", celerisws.New(celerisws.Config{
-		Handler: func(c *celerisws.Conn) {
+		// profWrap (cpuprofile.go) returns the handler unchanged unless PROBATORIUM_CELERIS_CPUPROFILE=1.
+		Handler: profWrap(func(c *celerisws.Conn) {
 			switch c.Query("mode") {
 			case streamModeWSHub:
 				unreg := hub.Register(c)
@@ -96,7 +97,7 @@ func mountStreamingHandlers(srv *celeris.Server, lifetime context.Context) *stre
 			default: // streamModeWSEcho or unset
 				echoLoop(c)
 			}
-		},
+		}),
 	}))
 
 	// SSE: every subscriber joins the shared broker and drains until its
