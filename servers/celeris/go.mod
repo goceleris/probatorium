@@ -1,9 +1,9 @@
 module github.com/goceleris/probatorium/servers/celeris
 
-go 1.27.3
+go 1.27.4
 
 require (
-	github.com/goceleris/celeris v1.5.12-0.20261120120335-fe2b5be71ebc
+	github.com/goceleris/celeris v1.5.12-0.20261130223425-1aed38fac450
 	github.com/goceleris/probatorium v0.0.0-00010101000000-000000000000
 )
 

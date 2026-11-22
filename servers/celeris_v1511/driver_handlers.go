@@ -33,6 +33,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"strconv"
@@ -97,6 +98,7 @@ func envOr(key, def string) string {
 // driverClients are the lazily-opened, process-lifetime backend handles.
 type driverClients struct {
 	pg    *postgres.Pool
+	pgsql *sql.DB // SCRZ-D1: database/sql handle (sql.Open(postgres.DriverName, dsn)), the default a database/sql user gets
 	redis *redis.Client
 	mc    *memcached.Client
 }
@@ -120,6 +122,20 @@ func mountDriverHandlers(srv *celeris.Server) *driverClients {
 			postgres.WithEngine(srv),
 		); err == nil {
 			c.pg = pool
+		}
+	}
+
+	// SCRZ-D1: the database/sql handle, opened the way a user opens it
+	// (sql.Open with the registered driver name; no WithEngine, no
+	// WithStreaming, so each build gets its own default). The caps mirror the
+	// Pool's 16; SetMaxIdleConns(16) keeps the conns (the database/sql
+	// default of 2 would churn them). sql.Open does not dial: a bad DSN or an
+	// unreachable server answers 503 on the first call.
+	if cfg.pgDSN != "" {
+		if db, err := sql.Open(postgres.DriverName, cfg.pgDSN); err == nil {
+			db.SetMaxOpenConns(16)
+			db.SetMaxIdleConns(16)
+			c.pgsql = db
 		}
 	}
 
@@ -148,6 +164,7 @@ func mountDriverHandlers(srv *celeris.Server) *driverClients {
 	}
 
 	srv.GET("/db/user/:id", c.dbUserHandler).Async()
+	srv.GET("/db/sql/user/:id", c.dbSQLUserHandler).Async()
 	srv.GET("/cache/:key", c.cacheHandler).Async()
 	srv.GET("/mc/:key", c.mcHandler).Async()
 
@@ -180,6 +197,30 @@ func (c *driverClients) dbUserHandler(ctx *celeris.Context) error {
 	defer cancel()
 	var row userRow
 	qerr := c.pg.QueryRow(qctx,
+		"SELECT id, name, email, score FROM users WHERE id=$1", id,
+	).Scan(&row.ID, &row.Name, &row.Email, &row.Score)
+	if qerr != nil {
+		return ctx.AbortWithStatus(503)
+	}
+	return ctx.JSON(200, row)
+}
+
+// dbSQLUserHandler serves GET /db/sql/user/:id (driver-pgsql-read): the same
+// SELECT as dbUserHandler through database/sql. The statement context is
+// WithTimeout like every other handler (a context that can end, as a real
+// handler's is). nil handle / query error -> 503; bad id -> 400.
+func (c *driverClients) dbSQLUserHandler(ctx *celeris.Context) error {
+	if c.pgsql == nil {
+		return ctx.AbortWithStatus(503)
+	}
+	id, err := strconv.Atoi(ctx.Param("id"))
+	if err != nil {
+		return ctx.AbortWithStatus(400)
+	}
+	qctx, cancel := context.WithTimeout(ctx.Context(), 5*time.Second)
+	defer cancel()
+	var row userRow
+	qerr := c.pgsql.QueryRowContext(qctx,
 		"SELECT id, name, email, score FROM users WHERE id=$1", id,
 	).Scan(&row.ID, &row.Name, &row.Email, &row.Score)
 	if qerr != nil {
@@ -430,6 +471,9 @@ func (c *driverClients) close() {
 	}
 	if c.pg != nil {
 		_ = c.pg.Close()
+	}
+	if c.pgsql != nil {
+		_ = c.pgsql.Close()
 	}
 	if c.redis != nil {
 		_ = c.redis.Close()
