@@ -155,6 +155,7 @@ func main() {
 		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 		<-sig
 		log.Printf("celeris: signal received, shutting down")
+		profileStop() // cpuprofile.go: ends the window (counters, CPU profile) when PROBATORIUM_CELERIS_COUNTERS=1 or _CPUPROFILE=1, else returns at once
 		stopDebugVars()
 		cancelLifetime()
 		streaming.close()

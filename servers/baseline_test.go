@@ -130,9 +130,9 @@ func TestBaselineColumnsMirrorTheirMainTwin(t *testing.T) {
 			t.Errorf("%s: SUTEnv %v: the baseline must run with the environment of its twin", n, a.SUTEnv)
 		}
 	}
-	// Every main celeris loop-engine column has a baseline twin except std.
+	// Every main celeris loop-engine column has a baseline twin except std (the base column and the PROF3 std-h1 columns celeris-std-h1-zq7s*).
 	for n, a := range servers.Registry {
-		if a.Category != "celeris" || n == "celeris-std-h1" {
+		if a.Category != "celeris" || a.Engine == "std-h1" {
 			continue
 		}
 		if _, ok := servers.Registry[servers.BaselineName(a.Engine)]; !ok {
