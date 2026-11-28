@@ -84,6 +84,12 @@ on:
         type: string
         required: false
         default: "10"
+      firstreq_new:
+        description: "The build stage b's first-request cell on an empty server sets against the OLD 4 ms build: main (default, as in every run so far) or head (the head sha merged with main: use it to read a pull request's head against the old wait before it merges)."
+        type: choice
+        options: [main, head]
+        required: false
+        default: main
       max_load:
         description: "load1 above which a cell waits (60 s) and then runs forced (recorded); the job refuses to start at all above it after 180 s. A quiet host sits near 0."
         type: string
@@ -384,6 +390,7 @@ jobs:
       dry: ${{ needs.plan.outputs.dry == 'true' }}
       passes: ${{ inputs.passes }}
       pairs: ${{ inputs.pairs }}
+      firstreq_new: ${{ inputs.firstreq_new }}
       max_load: ${{ inputs.max_load }}
       server_cpus: ${{ inputs.server_cpus }}
       client_cpus: ${{ inputs.client_cpus }}

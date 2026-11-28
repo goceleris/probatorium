@@ -175,5 +175,30 @@ class Decision(unittest.TestCase):
         self.assertTrue(reader.gt(2.00 - 1.90, 0.05))
 
 
+class FirstRequestEmpty(unittest.TestCase):
+    """The empty-server first-request table pits the old 4 ms build against main, or against the head when the run asked for it."""
+
+    def _dir(self, new):
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        for pair, (a, b) in enumerate([(690, 700), (680, 760), (700, 690)], start=1):
+            for variant, med in (("old", a), (new, b)):
+                with open(os.path.join(d, "epoll-p%d-%s.txt" % (pair, variant)), "w") as f:
+                    f.write("FIRST engine=epoll workers=0 cpus=4 idle=2s n=8 min=500\u00b5s median=%d\u00b5s max=900\u00b5s\n" % med)
+        return d
+
+    def test_main_is_the_default(self):
+        out = "\n".join(reader.empty_tables(self._dir("main")))
+        self.assertIn("against main (B)", out)
+        self.assertIn("old -> main", out)
+
+    def test_head_is_read_when_the_run_has_head_cells(self):
+        out = "\n".join(reader.empty_tables(self._dir("head")))
+        self.assertIn("against the head (B)", out)
+        self.assertIn("old -> head", out)
+        self.assertNotIn("old -> main", out)
+        self.assertIn("epoll", out)
+
+
 if __name__ == "__main__":
     unittest.main()
