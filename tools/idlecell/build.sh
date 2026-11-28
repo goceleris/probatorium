@@ -10,6 +10,7 @@
 #   head-aw    head, plus patch/head-aw.patch (walk at every tick)      idlehold-server-head-aw
 #   main-skip  main, plus patch/main-skip.patch (walk once a second)    idlehold-server-main-skip
 #   old        <old sha> (the pre-#1474 4 ms idle wait)                 idlecost-old
+#   (idlecost-head is built from the merged head tree too: the first-request cell on an empty server can pit old against head)
 # and idleclient (the holder of the idle connections; no celeris code).
 # Every binary's sha256, every commit and tree, the patches' sha256 and the Go version go to BUILD-INFO.txt.
 # No removal anywhere: the output and work directories are new.
@@ -86,6 +87,7 @@ build() { # arm pkg out-name
 for v in main head head-aw main-skip; do build "$v" server "idlehold-server-$v"; done
 build main idlecost idlecost-main
 build old idlecost idlecost-old
+build head idlecost idlecost-head
 build main client idleclient
 (cd "$out/bin" && sha256sum -- * >"$out/SHA256SUMS")
 say "binaries (sha256):"

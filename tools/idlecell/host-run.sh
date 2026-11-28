@@ -17,7 +17,8 @@
 # and no other cluster workflow (they all hold matrix-tier-cluster, and the guard refused to start while one ran).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-: "${IC_BIN:?}" "${IC_OUT:?}" "${IC_PASSES:=3}" "${IC_PAIRS:=10}" "${IC_DRY:=false}"
+: "${IC_BIN:?}" "${IC_OUT:?}" "${IC_PASSES:=3}" "${IC_PAIRS:=10}" "${IC_DRY:=false}" "${IC_FR_NEW:=main}"
+case "$IC_FR_NEW" in main | head) ;; *) echo "IC_FR_NEW must be main or head, got: $IC_FR_NEW" >&2; exit 2 ;; esac
 mkdir -p "$IC_OUT/facts"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
@@ -323,7 +324,7 @@ cmd_stage_b() {
 	local eng k a b
 	for eng in $B1_ENGINES; do
 		for k in $(seq 1 "$PAIRS"); do
-			if [ $((k % 2)) = 1 ]; then a=old b=main; else a=main b=old; fi
+			if [ $((k % 2)) = 1 ]; then a=old b=$IC_FR_NEW; else a=$IC_FR_NEW b=old; fi
 			echo "== b1 $eng pair $k: $a then $b"
 			run_empty "$eng" "$a" "$k"
 			run_empty "$eng" "$b" "$k"

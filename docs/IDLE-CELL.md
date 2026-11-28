@@ -21,6 +21,8 @@ gh workflow run idle-cell-baremetal.yml --repo goceleris/probatorium --ref main 
 gh workflow run idle-cell-baremetal.yml --repo goceleris/probatorium --ref main -f mode=run -f host=both -f stages=a,b,c -f reason="#1485 bare-metal cells"
 ```
 
+To read a pull request's head against the old 4 ms wait on an empty server before it merges, pass `-f firstreq_new=head` (with `-f celeris_head_sha=<the head sha>` and `-f stages=b`): stage b's first-request cell on an empty server then sets the old build against the head (merged with main) instead of main, and the table says so. The default, `main`, is unchanged.
+
 Two separate `run` dispatches (one per host) SERIALISE: the second one's guard refuses while the first holds the group (it counts as a holder), so dispatch the
 second only when the first has ended, or use `host=both` (one dispatch, one group hold, the two host jobs in parallel on distinct hosts). A `dry-run` or `run` dispatched while another cluster
 run is going (FWKXF2 included) is simply refused: the run is red at `pre-guard`, nothing is built, nothing is queued; `guard-probe` is the green demonstration of that refusal.

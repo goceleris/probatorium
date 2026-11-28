@@ -37,6 +37,10 @@ on:
       pairs:
         type: string
         required: true
+      firstreq_new:
+        type: string
+        required: false
+        default: main
       max_load:
         type: string
         required: true
@@ -146,6 +150,7 @@ jobs:
           IN_DRY: ${{ inputs.dry }}
           IN_PASSES: ${{ inputs.passes }}
           IN_PAIRS: ${{ inputs.pairs }}
+          IN_FRNEW: ${{ inputs.firstreq_new }}
           IN_MAXLOAD: ${{ inputs.max_load }}
           IN_SCPUS: ${{ inputs.server_cpus }}
           IN_CCPUS: ${{ inputs.client_cpus }}
@@ -161,6 +166,7 @@ jobs:
             echo "IC_DRY=$IN_DRY"
             echo "IC_PASSES=$IN_PASSES"
             echo "IC_PAIRS=$IN_PAIRS"
+            echo "IC_FR_NEW=${IN_FRNEW:-main}"
             echo "IC_MAXLOAD=$IN_MAXLOAD"
             echo "IC_SERVER_CPUS=$IN_SCPUS"
             echo "IC_CLIENT_CPUS=$IN_CCPUS"

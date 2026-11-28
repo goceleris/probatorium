@@ -537,7 +537,9 @@ FR_HEAD = ["| pairs | A -> B | median of per-run medians | paired difference B-A
 
 def empty_tables(d):
     idx = read_index(d)
-    out = ["### First request after a 2 s gap, empty server: the OLD 4 ms build (A) against main (B)\n"]
+    # the build set against the old one: "main" (the default), or "head" when the run asked for it (firstreq_new=head)
+    new = "head" if glob.glob(os.path.join(d, "*-p*-head.txt")) else "main"
+    out = ["### First request after a 2 s gap, empty server: the OLD 4 ms build (A) against %s (B)\n" % ("the head" if new == "head" else "main")]
     engines = sorted({re.match(r"(.+)-p\d+-", os.path.basename(f)).group(1) for f in glob.glob(os.path.join(d, "*-p*-*.txt")) if re.match(r".+-p\d+-", os.path.basename(f))},
                      key=lambda e: ("epoll", "iouring", "adaptive").index(e) if e in ("epoll", "iouring", "adaptive") else 9)
     if not engines:
@@ -549,12 +551,12 @@ def empty_tables(d):
         pairs = sorted({int(re.match(r".+-p(\d+)-", os.path.basename(f)).group(1)) for f in glob.glob(os.path.join(d, e + "-p*-*.txt"))})
         for p in pairs:
             a = first_lines(os.path.join(d, "%s-p%d-old.txt" % (e, p))).get("2s")
-            b = first_lines(os.path.join(d, "%s-p%d-main.txt" % (e, p))).get("2s")
+            b = first_lines(os.path.join(d, "%s-p%d-%s.txt" % (e, p, new))).get("2s")
             if a and b and a[0] is not None and b[0] is not None:
                 rows.append((p, a[0], b[0], a[1] or 0, b[1] or 0))
             else:
                 skipped.append("%s pair %d" % (e, p))
-        for line in paired(rows, "old", "main"):
+        for line in paired(rows, "old", new):
             out.append("| %s %s" % (e, line[0:] if line.startswith("(") else line))
     if skipped:
         out.append("\nPairs without both runs (failed, skipped or io_uring unusable): " + ", ".join(skipped))
