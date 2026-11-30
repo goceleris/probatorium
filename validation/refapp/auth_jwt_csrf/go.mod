@@ -9,7 +9,7 @@ require (
 )
 
 require (
-	github.com/goceleris/celeris v1.5.12-0.20261128185115-ed5ada548037
+	github.com/goceleris/celeris v1.5.12-0.20261130104330-f75baf28199d
 	github.com/goceleris/probatorium/validation/refapp/internal/debugvars v0.0.0
 )
 
