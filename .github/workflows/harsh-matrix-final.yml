@@ -1,0 +1,257 @@
+name: Harsh Matrix Final
+
+# The frozen harsh matrix (the final run, 239 runs) on the bare-metal cluster: harshfinal/README.md has the full description.
+# The frozen test files and lane lists are under harshfinal/F, byte for byte, and are checked against two manifests before anything
+# runs; nothing frozen is edited. The host layer (harshfinal/*.sh) prepares the host, builds the test binaries for its own
+# architecture, creates the databases and runs the frozen runner.
+#
+# Dispatch (the final itself from main only; probe and smoke from main or from a branch while the machinery is being tried):
+#   gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main -f mode=probe -f host=msa2-server -f celeris_sha=<40 hex> -f manifest_sha256=<sha256 of harshfinal/MANIFEST-CLUSTER.sha256> -f reason="..."
+#   mode=probe  facts about the host only (about 0.6 h): kernel, memory, disks, tmpfs, sudo, Docker, one small image pull, a network create.
+#   mode=smoke  the same machinery on a few cells of every lane (about 1.6 h), which also records the binary hashes.
+#   mode=final  the whole matrix (about 20 h; the job limit is 25 h), then the re-runs of hang rows excused by load.
+#   mode=rerun  only the re-run rounds, on the results of the newest final run of that commit still on the host.
+#
+# Job graph:  plan -> cluster-guard -> cluster (bootstrap -> host -> teardown) -> summary
+#
+#   plan           refuses a malformed request, a final or rerun dispatched from any ref but main, and a manifest hash that is not the
+#                  manifest's own; checks the shipped files against the manifests; proves the celeris commit (and the two control
+#                  commits) are contained in a goceleris/celeris branch or tag.
+#   cluster-guard  outside the group: lists every open run and refuses unless the cluster is idle (tools/stresstally guard -idle).
+#   cluster        the ONLY job inside the matrix-tier-cluster concurrency group (job level, never workflow level, so that a refused guard
+#                  never queues anything): the called workflow harsh-matrix-final-cluster.yml. It is created only when cluster-guard
+#                  succeeded in this attempt. Never re-run a cluster run: dispatch a new one.
+#   summary        hosted: the head of every host's master table, and red unless the cluster job succeeded.
+
+run-name: Harsh matrix final ${{ inputs.mode }} [${{ inputs.host }}] ${{ inputs.celeris_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      celeris_sha:
+        description: "The celeris commit under test: a full 40-character sha contained in a branch or tag of goceleris/celeris."
+        type: string
+        required: true
+      host:
+        description: "msa2-server (amd64), msr1 (arm64) or both (one host job each, in parallel; one hold of the group)."
+        type: choice
+        options: [msa2-server, msr1, both]
+        required: true
+      mode:
+        description: "probe: host facts only. smoke: a few cells of every lane. final: the whole matrix and the re-runs. rerun: only the re-run rounds of the newest final run of this commit."
+        type: choice
+        options: [probe, smoke, final, rerun]
+        required: true
+      manifest_sha256:
+        description: "sha256 of harshfinal/MANIFEST-CLUSTER.sha256 at the dispatched ref. The dispatch is refused when it is not the manifest's own hash."
+        type: string
+        required: true
+      reason:
+        description: "Why (one line, up to 200 characters). Recorded in the step summary."
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      mode: ${{ steps.plan.outputs.mode }}
+      host_timeout: ${{ steps.plan.outputs.host_timeout }}
+      run_timeout: ${{ steps.plan.outputs.run_timeout }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            harshfinal
+            tools/stresstally
+            .github/workflows
+      - name: Refuse a malformed request before anything runs
+        id: plan
+        # The inputs reach the script only through env:, never through ${{ }} in run:.
+        env:
+          IN_SHA: ${{ inputs.celeris_sha }}
+          IN_HOST: ${{ inputs.host }}
+          IN_MODE: ${{ inputs.mode }}
+          IN_MANIFEST: ${{ inputs.manifest_sha256 }}
+          IN_REASON: ${{ inputs.reason }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          case "$IN_MODE" in probe | smoke | final | rerun) ;; *) echo "::error::mode must be probe, smoke, final or rerun, got: $IN_MODE"; exit 1 ;; esac
+          if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ]; then
+            if [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+              echo "::error::mode $IN_MODE is dispatched from $DEFAULT_BRANCH only (got $REF): the final runs the reviewed machinery"
+              exit 1
+            fi
+          fi
+          case "$IN_HOST" in
+            msa2-server) matrix='{"include":[{"host":"msa2-server","arch":"amd64"}]}' arches="amd64" ;;
+            msr1) matrix='{"include":[{"host":"msr1","arch":"arm64"}]}' arches="arm64" ;;
+            both) matrix='{"include":[{"host":"msa2-server","arch":"amd64"},{"host":"msr1","arch":"arm64"}]}' arches="amd64 arm64" ;;
+            *) echo "::error::host must be msa2-server, msr1 or both, got: $IN_HOST"; exit 1 ;;
+          esac
+          [[ "$IN_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::celeris_sha must be a full 40-character lowercase sha, got: $IN_SHA"; exit 1; }
+          [[ "$IN_MANIFEST" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::manifest_sha256 must be 64 lowercase hex characters"; exit 1; }
+          if [ -z "$(printf '%s' "$IN_REASON" | tr -d '[:space:]')" ]; then echo "::error::reason is empty"; exit 1; fi
+          if [ "${#IN_REASON}" -gt 200 ]; then echo "::error::reason is longer than 200 characters"; exit 1; fi
+          if [ "$(printf '%s' "$IN_REASON" | wc -l)" -ne 0 ] || printf '%s' "$IN_REASON" | LC_ALL=C grep -q '[[:cntrl:]]'; then echo "::error::reason must be one line without control characters"; exit 1; fi
+          case "$IN_REASON" in *'{'* | *'}'*) echo "::error::reason must not contain braces"; exit 1 ;; esac
+          # the shipped files against MANIFEST-CLUSTER.sha256 and the copy of F against the laptop's manifest; a dispatch that names another manifest is refused
+          bash harshfinal/check-manifest.sh "$IN_MANIFEST"
+          # a final needs the smoke's binary hashes for every planned architecture, committed (the build must reproduce them)
+          if [ "$IN_MODE" = final ]; then
+            for a in $arches; do
+              [ -s "harshfinal/expected/BINARIES-$a.sha256" ] || { echo "::error::mode final needs harshfinal/expected/BINARIES-$a.sha256: the smoke's BINARIES.sha256 for $a, committed before the final"; exit 1; }
+            done
+          fi
+          # the job limits (minutes): the run step ends well before the job, so the upload still has time
+          case "$IN_MODE" in
+            probe) host_timeout=90 run_timeout=60 ;;
+            smoke) host_timeout=240 run_timeout=200 ;;
+            final) host_timeout=1500 run_timeout=1420 ;;
+            rerun) host_timeout=600 run_timeout=540 ;;
+          esac
+          {
+            echo "matrix=$matrix"
+            echo "mode=$IN_MODE"
+            echo "host_timeout=$host_timeout"
+            echo "run_timeout=$run_timeout"
+          } >>"$GITHUB_OUTPUT"
+          {
+            echo "### Harsh matrix final: $IN_MODE on $IN_HOST"
+            echo "- reason: $IN_REASON"
+            echo "- celeris \`$IN_SHA\`, manifest \`$IN_MANIFEST\`"
+            echo "- host job limit $host_timeout minutes, run step $run_timeout minutes"
+          } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+      # Every commit the cluster runs is proven reachable from a goceleris/celeris branch or tag (as celeris-stress does): the commit under test and the
+      # two control commits the control builds use (12985d6, a1154a6; harshfinal/build.sh). A probe builds nothing and needs no commit.
+      - name: Prove where the commits came from
+        if: ${{ inputs.mode != 'probe' }}
+        shell: bash
+        env:
+          REFS: x=${{ inputs.celeris_sha }} ctlca=12985d6372f9fadb1c12940f30f5a21970855a36 ctld=a1154a6c998235d41d791be69731ab05e540e05c
+        run: bash tools/stresstally/resolve-cases.sh
+
+  # Outside matrix-tier-cluster, seconds before the cluster job is created: refuses the run if anything holds or waits in the group.
+  cluster-guard:
+    name: cluster-guard
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      checked_at: ${{ steps.guard.outputs.checked_at }}
+      # The attempt this verdict belongs to: the cluster job enters the group only on a verdict from its own attempt.
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/stresstally
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Refuse unless the cluster is idle
+        id: guard
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GUARD_DIR: ${{ runner.temp }}/guard
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/stresstally" ./tools/stresstally
+          bash tools/stresstally/guard.sh
+          "$RUNNER_TEMP/stresstally" guard -idle -dir "$GUARD_DIR" -self "$RUN_ID"
+      - name: Upload the guard's evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harsh-matrix-final-guard-${{ github.run_id }}
+          path: ${{ runner.temp }}/guard/
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The cluster run, inside matrix-tier-cluster for its whole length (bootstrap, host jobs, teardown). Job-level concurrency only: a workflow-level
+  # group would enter at dispatch, before any guard looked. The called workflow declares no group of its own (a second hold of the same group would
+  # wait on the caller forever).
+  #
+  # A re-run never re-enters the group on an old verdict: "re-run failed jobs" reuses the result of a cluster-guard that succeeded, which may be hours
+  # old, and this job would then cancel whatever is pending in the group now. So it runs only when cluster-guard ran in this same attempt.
+  cluster:
+    name: cluster
+    needs: [plan, cluster-guard]
+    if: ${{ github.event_name == 'workflow_dispatch' && needs.cluster-guard.result == 'success' && needs.cluster-guard.outputs.attempt == github.run_attempt }}
+    concurrency:
+      group: matrix-tier-cluster
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/harsh-matrix-final-cluster.yml
+    with:
+      matrix: ${{ needs.plan.outputs.matrix }}
+      mode: ${{ needs.plan.outputs.mode }}
+      celeris_sha: ${{ inputs.celeris_sha }}
+      manifest_sha256: ${{ inputs.manifest_sha256 }}
+      host_timeout: ${{ fromJSON(needs.plan.outputs.host_timeout) }}
+      run_timeout: ${{ fromJSON(needs.plan.outputs.run_timeout) }}
+      guard_checked_at: ${{ needs.cluster-guard.outputs.checked_at }}
+    secrets:
+      TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+      TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+      RUNNER_PAT: ${{ secrets.RUNNER_PAT }}
+      CLUSTER_SSH_KEY: ${{ secrets.CLUSTER_SSH_KEY }}
+
+  # Hosted, outside the group: the head of each host's master table, and red unless the cluster job succeeded.
+  summary:
+    name: summary
+    needs: [plan, cluster-guard, cluster]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Refuse a run that never reached the cluster
+        if: ${{ needs.cluster.result != 'success' }}
+        shell: bash
+        env:
+          GUARD: ${{ needs.cluster-guard.result }}
+          CLUSTER: ${{ needs.cluster.result }}
+        run: |
+          echo "::error::the cluster job ended as '$CLUSTER' (cluster-guard: '$GUARD'). A refused guard, a skipped cluster job (a re-run on an old guard verdict) and a failed host job are all red. Nothing here is a result."
+          exit 1
+      - name: Download every host's results
+        if: ${{ needs.cluster.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: harsh-matrix-final-${{ needs.plan.outputs.mode }}-*
+          path: ${{ runner.temp }}/results
+      - name: The head of each master table
+        if: ${{ needs.cluster.result == 'success' }}
+        shell: bash
+        env:
+          RESULTS: ${{ runner.temp }}/results
+        run: |
+          set -u
+          for d in "$RESULTS"/*/; do
+            echo "### $(basename "$d")" >>"$GITHUB_STEP_SUMMARY"
+            for f in "$d"VOID-*.txt "$d"RUNNER-FAILED.txt; do [ -e "$f" ] && echo "- **$(basename "$f")**: $(head -c 300 "$f")" >>"$GITHUB_STEP_SUMMARY"; done
+            if [ -f "$d/MASTER.md" ]; then
+              { echo '```'; head -n 60 "$d/MASTER.md"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+            fi
+            if [ -f "$d/BINARIES.sha256" ]; then
+              { echo '```'; cat "$d/BINARIES.sha256"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+            fi
+          done

@@ -1,0 +1,309 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The frozen harsh matrix on the cluster (.github/workflows/harsh-matrix-final.yml, its cluster half, and the host scripts in harshfinal/).
+// These tests pin the shape of the workflow pair as text, and run the manifest check for real.
+
+const (
+	hmFinalCaller  = ".github/workflows/harsh-matrix-final.yml"
+	hmFinalCluster = ".github/workflows/harsh-matrix-final-cluster.yml"
+)
+
+func hmFinalSrc(t *testing.T, file string) string {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return withoutComments(string(b))
+}
+
+func TestHarshMatrixFinalOnlyRunsWhenDispatched(t *testing.T) {
+	trig := func(src string) []string {
+		blk := regexp.MustCompile(`(?ms)^on:\n(.*?)^\S`).FindStringSubmatch(src + "\nX")
+		if blk == nil {
+			t.Fatal("no on: block")
+		}
+		var out []string
+		for _, m := range regexp.MustCompile(`(?m)^  ([a-z_]+):`).FindAllStringSubmatch(blk[1], -1) {
+			out = append(out, m[1])
+		}
+		return out
+	}
+	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
+	if got := trig(caller); !slices.Equal(got, []string{"workflow_dispatch"}) {
+		t.Errorf("triggers of the caller = %v, want only workflow_dispatch", got)
+	}
+	if got := trig(called); !slices.Equal(got, []string{"workflow_call"}) {
+		t.Errorf("triggers of the cluster half = %v, want only workflow_call", got)
+	}
+	for _, src := range []string{caller, called} {
+		if strings.Contains(src, "schedule:") || strings.Contains(src, "cron:") || strings.Contains(src, "pull_request") {
+			t.Error("a schedule or a pull request trigger")
+		}
+	}
+	// the dispatch inputs are exactly the five of the plan
+	blk := regexp.MustCompile(`(?ms)^    inputs:\n(.*?)^permissions:`).FindStringSubmatch(caller)
+	if blk == nil {
+		t.Fatal("no inputs block")
+	}
+	var names []string
+	for _, m := range regexp.MustCompile(`(?m)^      ([a-z_0-9]+):\n`).FindAllStringSubmatch(blk[1], -1) {
+		names = append(names, m[1])
+	}
+	if want := []string{"celeris_sha", "host", "mode", "manifest_sha256", "reason"}; !slices.Equal(names, want) {
+		t.Errorf("inputs = %v, want %v", names, want)
+	}
+	if !strings.Contains(caller, "options: [probe, smoke, final, rerun]") || !strings.Contains(caller, "options: [msa2-server, msr1, both]") {
+		t.Error("the mode or host options changed")
+	}
+}
+
+// The group is entered by ONE job, behind the guard, and by nothing else; the cluster half names it nowhere.
+func TestHarshMatrixFinalEntersTheGroupOnlyBehindTheGuard(t *testing.T) {
+	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
+	if strings.Contains(called, "concurrency:") || strings.Contains(called, "matrix-tier-cluster") {
+		t.Error("the cluster half names the group: a second hold of matrix-tier-cluster would wait on the caller forever")
+	}
+	if regexp.MustCompile(`(?m)^concurrency:`).MatchString(caller) {
+		t.Error("a WORKFLOW-level concurrency group enters at dispatch, before the guard looked")
+	}
+	if strings.Count(caller, "group: matrix-tier-cluster") != 1 || strings.Count(caller, "concurrency:") != 1 {
+		t.Error("the group must be named exactly once, by the cluster job")
+	}
+	cluster := jobSection(t, caller, "cluster")
+	for _, want := range []string{
+		"group: matrix-tier-cluster", "cancel-in-progress: false", "needs: [plan, cluster-guard]",
+		"needs.cluster-guard.result == 'success'", "needs.cluster-guard.outputs.attempt == github.run_attempt",
+		"uses: ./.github/workflows/harsh-matrix-final-cluster.yml",
+	} {
+		if !strings.Contains(cluster, want) {
+			t.Errorf("the cluster job lacks %q", want)
+		}
+	}
+	guard := jobSection(t, caller, "cluster-guard")
+	if !strings.Contains(guard, "guard -idle -dir") || strings.Contains(guard, "set +e") {
+		t.Error("cluster-guard must run `stresstally guard -idle` and never swallow its exit code")
+	}
+	if !strings.Contains(jobSection(t, caller, "plan"), "bash harshfinal/check-manifest.sh \"$IN_MANIFEST\"") {
+		t.Error("the plan job does not check the manifest the dispatch named")
+	}
+	if strings.Contains(caller, "self-hosted") || strings.Contains(caller, "cluster-runner-up") {
+		t.Error("the caller reaches a cluster host outside its cluster job")
+	}
+	// the final and the rerun come from the default branch only
+	plan := jobSection(t, caller, "plan")
+	if !strings.Contains(plan, `if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ]; then`) || !strings.Contains(plan, `"$REF" != "refs/heads/$DEFAULT_BRANCH"`) {
+		t.Error("the plan does not restrict final and rerun to the default branch")
+	}
+	// the control commits the plan proves are those build.sh builds
+	b, err := os.ReadFile("harshfinal/build.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sha := range []string{"12985d6372f9fadb1c12940f30f5a21970855a36", "a1154a6c998235d41d791be69731ab05e540e05c"} {
+		if !strings.Contains(plan, sha) || !strings.Contains(string(b), sha) {
+			t.Errorf("control commit %s is not in both the plan job and build.sh", sha)
+		}
+	}
+}
+
+func TestHarshMatrixFinalPinsEveryActionAndReadsOnly(t *testing.T) {
+	for _, file := range []string{hmFinalCaller, hmFinalCluster} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(b)
+		uses := regexp.MustCompile(`(?m)^\s*(?:- )?uses:\s*(\S+)(.*)$`).FindAllStringSubmatch(src, -1)
+		if len(uses) == 0 {
+			t.Fatalf("%s: no uses: lines", file)
+		}
+		pinned := regexp.MustCompile(`^[\w.-]+/[\w.-]+@[0-9a-f]{40}$`)
+		for _, u := range uses {
+			if strings.HasPrefix(u[1], "./.github/") {
+				continue
+			}
+			if !pinned.MatchString(u[1]) || !regexp.MustCompile(`^\s+# v\d`).MatchString(u[2]) {
+				t.Errorf("%s: uses %s%s: pin by full commit sha with a # vX comment", file, u[1], u[2])
+			}
+		}
+		perms := regexp.MustCompile(`(?m)^permissions:\n((?:[ ]+.*\n)+)`).FindStringSubmatch(src)
+		if perms == nil || strings.TrimSpace(perms[1]) != "contents: read" {
+			t.Errorf("%s: top-level permissions must be exactly contents: read, got %q", file, perms)
+		}
+		for _, m := range regexp.MustCompile(`(?m)^    permissions:\n((?:      .*\n)+)`).FindAllStringSubmatch(src, -1) {
+			got := strings.Fields(m[1])
+			if !slices.Equal(got, []string{"actions:", "read", "contents:", "read"}) && !slices.Equal(got, []string{"contents:", "read"}) {
+				t.Errorf("%s: a job asks for permissions %v; only contents: read and actions: read are allowed", file, got)
+			}
+		}
+		if strings.Contains(src, "pull_request_target") || strings.Contains(src, "secrets: inherit") {
+			t.Errorf("%s: pull_request_target or secrets: inherit", file)
+		}
+	}
+}
+
+// Secrets reach the hosted bootstrap and teardown jobs only, never the host job; the caller passes the four the cluster composites need, by name.
+func TestHarshMatrixFinalSecretsStayOffTheHosts(t *testing.T) {
+	called := hmFinalSrc(t, hmFinalCluster)
+	if got := jobsWithLine(called, `secrets\.`); !slices.Equal(got, []string{"bootstrap", "teardown"}) {
+		t.Errorf("secrets are read in jobs %v; only bootstrap and teardown may read them", got)
+	}
+	caller := hmFinalSrc(t, hmFinalCaller)
+	if got := jobsWithLine(caller, `secrets\.`); !slices.Equal(got, []string{"cluster"}) {
+		t.Errorf("secrets are read in caller jobs %v; only the cluster job passes them on", got)
+	}
+	var names []string
+	for _, m := range regexp.MustCompile(`secrets\.([A-Z_]+)`).FindAllStringSubmatch(caller, -1) {
+		names = append(names, m[1])
+	}
+	slices.Sort(names)
+	if want := []string{"CLUSTER_SSH_KEY", "RUNNER_PAT", "TS_OAUTH_CLIENT_ID", "TS_OAUTH_SECRET"}; !slices.Equal(names, want) {
+		t.Errorf("the caller passes secrets %v, want exactly %v", names, want)
+	}
+}
+
+func TestHarshMatrixFinalHostJobStaysWithinItsLimitsAndAlwaysUploads(t *testing.T) {
+	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
+	plan := jobSection(t, caller, "plan")
+	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1500 run_timeout=1420", "rerun) host_timeout=600 run_timeout=540"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("the plan lacks the limits %q", want)
+		}
+	}
+	host := jobSection(t, called, "host")
+	for _, want := range []string{
+		"runs-on: [self-hosted, celeris-cluster, '${{ matrix.host }}']",
+		"timeout-minutes: ${{ inputs.host_timeout }}",
+		"timeout-minutes: ${{ inputs.run_timeout }}",
+		"exec env --default-signal=INT,QUIT,HUP bash probatorium/harshfinal/run.sh",
+		"fail-fast: false",
+	} {
+		if !strings.Contains(host, want) {
+			t.Errorf("the host job lacks %q", want)
+		}
+	}
+	// the upload and the teardown run whatever happened
+	up := regexp.MustCompile(`(?s)- name: Upload the results area\n\s+if: (.*?)\n.*?retention-days: (\d+)`).FindStringSubmatch(host)
+	if up == nil || !strings.Contains(up[1], "always()") || up[2] != "30" {
+		t.Errorf("the host job's upload must run if: always() and keep 30 days, got %q", up)
+	}
+	if !strings.Contains(jobSection(t, called, "teardown"), "if: always()") {
+		t.Error("teardown is not always()")
+	}
+	for _, j := range []string{"bootstrap", "host", "teardown"} {
+		if !strings.Contains(jobSection(t, called, j), "timeout-minutes:") {
+			t.Errorf("cluster job %s has no timeout", j)
+		}
+	}
+	for _, j := range []string{"plan", "cluster-guard", "summary"} {
+		if !strings.Contains(jobSection(t, caller, j), "timeout-minutes:") {
+			t.Errorf("job %s has no timeout", j)
+		}
+	}
+	if strings.Count(called, "self-hosted") != 1 {
+		t.Error("the cluster half has more than one self-hosted job")
+	}
+}
+
+// HM_S: the frozen scripts fall back to the laptop's scratchpad path unless HM_S is set. The first step that runs a harshfinal script exports it
+// (paths.sh writes it to GITHUB_ENV), and every other script step comes after it.
+func TestHarshMatrixFinalExportsHMSBeforeAnyScriptStarts(t *testing.T) {
+	called := hmFinalSrc(t, hmFinalCluster)
+	host := jobSection(t, called, "host")
+	steps := regexp.MustCompile(`(?m)^      - `).Split(host, -1)[1:]
+	first := -1
+	for i, s := range steps {
+		if strings.Contains(s, "harshfinal/") && strings.Contains(s, "run:") {
+			if first < 0 {
+				first = i
+				if !strings.Contains(s, "harshfinal/paths.sh") {
+					t.Errorf("the first script step is not paths.sh: %s", s)
+				}
+			}
+		}
+	}
+	if first < 0 {
+		t.Fatal("no script step")
+	}
+	if strings.Contains(host, "HM_S:") || strings.Contains(host, "laptop") {
+		t.Error("the host job sets HM_S or names the laptop path in its own env")
+	}
+	paths, err := os.ReadFile("harshfinal/paths.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(paths), `echo "HM_S=$run_dir/hm"`) || !strings.Contains(string(paths), `${GITHUB_ENV:-/dev/stdout}`) {
+		t.Error("paths.sh does not export HM_S to GITHUB_ENV")
+	}
+	// every script that starts a frozen one refuses to run without HM_S
+	for _, f := range []string{"verify.sh", "build.sh", "run.sh", "final-rerun-loop.sh"} {
+		b, err := os.ReadFile(filepath.Join("harshfinal", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "hm_need_hms") && !strings.Contains(string(b), `HM_S:?`) {
+			t.Errorf("harshfinal/%s does not require HM_S", f)
+		}
+	}
+}
+
+// Public text names none of the words the project keeps out of its comments, READMEs and workflows. The frozen files under harshfinal/F are not ours to edit.
+func TestHarshMatrixFinalPublicTextHasNoInternalWords(t *testing.T) {
+	re := regexp.MustCompile(`(?i)\b(reviewer|builder|bot|ledger|harness|albert|probably|security|VERIFY)\b|\bD[12]\b`)
+	var files []string
+	files = append(files, hmFinalCaller, hmFinalCluster)
+	entries, err := os.ReadDir("harshfinal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() && !strings.HasSuffix(e.Name(), ".sha256") && !strings.HasSuffix(e.Name(), ".txt") {
+			files = append(files, filepath.Join("harshfinal", e.Name()))
+		}
+	}
+	for _, d := range []string{"bin", "smoke"} {
+		ents, _ := os.ReadDir(filepath.Join("harshfinal", d))
+		for _, e := range ents {
+			if !e.IsDir() {
+				files = append(files, filepath.Join("harshfinal", d, e.Name()))
+			}
+		}
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, l := range strings.Split(string(b), "\n") {
+			if m := re.FindString(l); m != "" {
+				t.Errorf("%s:%d: the word %q", f, i+1, m)
+			}
+		}
+	}
+}
+
+// The shipped files match MANIFEST-CLUSTER.sha256 and the copy of F matches the laptop's manifest, exactly as the plan job and the host check them.
+func TestHarshMatrixFinalManifestVerifies(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash")
+	}
+	out, err := exec.Command("bash", "harshfinal/check-manifest.sh").CombinedOutput()
+	if err != nil {
+		t.Fatalf("manifest check failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "manifest check OK") {
+		t.Errorf("unexpected output:\n%s", out)
+	}
+}

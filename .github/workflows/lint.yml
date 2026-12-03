@@ -47,9 +47,10 @@ jobs:
       # gofmt -l prints offending files and emits no output on success.
       # Fail the job if anything appears on stdout — preserves the
       # "any drift breaks the build" invariant the SDD calls out.
+      # harshfinal/F holds the frozen harsh matrix files byte for byte (harshfinal/README.md); one of them is not gofmt-clean and none may be edited.
       - name: gofmt
         run: |
-          out=$(gofmt -l .)
+          out=$(gofmt -l . | grep -v '^harshfinal/F/' || true)
           if [ -n "$out" ]; then
             echo "::error::gofmt found unformatted files:"
             echo "$out"
