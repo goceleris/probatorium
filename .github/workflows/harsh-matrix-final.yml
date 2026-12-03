@@ -215,7 +215,8 @@ jobs:
       RUNNER_PAT: ${{ secrets.RUNNER_PAT }}
       CLUSTER_SSH_KEY: ${{ secrets.CLUSTER_SSH_KEY }}
 
-  # Hosted, outside the group: the head of each host's master table, and red unless the cluster job succeeded.
+  # Hosted, outside the group: the head of each host's master table, whatever the cluster job's outcome (a host job that failed late may still have
+  # produced results), and red unless the cluster job succeeded.
   summary:
     name: summary
     needs: [plan, cluster-guard, cluster]
@@ -223,31 +224,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Refuse a run that never reached the cluster
-        if: ${{ needs.cluster.result != 'success' }}
-        shell: bash
-        env:
-          GUARD: ${{ needs.cluster-guard.result }}
-          CLUSTER: ${{ needs.cluster.result }}
-        run: |
-          echo "::error::the cluster job ended as '$CLUSTER' (cluster-guard: '$GUARD'). A refused guard, a skipped cluster job (a re-run on an old guard verdict) and a failed host job are all red. Nothing here is a result."
-          exit 1
       - name: Download every host's results
-        if: ${{ needs.cluster.result == 'success' }}
+        if: ${{ needs.cluster.result != 'skipped' }}
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: harsh-matrix-final-${{ needs.plan.outputs.mode }}-*
           path: ${{ runner.temp }}/results
       - name: The head of each master table
-        if: ${{ needs.cluster.result == 'success' }}
+        if: ${{ needs.cluster.result != 'skipped' }}
         shell: bash
         env:
           RESULTS: ${{ runner.temp }}/results
         run: |
           set -u
           for d in "$RESULTS"/*/; do
+            [ -d "$d" ] || continue
             echo "### $(basename "$d")" >>"$GITHUB_STEP_SUMMARY"
-            for f in "$d"VOID-*.txt "$d"RUNNER-FAILED.txt; do [ -e "$f" ] && echo "- **$(basename "$f")**: $(head -c 300 "$f")" >>"$GITHUB_STEP_SUMMARY"; done
+            for f in "$d"VOID-*.txt "$d"RUNNER-FAILED.txt "$d"STOPPED.txt; do [ -e "$f" ] && echo "- **$(basename "$f")**: $(head -c 300 "$f")" >>"$GITHUB_STEP_SUMMARY"; done
             if [ -f "$d/MASTER.md" ]; then
               { echo '```'; head -n 60 "$d/MASTER.md"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
             fi
@@ -255,3 +249,16 @@ jobs:
               { echo '```'; cat "$d/BINARIES.sha256"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
             fi
           done
+      - name: Red unless the cluster job succeeded
+        if: ${{ needs.cluster.result != 'success' }}
+        shell: bash
+        env:
+          GUARD: ${{ needs.cluster-guard.result }}
+          CLUSTER: ${{ needs.cluster.result }}
+        run: |
+          if [ "$CLUSTER" = skipped ]; then
+            echo "::error::the cluster job never ran (cluster-guard: '$GUARD'): a refused guard, or a re-run on an old guard verdict. Nothing was measured."
+          else
+            echo "::error::the cluster job ended as '$CLUSTER'. Whatever the host job produced is in the artifacts and the tables above; a failed or void run is not a result."
+          fi
+          exit 1

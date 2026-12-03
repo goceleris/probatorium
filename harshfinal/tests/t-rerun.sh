@@ -52,6 +52,14 @@ R4=$T/R-late; mkres "$R4" 20.0
 HM_LOOP_DEADLINE=$(date +%s) bash "$HF/final-rerun-loop.sh" "$R4" 3 0 >"$T/loop2.out" 2>&1; rc=$?
 [ "$rc" = 3 ] && [ -s "$R4/RERUN-STILL-OPEN.txt" ] && ok "at the deadline the loop stops with exit 3 and names the open cells" || { fail "deadline: exit $rc"; tail -5 "$T/loop2.out"; }
 [ ! -e "$R4-alone-r1" ] && ok "no round was started past the deadline" || fail "a round started"
+# 3b. the deadline against the length of the round: the -pb- run has an 86 s box (about 2.5 min with the minute for its container), so 10 minutes are not enough
+# (15 minutes are kept for the last assembly) and an hour is
+R5=$T/R-fit; mkres "$R5" 20.0
+HM_LOOP_DEADLINE=$(($(date +%s) + 600)) bash "$HF/final-rerun-loop.sh" "$R5" 3 0 >"$T/loop3.out" 2>&1; rc=$?
+[ "$rc" = 3 ] && grep -q 'needs about' "$R5/RERUN-LOOP.log" && [ ! -e "$R5-alone-r1" ] && ok "a deadline 10 minutes away stops the loop before a round that cannot finish (the log names the estimate)" || fail "short deadline: exit $rc: $(cat "$R5/RERUN-LOOP.log")"
+R6=$T/R-fit2; mkres "$R6" 20.0
+HM_LOOP_DEADLINE=$(($(date +%s) + 3600)) bash "$HF/final-rerun-loop.sh" "$R6" 3 0 >"$T/loop4.out" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ -d "$R6-alone-r1" ] && ok "a deadline an hour away lets the round run" || fail "long deadline: exit $rc"
 # 4. refusals
 bash "$HF/final-rerun-loop.sh" "$T/nope" >/dev/null 2>&1 && fail "loop ran on a missing directory" || ok "the loop refuses a directory without the FINAL marker"
 env -u LOAD_LIMIT bash "$HF/final-rerun-loop.sh" "$R" >/dev/null 2>&1 && fail "loop ran without LOAD_LIMIT" || ok "the loop refuses to run without LOAD_LIMIT (the frozen default 7 must never apply)"
