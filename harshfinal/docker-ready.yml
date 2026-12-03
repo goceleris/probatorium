@@ -1,0 +1,15 @@
+---
+# Docker through the repository's own dbservices role, and nothing else.
+# deploy.yml: "ONLY the dbservices role may install docker". docker-ready.sh runs this play on the runner's own host (local connection) when
+# Docker is missing or unusable and HM_DOCKER_INSTALL=1; the role installs docker.io if absent, starts the daemon, opens the socket for the
+# runner user and pulls its own three images, exactly as a deploy does. The facts the role appends to are not tracked here, so cleanup.yml
+# does not purge what this play installed.
+- name: harshfinal | docker through the dbservices role
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    installed_packages: []
+    fetched_versions: {}
+  roles:
+    - dbservices
