@@ -6,6 +6,8 @@ HF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 F=$HF/F
 FH=$F/harsh-matrix
 HM_SUDO=${HM_SUDO:-sudo -n}
+# names the files of THIS dispatch inside a results area that a later rerun dispatch writes into again
+HM_TAG=${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}
 
 hm_log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 hm_die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -30,7 +32,11 @@ hm_need_hms() {
 hm_need_disk() {
   local t
   t=$(hm_fstype "$1")
-  case "$t" in tmpfs | ramfs | devtmpfs) hm_die "$1 is on $t, not on disk" ;; esac
+  case "$t" in
+    tmpfs | ramfs | devtmpfs)
+      if [ "${HM_MODE:-}" = probe ]; then echo "WARNING: $1 is on $t, not on disk (a probe records this; the other modes refuse)"; return 0; fi
+      hm_die "$1 is on $t, not on disk" ;;
+  esac
 }
 hm_arch_checked() {
   case "${HM_ARCH:-}" in amd64 | arm64) ;; *) HM_ARCH=$(hm_arch) ;; esac

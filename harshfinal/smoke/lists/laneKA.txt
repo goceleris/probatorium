@@ -1,0 +1,2 @@
+kimm-after-mc-binary-bare norace TestKMC HM_DRIVER=k-mc HM_MODE=bare HM_PROTO=binary HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,multiget-big HM_ITERS=40 HM_KAFTER=1 HM_KAFTER_MODE=recorded HM_CALLS=1 HM_SECS=1 HM_KAFTER_IMMEDIATE=1
+kimm-after-mc-binary-epoll norace TestKMC HM_DRIVER=k-mc HM_MODE=epoll HM_PROTO=binary HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,multiget-big HM_ITERS=40 HM_KAFTER=1 HM_KAFTER_MODE=recorded HM_CALLS=1 HM_SECS=1 HM_KAFTER_IMMEDIATE=1

@@ -32,8 +32,8 @@ min=${HM_MIN_FREE_GIB:-60}
   echo "df_all"; df -h 2>/dev/null | grep -v -E 'tmpfs|overlay|^udev' | head -20
   echo "python3 $(python3 --version 2>&1)"
   echo "git $(git --version 2>&1)"
-} >"$HM_FACTS/host-facts.txt"
-cat "$HM_FACTS/host-facts.txt"
+} >"$HM_FACTS/host-facts-$HM_TAG.txt"
+cat "$HM_FACTS/host-facts-$HM_TAG.txt"
 [ "$free" -ge "$min" ] || hm_die "only $free GiB free on the results disk; the run needs at least $min GiB (void below 40)"
 cp /proc/sys/kernel/random/boot_id "$HM_FACTS/boot-id-start.txt" 2>/dev/null || true
 hm_log "verify ok (manifest $(hm_sha256 "$HF/MANIFEST-CLUSTER.sha256" | cut -d' ' -f1))"

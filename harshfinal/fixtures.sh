@@ -76,5 +76,5 @@ done
   echo "hm-pg data directory:"; docker exec hm-pg df -h /var/lib/postgresql/data | tail -n +1
   echo "pg_database_size(postgres) at start: $(docker exec hm-pg psql -U postgres -Atc "select pg_database_size('postgres')") bytes"
   echo "hm-rcl: $(docker exec hm-rcl redis-cli cluster info | tr -d '\r' | grep -E '^(cluster_state|cluster_slots_assigned)' | tr '\n' ' ')"
-} | tee "$facts/fixtures.txt"
+} | tee "$facts/fixtures-$HM_TAG.txt"
 hm_log "fixtures ready"
