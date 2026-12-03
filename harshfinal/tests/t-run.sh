@@ -60,7 +60,7 @@ cat >"$T/fw.sh" <<'FW'
 #!/bin/bash
 case "$1" in
   check) n=$(cat "$FW_N" 2>/dev/null || echo 0); n=$((n + 1)); echo $n >"$FW_N"
-         [ "$n" = "${FW_VOID_AT:-0}" ] && { echo "VOID hm-pg 1 test: the container hm-pg is not running"; exit 3; }
+         [ "$n" = "${FW_VOID_AT:-0}" ] && { echo "VOID hm-pg $([ -n "${FW_SINCE_AGO:-}" ] && echo $(( $(date +%s) - FW_SINCE_AGO )) || echo 1) test: the container hm-pg is not running"; exit 3; }
          [ "$n" = "${FW_STOP_AT:-0}" ] && { echo "STOP the Postgres tmpfs is 90% full (limit 85%)"; exit 4; }
          exit 0 ;;
   status) echo "pg_tmpfs_pct=12 docker_root_free_gib=99" ;;
@@ -114,6 +114,21 @@ printf 'CELL pg-native-bare-pb-norace START 12:00:00 | 22.0 9 9\nCELL pg-native-
 c0=$(grep -c 'DRY START' "$HM_R-alone-B-r1/dry.log")
 HM_TAG=B HM_NO_FIXTURE_WATCH=1 bash "$HF/run.sh" rerun >"$W/runB2.out" 2>&1
 c1=$(grep -c 'DRY START' "$HM_R-alone-B-r1/dry.log"); [ "$c1" = "$c0" ] && ok "F1: (why the tag matters) the same tag twice re-runs nothing: the frozen runner skips cells whose log ends with rc=" || fail "F1: same tag ran again"
+# ---------- F3 (a): a database dies WHILE THE RE-RUN LOOP RUNS
+export HM_DRY_SECS=4 HM_FIXTURE_WATCH=$T/fw.sh HF_REAL=$HF HM_FIXTURE_WATCH_SECONDS=1
+newrun F3L; export HM_MODE=rerun HM_TAG=L
+mkdir -p "$HM_OUT" "$HM_S"
+for b in bin-final bin-final-d bin-final-ctl-ca bin-final-ctl-d; do mkdir -p "$HM_S/$b"; echo "$b hm" >"$HM_S/$b/hm.test"; echo "$b race" >"$HM_S/$b/hm-race.test"; done
+(cd "$HM_S" && sha256sum bin-final/hm.test bin-final/hm-race.test bin-final-d/hm.test bin-final-d/hm-race.test bin-final-ctl-ca/hm.test bin-final-ctl-ca/hm-race.test bin-final-ctl-d/hm.test bin-final-ctl-d/hm-race.test | sort -k2) >"$HM_OUT/BINARIES.sha256"
+mkres "$HM_R" 20.0; echo "FINAL phase 1 (fake)" >"$HM_R.FINAL-RUN.txt"
+export FW_N=$W/fw.n FW_VOID_AT=7 FW_STOP_AT=0 FW_SINCE_AGO=3   # the dead fixture died 3 s ago: the old fake results in R are not void, the loop's cells are
+bash "$HF/run.sh" rerun >"$W/run.out" 2>&1; r=$?
+voidlogs=$(ls "$HM_R"-alone-L-r*/*.log.void-* "$HM_R"-alone/*.log.void-* 2>/dev/null | wc -l)
+[ "$voidlogs" -ge 1 ] && ok "F3: a death during the loop voids the loop's cells too: $voidlogs log(s) in the re-run directories kept as .log.void-N" || fail "F3(a): no void logs in the loop's directories: $(tail -6 "$W/run.out")"
+[ -d "$HM_R-alone-L-v1-r1" ] && grep -q 'DRY START pg-native-bare-pb-norace' "$HM_R-alone-L-v1-r1/dry.log" && ok "F3: the loop started again under a NEW round prefix (results-alone-L-v1-r1) and re-ran the cells, instead of skipping them as finished" || fail "F3(a): no new round directory"
+grep -q 'VOID cell .*results-alone' "$HM_R/FAIL-ROWS.txt" && ok "F3: FAIL-ROWS.txt names the voided cells of the loop's directories" || fail "F3(a): FAIL-ROWS: $(head -4 "$HM_R/FAIL-ROWS.txt" 2>&1)"
+[ "$r" = 0 ] && ! grep -q 'hang under load' "$HM_OUT/MASTER.md" && ok "F3: after the restart the hang rows are cleared by the new round, and the run ends 0" || fail "F3(a): exit $r"
+unset HM_FIXTURE_WATCH FW_N FW_VOID_AT FW_STOP_AT FW_SINCE_AGO HM_FIXTURE_WATCH_SECONDS; export HM_DRY_SECS=0
 # F2, static: the loop runs the round's own copy of the list; the ticker does not assemble while the loop does
 grep -q 'RERUN-ALONE.\$TAG.round\$n.txt" --workers 1' "$HF/final-rerun-loop.sh" && ok "F2: the loop's runner reads the round's own copy of the list, not RERUN-ALONE.txt" || fail "F2: loop list"
 grep -q 'LOOP-RUNNING' "$HF/run.sh" && grep -q 'assemble.lock' "$HF/run.sh" && ok "F2: the ticker and the loop never assemble at the same time (LOOP-RUNNING flag, assemble.lock)" || fail "F2: lock"

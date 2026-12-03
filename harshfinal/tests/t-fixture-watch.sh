@@ -51,4 +51,14 @@ voided=$(bash "$FW" void "$R" "$L" hm-pg "$since" "second" "$R/FAIL-ROWS.txt" | 
 [ -e "$R/pg-native-unstarted-pc-race.log.void-2" ] && ok "a second void of the same cell keeps both earlier logs (.void-1 and .void-2)" || fail "second void: $voided"
 grep -q 'VOID cell pg-native-unstarted-pc-race' "$R/FAIL-ROWS.txt" && [ -s "$T/VOID-EVENTS.txt" ] && ok "each voided cell is a line in FAIL-ROWS.txt and in VOID-EVENTS.txt" || fail "void lines"
 grep -qE 'docker (rm|prune)' "$FW" && fail "fixture-watch removes docker objects" || ok "fixture-watch removes nothing (logs are moved, never deleted)"
+# collateral: a cell of ANOTHER fixture that the void killed in flight keeps its first log too; a finished one of another fixture is untouched
+R2=$T/R2; mkdir -p "$R2"; cp "$L/laneA.txt" "$L/laneA.txt.keep"
+printf 'CELL redis-redis-bare-g2-race START 1 | 1.0 1 1\nCELL redis-redis-bare-g2-race END 2 | 1.0 1 1\nCELL pg-native-unstarted-pc-race START 1 | 9.0 1 1\nCELL pg-native-unstarted-pc-race END 2 | 9.0 1 1\n' >"$R2/load.log"
+echo "partial redis log, killed in flight" >"$R2/redis-redis-bare-g2-race.log"
+echo "partial pg log" >"$R2/pg-native-unstarted-pc-race.log"
+voided=$(bash "$FW" void "$R2" "$L" hm-pg "$since" "pg died" "$R2/FAIL-ROWS.txt" | sort | tr '\n' ' ')
+[ "$voided" = "pg-native-unstarted-pc-race redis-redis-bare-g2-race " ] && [ -e "$R2/redis-redis-bare-g2-race.log.void-1" ] && ok "a Redis cell killed in flight by the void of Postgres keeps its first log (.log.void-1): both logs exist for the collateral cells too" || fail "collateral: [$voided]"
+! grep -q 'redis-redis-bare-g2-race\|pg-native-unstarted-pc-race' "$R2/load.log" && [ -e "$R2/load.log.pre-void-1" ] && ok "the readings of the voided runs leave load.log (the old file is kept as load.log.pre-void-1), so they cannot judge the replacement run" || fail "load.log: $(cat "$R2/load.log")"
+echo "rc=0 finished earlier" >"$R2/redis-redis-bare-g2-race.log"; touch -d '2026-12-03 09:00:00' "$R2/redis-redis-bare-g2-race.log"
+bash "$FW" void "$R2" "$L" hm-pg "$since" "again" "$R2/FAIL-ROWS.txt" >/dev/null; [ -e "$R2/redis-redis-bare-g2-race.log" ] && [ ! -e "$R2/redis-redis-bare-g2-race.log.void-2" ] && ok "a FINISHED Redis cell is left alone" || fail "finished redis cell voided"
 summary

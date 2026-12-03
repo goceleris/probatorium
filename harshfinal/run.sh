@@ -110,7 +110,10 @@ watch_fixtures() {
       echo "$out"
       printf '%s\n' "$out" | grep '^VOID' | head -1 >"$HM_OUT/VOID-PENDING"
       fail_row "$(printf '%s' "$out" | head -1): the cells in flight and the cells since are void and run again (both logs kept)"
+      # the re-run loop too (it would go on with its next rounds against the dead fixture), and the cells in flight
+      pkill -f "$HF/final-rerun-loop.sh" 2>/dev/null
       pkill -f "$FH/(prefinal_run.py|runlane.sh|cell.sh)" 2>/dev/null
+      docker ps -q --filter name=hmrun- 2>/dev/null | xargs -r docker kill >/dev/null 2>&1 || true
       ;;
     4)
       echo "$out"
@@ -182,7 +185,13 @@ handle_void() {
   hm_log "VOID: $line"
   docker ps -q --filter name=hmrun- 2>/dev/null | xargs -r docker kill >/dev/null 2>&1 || true
   [ -z "$runner" ] || kill_tree "$runner"
-  voided=$("$FW" void "$R" "$L" "$fixture" "$epoch" "$reason" "$R/FAIL-ROWS.txt" | tr '\n' ' ')
+  [ -z "${lp:-}" ] || kill_tree "$lp"
+  # the results directory AND every re-run directory (the merged one and each round's): a cell of the loop that ran against the dead fixture is void as well
+  voided=""
+  for d in "$R" "$R-alone" "$R"-alone-*; do
+    [ -d "$d" ] || continue
+    voided="$voided $("$FW" void "$d" "$L" "$fixture" "$epoch" "$reason" "$R/FAIL-ROWS.txt" | tr '\n' ' ')"
+  done
   echo "$(date -u +%FT%TZ) $line; voided: ${voided:-none}" >>"$HM_OUT/VOID-EVENTS.txt"
   hm_log "voided cells: ${voided:-none}"
   if [ "$(docker inspect -f '{{.State.Running}}' "$fixture" 2>/dev/null)" != true ] && ! "$FW" restart "$fixture"; then
@@ -274,6 +283,8 @@ if [ -z "${HM_NO_LOOP:-}" ] && [ -e "$MARK" ] && [ ! -e "$HM_OUT/STOP-REQUESTED"
     attempt=$((attempt + 1))
     if [ "$attempt" -gt 3 ]; then echo "a fixture failed more than three times" >"$HM_OUT/RUNNER-FAILED.txt"; break; fi
     handle_void || break
+    # the rounds the loop wrote against the dead fixture are voided; the loop starts again under a NEW round prefix, so none of its finished cells is skipped
+    export HM_LOOP_TAG="$HM_TAG-v$attempt"
   done
 fi
 rc=0

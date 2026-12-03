@@ -43,7 +43,9 @@
       ansible.builtin.debug:
         msg: "{{ hm_pristine.stdout_lines }}"
 
-    - name: Fail when the host is not pristine
+    - name: Fail when the host is not pristine, or the removal failed or refused (after the check above has run)
       ansible.builtin.fail:
-        msg: "{{ inventory_hostname }} is not as it was at the start: {{ hm_pristine.stdout_lines | select('match', 'NOT PRISTINE') | list }}"
-      when: hm_pristine.rc != 0
+        msg: >-
+          {{ inventory_hostname }}: pristine check rc {{ hm_pristine.rc }} {{ hm_pristine.stdout_lines | select('match', 'NOT PRISTINE') | list }};
+          removal rc {{ hm_removed.rc | default(0) }} {{ (hm_removed.stdout_lines | default([])) | select('match', 'TEARDOWN REMOVED NOTHING') | list }}
+      when: hm_pristine.rc != 0 or (hm_remove | bool and hm_removed.rc | default(0) != 0)

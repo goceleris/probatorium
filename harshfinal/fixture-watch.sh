@@ -6,8 +6,10 @@
 #           `STOP <reason>` when the 16 GiB Postgres tmpfs is at or above HM_TMPFS_STOP_PCT (default 85) percent, or the free space of Docker's root disk is below
 #           HM_VOID_FREE_GIB (default 40). State is kept in <out dir>/.fixture-watch.
 #   status  one line of figures for the status line: tmpfs percent, Docker root free GiB.
-#   void    the frozen void rule for a fixture that died or restarted: every cell of the results directory that uses the fixture and was in flight (its log has no
-#           rc= line) or was written at or after <since> is VOID. Its log is moved to <cell>.log.void-N (both logs are kept; nothing is removed) so the runner runs the
+#   void    the frozen void rule for a fixture that died or restarted, for ONE directory (the results directory, the merged re-run directory, a round directory):
+#           every cell that uses the fixture and was in flight (its log has no rc= line) or was written at or after <since> is VOID, and so is every cell of
+#           ANOTHER fixture that was killed in flight by the void (its first log is kept too). The CELL lines of the voided cells leave load.log (the old file is kept
+#           as load.log.pre-void-N). Its log is moved to <cell>.log.void-N (both logs are kept; nothing is removed) so the runner runs the
 #           cell again; a line per cell goes to the FAIL rows file and to <out dir>/VOID-EVENTS.txt (next to the results directory).
 #   restart start a dead fixture again and wait until it answers (Postgres starts empty: its data directory is a tmpfs).
 set -uo pipefail
@@ -42,29 +44,48 @@ check)
 void)
   R=${2:?results}; L=${3:?lists}; fixture=${4:?fixture}; since=${5:?since}; reason=${6:?reason}; failrows=${7:?fail rows file}
   out=$(dirname "$R")
-  python3 - "$R" "$L" "$fixture" "$since" <<'PY' | while read -r cell; do
+  voided=()
+  python3 - "$R" "$L" "$fixture" "$since" <<'PY' >"${TMPDIR:-/tmp}/fw-void.$$"
 import glob, os, re, sys
 R, L, fixture, since = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
 pat = re.compile(r'(^|[/@=])' + re.escape(fixture) + r'[:/]')
+seen = set()
 for f in sorted(glob.glob(os.path.join(L, "lane*.txt"))):
     for l in open(f):
-        if not l.strip() or not pat.search(l):
+        if not l.strip():
             continue
         cell = l.split()[0]
         lg = os.path.join(R, cell + ".log")
-        if not os.path.exists(lg):
+        if cell in seen or not os.path.exists(lg):
             continue
+        seen.add(cell)
         text = open(lg, errors="replace").read()
-        if not re.search(r'^rc=\d+', text, re.M) or os.path.getmtime(lg) >= since:
+        inflight = not re.search(r'^rc=\d+', text, re.M)
+        # a cell of the dead fixture is void when it was in flight or finished since; a cell of ANOTHER fixture only when it was killed in flight
+        if inflight or (pat.search(l) and os.path.getmtime(lg) >= since):
             print(cell)
 PY
+  while read -r cell; do
+    [ -n "$cell" ] || continue
     n=1; while [ -e "$R/$cell.log.void-$n" ]; do n=$((n + 1)); done
     mv "$R/$cell.log" "$R/$cell.log.void-$n"
-    line="VOID cell $cell: $reason; its log is kept as $cell.log.void-$n and the cell runs again"
+    line="VOID cell $cell: $reason; its log is kept as $cell.log.void-$n and the cell runs again ($(basename "$R"))"
     mkdir -p "$(dirname "$failrows")"; printf '%s\t%s\n' "$(now)" "$line" >>"$failrows"
     printf '%s\t%s\n' "$(now)" "$line" >>"$out/VOID-EVENTS.txt"
-    echo "$cell"
-  done
+    voided+=("$cell"); echo "$cell"
+  done <"${TMPDIR:-/tmp}/fw-void.$$"
+  mv "${TMPDIR:-/tmp}/fw-void.$$" "${TMPDIR:-/tmp}/fw-void.$$.done" 2>/dev/null
+  # the readings of the voided runs must not judge the run that replaces them: the CELL lines of a voided cell leave load.log (the old file is kept)
+  if [ ${#voided[@]} -gt 0 ] && [ -f "$R/load.log" ]; then
+    k=1; while [ -e "$R/load.log.pre-void-$k" ]; do k=$((k + 1)); done
+    cp "$R/load.log" "$R/load.log.pre-void-$k"
+    python3 - "$R/load.log" "${voided[@]}" <<'PY'
+import re, sys
+p, cells = sys.argv[1], set(sys.argv[2:])
+keep = [l for l in open(p) if not ((m := re.match(r'CELL (\S+) (START|END) ', l)) and m.group(1) in cells)]
+open(p, "w").write("".join(keep))
+PY
+  fi
   ;;
 restart)
   f=${2:?fixture}

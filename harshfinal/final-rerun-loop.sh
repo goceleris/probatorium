@@ -23,7 +23,7 @@ TREE=${FINAL_TREE:-"X unknown"}
 ALONE=$R-alone
 # The round directories carry the tag of THIS dispatch (HM_TAG): prefinal_run.py and runlane.sh skip every cell whose log already ends with rc=, so a later dispatch
 # (mode rerun) that wrote into R-alone-r1 again would re-run nothing. The merged directory R-alone is the same for every dispatch (the newest log of a cell wins).
-TAG=${HM_TAG:-t$(date +%s)}
+TAG=${HM_LOOP_TAG:-${HM_TAG:-t$(date +%s)}}   # HM_LOOP_TAG: run.sh starts the loop again under a new prefix after a void
 [ -d "$R" ] && [ -e "$R.FINAL-RUN.txt" ] || { echo "refused: $R or $R.FINAL-RUN.txt missing"; exit 1; }
 round_seconds() {  # the estimated length of a round: the boxes of the lines of RERUN-ALONE.txt (one worker), a minute each for the container
   python3 - "$1" <<'PY'
