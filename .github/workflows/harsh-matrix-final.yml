@@ -132,12 +132,25 @@ jobs:
             echo "- host job limit $host_timeout minutes, run step $run_timeout minutes"
           } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
       # Every commit the cluster runs is proven reachable from a goceleris/celeris branch or tag (as celeris-stress does): the commit under test and the
-      # two control commits the control builds use (12985d6, a1154a6; harshfinal/build.sh). A probe builds nothing and needs no commit.
-      - name: Prove where the commits came from
+      # two control commits the control builds use (12985d6, a1154a6; harshfinal/build.sh). One step each, so a failure names the commit. A probe builds
+      # nothing and needs no commit.
+      - name: Prove where the commit under test came from
         if: ${{ inputs.mode != 'probe' }}
         shell: bash
         env:
-          REFS: x=${{ inputs.celeris_sha }} ctlca=12985d6372f9fadb1c12940f30f5a21970855a36 ctld=a1154a6c998235d41d791be69731ab05e540e05c
+          REFS: x=${{ inputs.celeris_sha }}
+        run: bash tools/stresstally/resolve-cases.sh
+      - name: Prove where the close-after control commit came from (12985d6)
+        if: ${{ inputs.mode != 'probe' }}
+        shell: bash
+        env:
+          REFS: ctlca=12985d6372f9fadb1c12940f30f5a21970855a36
+        run: bash tools/stresstally/resolve-cases.sh
+      - name: Prove where the D-shape control commit came from (a1154a6)
+        if: ${{ inputs.mode != 'probe' }}
+        shell: bash
+        env:
+          REFS: ctld=a1154a6c998235d41d791be69731ab05e540e05c
         run: bash tools/stresstally/resolve-cases.sh
 
   # Outside matrix-tier-cluster, seconds before the cluster job is created: refuses the run if anything holds or waits in the group.
