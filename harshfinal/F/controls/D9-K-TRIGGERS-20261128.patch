@@ -1,0 +1,49 @@
+--- a/harsh-matrix/hmx/k_test.go
++++ b/harsh-matrix/hmx/k_test.go
+@@ -1770,8 +1770,12 @@
+ 	for _, proto := range []string{"simple", "extended"} {
+ 		for _, kind := range kinds {
+ 			st := &kstat{}
+-			var complete atomic.Int64
+-			for it := 0; it < iters; it++ {
++			var complete, cutBeforeRows atomic.Int64
++			// D9 (28 Nov): an RST can reach the client before the caller got its first row (the open returns the connection-loss error:
++			// the loop and WithStreaming paths read ahead of the caller). Such a call is a cut, but not a mid-stream one: it is counted in
++			// cutBeforeRows, NOT in calls/errors/undelivered, and the iterations go on (at most 2x) until iters*8 calls were cut after
++			// their stream had opened (complete results do not count). Any shortfall at the cap is reported as undelivered (the cell then stays INCONCLUSIVE).
++			for it := 0; it < iters || (st.calls.Load()-complete.Load() < int64(iters*8) && it < 2*iters); it++ {
+ 				type out struct {
+ 					read, n int
+ 					err     error
+@@ -1915,15 +1919,16 @@
+ 				st.iters.Add(1)
+ 				for g := 0; g < 8; g++ {
+ 					o := res[g]
++					if o.openErr != nil && !strings.HasPrefix(o.bad, "PANIC") {
++						cutBeforeRows.Add(1) // cut before the caller got its first row: not a mid-stream cut, not counted as a call
++						st.cls(fmt.Errorf("open: %w", o.openErr))
++						continue
++					}
+ 					st.calls.Add(1)
+ 					switch {
+ 					case strings.HasPrefix(o.bad, "PANIC"):
+ 						st.wrong.Add(1)
+ 						st.sample(o.bad)
+-					case o.openErr != nil:
+-						st.errs.Add(1) // never got to stream: not counted against the assertion
+-						st.undelivered.Add(1)
+-						st.cls(fmt.Errorf("open: %w", o.openErr))
+ 					case o.bad != "":
+ 						st.wrong.Add(1)
+ 						st.sample(fmt.Sprintf("[%s/%s it=%d g=%d kill=%d/%v] %s", kind, proto, it, g, it%3, (it/3)%2 == 1, o.bad))
+@@ -1943,8 +1948,8 @@
+ 				px.clearLimits()
+ 				time.Sleep(110 * time.Millisecond)
+ 			}
+-			fmt.Printf("HMK label=%s kind=%s/%s iters=%d calls=%d errors=%d retryOK=%d WRONG=%d hangs=%d slow=%d prepFail=%d undelivered=%d nilNoReqSeen=0 nilReplyForwarded=0 nilZeroBytesForwarded=0 complete=%d race=%v\n",
+-				"pg-"+api+"-"+mode, kind, proto, st.iters.Load(), st.calls.Load(), st.errs.Load(), 0, st.wrong.Load(), st.hangs.Load(), 0, 0, st.undelivered.Load(), complete.Load(), raceEnabled)
++			fmt.Printf("HMK label=%s kind=%s/%s iters=%d calls=%d errors=%d retryOK=%d WRONG=%d hangs=%d slow=%d prepFail=%d undelivered=%d nilNoReqSeen=0 nilReplyForwarded=0 nilZeroBytesForwarded=0 complete=%d race=%v cutBeforeRows=%d\n",
++				"pg-"+api+"-"+mode, kind, proto, st.iters.Load(), st.calls.Load(), st.errs.Load(), 0, st.wrong.Load(), st.hangs.Load(), 0, 0, max(int64(iters*8)-(st.calls.Load()-complete.Load()), 0), complete.Load(), raceEnabled, cutBeforeRows.Load())
+ 			for _, s := range st.samples {
+ 				fmt.Println("HMK wrong:", s)
+ 			}

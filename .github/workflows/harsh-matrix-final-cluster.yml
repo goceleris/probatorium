@@ -1,0 +1,252 @@
+name: Harsh Matrix Final (cluster half)
+
+# The cluster half of harsh-matrix-final.yml, called by its `cluster` job, which holds the matrix-tier-cluster concurrency group for this whole
+# workflow. This file declares NO concurrency: a second hold of the same group here would wait on the caller forever.
+#
+#   bootstrap  (hosted) reports any cluster run cancelled while this run entered the group, provisions a runner on every cluster host exactly as the
+#              tiers do (cluster-runner-up), and fails unless the runner of every planned host is online.
+#   host       (self-hosted, one job per planned host, in parallel for host=both) runs the scripts of harshfinal/ in order: paths, verify, (probe) or
+#              docker-ready, images, fixtures, build, run; removes what it created by exact name; then uploads the results area. The run step ends before the job does, so the upload
+#              always has time; the upload runs whatever happened.
+#   teardown   (hosted, always) the tiers' cluster-runner-down: forensics, rescue, cleanup, de-registration, orphan sweep; then the removal of our own objects
+#              by exact name and the pristine check, which fails the job when a host is not as it was at the start. The cleanup removes every
+#              container, so the databases do not survive it; the results live under the runner user's home on disk, outside the runner
+#              directory (which sits on tmpfs and is wiped) and outside the bench root, are uploaded, and stay on purpose.
+#
+# Docker is left exactly as the benchmark flow leaves it (harshfinal/docker-state.sh has the rules): present Docker stays as found; absent Docker is installed
+# by the bootstrap through the dbservices role, recorded in the install manifest, and purged by the cleanup; the bootstrap refuses to install anything when the
+# removal cannot be proven.
+#
+# The host job gets no secret (the four below are read only by the hosted bootstrap and teardown jobs) and a contents: read token.
+
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: The plan's host matrix ({"include":[{"host":..,"arch":..}]}), one host job per entry.
+        type: string
+        required: true
+      mode:
+        description: probe, smoke, final or rerun.
+        type: string
+        required: true
+      celeris_sha:
+        description: The celeris commit under test (proven by the caller's plan job).
+        type: string
+        required: true
+      manifest_sha256:
+        description: The sha256 of harshfinal/MANIFEST-CLUSTER.sha256 the dispatch named (checked again on the host).
+        type: string
+        required: true
+      host_timeout:
+        description: The host job's limit in minutes.
+        type: number
+        required: true
+      run_timeout:
+        description: The run step's limit in minutes (below the job's, so the upload still has time).
+        type: number
+        required: true
+      guard_checked_at:
+        description: When the caller's guard listed the open runs (UTC).
+        type: string
+        required: true
+    secrets:
+      TS_OAUTH_CLIENT_ID:
+        required: true
+      TS_OAUTH_SECRET:
+        required: true
+      RUNNER_PAT:
+        required: true
+      CLUSTER_SSH_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    name: bootstrap cluster runners
+    runs-on: ubuntu-24.04
+    # As every tier's bootstrap: a cold runner-tarball cache once took 13 minutes (probatorium#387).
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    # The attempt these runners were registered in (see the host job).
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report any cluster run cancelled since the guard looked
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CHECKED_AT: ${{ inputs.guard_checked_at }}
+        run: bash tools/stresstally/eviction-audit.sh
+      - uses: ./.github/actions/cluster-runner-up
+        # The composite reads env.CLUSTER_SSH_KEY; scoped to this step.
+        env:
+          CLUSTER_SSH_KEY: ${{ secrets.CLUSTER_SSH_KEY }}
+        with:
+          tailscale-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          tailscale-oauth-secret:    ${{ secrets.TS_OAUTH_SECRET }}
+          gh-runner-pat:             ${{ secrets.RUNNER_PAT }}
+          wait-for-manifest-clear:   "true"
+          wait-timeout-seconds:      "1800"
+      # Each host job waits for ONE named runner; cluster-runner-up only warns when runners are missing. Fail here, so the host jobs are skipped and
+      # teardown runs, instead of a host job queueing for up to 24 h while the run holds matrix-tier-cluster.
+      - name: Confirm the planned hosts' runners are online
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_PAT }}
+          REPO: ${{ github.repository }}
+          MATRIX: ${{ inputs.matrix }}
+        run: bash tools/stresstally/runners-online.sh
+      # Docker on the planned hosts, the benchmark flow's way (harshfinal/docker-prepare.yml): present Docker stays as found; absent Docker is installed
+      # through the dbservices role and recorded in the install manifest that cleanup.yml purges; nothing is installed when its removal cannot be proven
+      # (this step then fails, the host jobs are skipped and the teardown runs). A probe only reports.
+      - name: Docker on the planned hosts (recorded in the install manifest; a probe only reports)
+        shell: bash
+        env:
+          ANSIBLE_HOST_KEY_CHECKING: "False"
+          ANSIBLE_ROLES_PATH: ansible/roles
+          MATRIX: ${{ inputs.matrix }}
+          HM_MODE: ${{ inputs.mode }}
+          HM_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          hosts=$(jq -r '.include[].host' <<<"$MATRIX" | paste -sd, -)
+          prepare=install
+          [ "$HM_MODE" != probe ] || prepare=report
+          ansible-playbook -i ansible/inventory.yml harshfinal/docker-prepare.yml --limit "$hosts" -e "hm_prepare=$prepare" -e "hm_tag=$HM_TAG"
+
+  # A host job runs only on runners its own attempt's bootstrap registered; a re-run of this job alone would otherwise queue for a runner the first
+  # attempt's teardown removed. It is skipped instead, and teardown still runs.
+  host:
+    name: host ${{ matrix.arch }} (${{ matrix.host }})
+    needs: bootstrap
+    if: ${{ needs.bootstrap.outputs.attempt == github.run_attempt }}
+    runs-on: [self-hosted, celeris-cluster, '${{ matrix.host }}']
+    timeout-minutes: ${{ inputs.host_timeout }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    env:
+      HM_MODE: ${{ inputs.mode }}
+      HM_SHA: ${{ inputs.celeris_sha }}
+      HM_HOST: ${{ matrix.host }}
+      HM_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      # probe records the host as found; the other modes refuse a disk with less than 60 GiB free
+      HM_MIN_FREE_GIB: ${{ inputs.mode == 'probe' && '0' || '60' }}
+      HM_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out the host scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: probatorium
+          sparse-checkout: |
+            harshfinal
+            .github/workflows
+            ansible/roles/dbservices
+      # Decides where the run keeps everything (on disk, under the runner user's home: the runner directory is on tmpfs) and exports HM_S, HM_OUT,
+      # HM_R and the rest to every later step. No shipped script that starts a frozen script runs before this step.
+      - name: Set the run's paths
+        shell: bash
+        run: bash probatorium/harshfinal/paths.sh
+      - name: Verify the shipped files and record the host
+        shell: bash
+        run: bash probatorium/harshfinal/verify.sh
+      - name: Probe the host (facts only)
+        if: ${{ inputs.mode == 'probe' }}
+        shell: bash
+        run: bash probatorium/harshfinal/probe.sh
+      - name: Docker is usable (prepared by the bootstrap)
+        if: ${{ inputs.mode != 'probe' }}
+        shell: bash
+        run: bash probatorium/harshfinal/docker-ready.sh
+      - name: Pull the images
+        if: ${{ inputs.mode != 'probe' }}
+        shell: bash
+        run: bash probatorium/harshfinal/images.sh
+      - name: Start the databases
+        if: ${{ inputs.mode != 'probe' }}
+        shell: bash
+        run: bash probatorium/harshfinal/fixtures.sh
+      - name: Build the test binaries for this host
+        if: ${{ inputs.mode == 'smoke' || inputs.mode == 'final' }}
+        shell: bash
+        run: bash probatorium/harshfinal/build.sh build
+      # exec: on a cancel or a timeout the runner signals the step's process alone (SIGINT, then SIGTERM, then SIGKILL), never its children, so that
+      # process must be run.sh, which then stops the runner, the watcher and the running cells before the always() steps below run.
+      #
+      # env --default-signal: the cluster's runner hands every step SIGINT and SIGQUIT ignored (ansible/runner-setup.yml starts it with nohup from a
+      # non-interactive shell), and bash cannot trap a signal that was ignored when it started. Reset here, as on a GitHub-hosted runner
+      # (probatorium#435; the hosts run Ubuntu 26.04, whose uutils env has --default-signal).
+      - name: Run the test suite
+        if: ${{ inputs.mode != 'probe' }}
+        timeout-minutes: ${{ inputs.run_timeout }}
+        shell: bash
+        env:
+          HM_RUN_BUDGET_MIN: ${{ inputs.run_timeout }}
+        run: exec env --default-signal=INT,QUIT,HUP bash probatorium/harshfinal/run.sh "$HM_MODE"
+      # Our own objects by exact name (hm-* and hmrun-pf-* containers, hm-net, hm-gomod, hm-gocache, the tagged images this run added), the daemon and socket
+      # as found, the Cloudflare pin; no prune. Runs whatever happened; the teardown repeats it if this runner is gone, and proves the result.
+      - name: Remove what this run created, by exact name
+        if: ${{ always() && inputs.mode != 'probe' }}
+        shell: bash
+        env:
+          HM_FAIL_ROWS: ${{ env.HM_R }}/FAIL-ROWS.txt
+        run: bash probatorium/harshfinal/docker-state.sh remove
+      - name: Upload the results area
+        if: ${{ always() && env.HM_OUT != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harsh-matrix-final-${{ inputs.mode }}-${{ matrix.host }}-${{ github.run_id }}
+          path: ${{ env.HM_OUT }}/
+          if-no-files-found: warn
+          retention-days: 30
+
+  teardown:
+    name: teardown cluster runners
+    needs: [bootstrap, host]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cluster-runner-down
+        # The composite reads env.CLUSTER_SSH_KEY; scoped to this step.
+        env:
+          CLUSTER_SSH_KEY: ${{ secrets.CLUSTER_SSH_KEY }}
+        with:
+          tailscale-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          tailscale-oauth-secret:    ${{ secrets.TS_OAUTH_SECRET }}
+          gh-runner-pat:             ${{ secrets.RUNNER_PAT }}
+          forensics-reason:          harsh-matrix-final host=${{ needs.host.result }}
+      # After the cleanup (which purged what the install manifest lists): remove our own objects by exact name where this run's runner could not (nothing is
+      # pruned), then run the pristine check. The job fails when a host is not as it was at the start. The results under ~/harsh-matrix-final stay on purpose.
+      - name: Remove what the final created by exact name, and prove the hosts are pristine
+        if: always()
+        shell: bash
+        env:
+          ANSIBLE_HOST_KEY_CHECKING: "False"
+          MATRIX: ${{ inputs.matrix }}
+          HM_MODE: ${{ inputs.mode }}
+          HM_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          hosts=$(jq -r '.include[].host' <<<"$MATRIX" | paste -sd, -)
+          remove=true
+          [ "$HM_MODE" != probe ] || remove=false
+          ansible-playbook -i ansible/inventory.yml harshfinal/docker-teardown.yml --limit "$hosts" -e "hm_tag=$HM_TAG" -e "hm_remove=$remove"
