@@ -7,6 +7,7 @@
 #          toolchain image fails the job, and a missing file fails it too. Other modes record only.
 #   check  (mode rerun) recomputes the hashes of the binaries already in $HM_S and compares them with $HM_OUT/BINARIES.sha256.
 set -euo pipefail
+# shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 hm_need_hms
 : "${HM_OUT:?HM_OUT}"

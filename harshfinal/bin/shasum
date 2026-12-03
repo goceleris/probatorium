@@ -1,11 +1,11 @@
 #!/bin/bash
 # shasum for hosts that ship sha256sum but not the perl shasum: the frozen scripts only call `shasum -a 256 [-c] [files]`.
-# When a real shasum exists elsewhere on PATH it is used; otherwise -a 256 is mapped to sha256sum.
-self=$(cd "$(dirname "$0")" && pwd)
+# When a real shasum exists elsewhere on PATH it is used; otherwise -a 256 is mapped to sha256sum. Uses no external command before that choice
+# (a PATH without dirname must not make it call itself).
 real=""
 IFS=: read -ra dirs <<< "$PATH"
 for d in "${dirs[@]}"; do
-  [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd)" != "$self" ] && [ -x "$d/shasum" ] && { real="$d/shasum"; break; }
+  [ -n "$d" ] && [ -x "$d/shasum" ] && ! [ "$d/shasum" -ef "$0" ] && { real="$d/shasum"; break; }
 done
 [ -n "$real" ] && exec "$real" "$@"
 args=()

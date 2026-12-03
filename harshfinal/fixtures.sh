@@ -7,6 +7,7 @@
 #   - hm-mc2 (memcached -m 768) is created here: servers.sh never creates it (FINAL-MATRIX-PLAN: hm-mc2 is memcached -m 768; lanes K1, K2, KA, MC5M use it).
 # Also creates the volumes hm-gomod and hm-gocache (build.sh's module and build caches). A fixture that already exists is an error: the run starts on fresh fixtures.
 set -euo pipefail
+# shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 facts=${HM_FACTS:-}
 [ -n "$facts" ] || facts=$(mktemp -d)

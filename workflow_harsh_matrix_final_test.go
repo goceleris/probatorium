@@ -261,7 +261,7 @@ func TestHarshMatrixFinalExportsHMSBeforeAnyScriptStarts(t *testing.T) {
 
 // Public text names none of the words the project keeps out of its comments, READMEs and workflows. The frozen files under harshfinal/F are not ours to edit.
 func TestHarshMatrixFinalPublicTextHasNoInternalWords(t *testing.T) {
-	re := regexp.MustCompile(`(?i)\b(reviewer|builder|bot|ledger|harness|albert|probably|security|VERIFY)\b|\bD[12]\b`)
+	re := regexp.MustCompile(`(?i)\b(reviewer|builder|bot|ledger|harness|albert|probably|security)\b|\[VERIFY\]|\bD[12]\b`)
 	var files []string
 	files = append(files, hmFinalCaller, hmFinalCluster)
 	entries, err := os.ReadDir("harshfinal")

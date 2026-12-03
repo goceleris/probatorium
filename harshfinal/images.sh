@@ -5,6 +5,7 @@
 # Cloudflare R2 host of Docker Hub's blobs) is black-holed, so the R2 host is pinned to 172.64.66.3 in /etc/hosts for the pulls and the pin is removed again
 # (on exit, whatever happened). HM_HOSTS_FILE and HM_SUDO exist for the tests.
 set -uo pipefail
+# shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 PIN="172.64.66.3 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com"
 HOSTS=${HM_HOSTS_FILE:-/etc/hosts}

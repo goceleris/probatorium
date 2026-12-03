@@ -4,6 +4,7 @@
 # the disks, Docker (installed? usable? what the install would take), one small image pulled (with the Cloudflare pin only if the plain pull fails) and a Docker
 # network created and removed under a throwaway name, a tmpfs mount of the kind hm-pg uses, and the tools the scripts need.
 set -uo pipefail
+# shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 : "${HM_FACTS:?HM_FACTS}" "${HM_RUN_DIR:?HM_RUN_DIR}"
 mkdir -p "$HM_FACTS"

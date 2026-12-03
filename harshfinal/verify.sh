@@ -4,6 +4,7 @@
 # 2. records the host as found: kernel, CPUs, memory, boot id, docker version, free disk, runner user, whether /tmp is tmpfs, df of the results path;
 # 3. refuses a results path on tmpfs/ramfs, and less than HM_MIN_FREE_GIB (default 60) free on it.
 set -euo pipefail
+# shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 hm_need_hms
 : "${HM_FACTS:?HM_FACTS}" "${HM_RUN_DIR:?HM_RUN_DIR}"

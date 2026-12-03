@@ -9,6 +9,7 @@
 #   HM_R         <out>/results       the results directory of the matrix (its siblings <R>.FINAL-RUN.txt and <R>-alone* sit in out/)
 # Inputs: HM_MODE (probe|smoke|final|rerun), HM_SHA (40 hex), HM_HOST, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT.
 set -euo pipefail
+# shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 : "${HM_MODE:?HM_MODE}" "${HM_SHA:?HM_SHA}"
 [[ $HM_SHA =~ ^[0-9a-f]{40}$ ]] || hm_die "celeris sha is not 40 hex characters: $HM_SHA"

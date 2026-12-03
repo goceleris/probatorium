@@ -5,9 +5,9 @@
 HF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 F=$HF/F
 FH=$F/harsh-matrix
-HM_SUDO=${HM_SUDO:-sudo -n}
+HM_SUDO=${HM_SUDO-sudo -n}   # empty = no sudo (tests); unset = sudo -n, never a password prompt
 # names the files of THIS dispatch inside a results area that a later rerun dispatch writes into again
-HM_TAG=${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}
+HM_TAG=${HM_TAG:-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}}
 
 hm_log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 hm_die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }

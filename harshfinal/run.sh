@@ -10,6 +10,7 @@
 # The watcher runs with --no-master: its own master rebuild would call the assembler without --load-limit (the frozen default is 7). This script rebuilds the master
 # itself every 20 minutes with the right limit, prints the status line and the head of the table to the job log, and names every new FAIL row.
 set -uo pipefail
+# shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 mode=${1:-}
 case "$mode" in smoke | final | rerun) ;; *) hm_die "usage: run.sh smoke|final|rerun" ;; esac

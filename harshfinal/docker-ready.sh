@@ -6,6 +6,7 @@
 #                    repository's dbservices role does it (docker-ready.yml runs the role on this host; an installed but unreachable Docker gets the
 #                    role's own two steps, daemon started and socket opened). Without that it stops with a clear message.
 set -uo pipefail
+# shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 mode=${1:-run}
 facts=${HM_FACTS:-}
