@@ -33,7 +33,7 @@ run() { echo "\$ $*"; "$@" 2>&1 | head -n "${HM_PROBE_LINES:-40}"; }
   sec "tools"
   for t in docker git python3 jq curl shasum sha256sum perl awk findmnt pgrep xargs ansible-playbook; do echo "$t: $(command -v "$t" || echo missing)"; done
   echo "ansible venv: $([ -x "/tmp/actions-runner-$(hostname -s)/ansible-venv/bin/ansible-playbook" ] && echo present || echo missing)"
-  sec "docker"
+  sec "docker: who installed it, the pristine check as the host is now, whether an install would be refused (nothing is installed or removed here)"
   bash "$HF/docker-ready.sh" probe
   if docker info >/dev/null 2>&1; then
     run docker version

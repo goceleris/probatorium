@@ -41,4 +41,11 @@ elif command -v go >/dev/null 2>&1; then
 else
   echo "  SKIP go is not installed here: run \`go test -run 'HarshMatrixFinal|StressClusterGuardKnowsEveryClusterWorkflow' .\` at the repository root"
 fi
+if command -v ansible-playbook >/dev/null 2>&1; then
+  for pb in docker-prepare docker-teardown; do
+    (cd "$REPO" && ANSIBLE_ROLES_PATH=ansible/roles ANSIBLE_LOCAL_TEMP=$T/a ANSIBLE_HOME=$T/ah ansible-playbook -i ansible/inventory.yml harshfinal/$pb.yml --syntax-check >"$T/ansible-$pb.out" 2>&1) && ok "ansible --syntax-check of harshfinal/$pb.yml" || { fail "ansible syntax of $pb"; tail -5 "$T/ansible-$pb.out"; }
+  done
+else
+  echo "  SKIP ansible-playbook is not installed here: the two Docker playbooks were syntax-checked with ansible-core in a container by the author"
+fi
 summary

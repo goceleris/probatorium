@@ -6,11 +6,16 @@ name: Harsh Matrix Final (cluster half)
 #   bootstrap  (hosted) reports any cluster run cancelled while this run entered the group, provisions a runner on every cluster host exactly as the
 #              tiers do (cluster-runner-up), and fails unless the runner of every planned host is online.
 #   host       (self-hosted, one job per planned host, in parallel for host=both) runs the scripts of harshfinal/ in order: paths, verify, (probe) or
-#              docker-ready, images, fixtures, build, run; then uploads the results area. The run step ends before the job does, so the upload
+#              docker-ready, images, fixtures, build, run; removes what it created by exact name; then uploads the results area. The run step ends before the job does, so the upload
 #              always has time; the upload runs whatever happened.
-#   teardown   (hosted, always) the tiers' cluster-runner-down: forensics, rescue, cleanup, de-registration, orphan sweep. The cleanup removes every
+#   teardown   (hosted, always) the tiers' cluster-runner-down: forensics, rescue, cleanup, de-registration, orphan sweep; then the removal of our own objects
+#              by exact name and the pristine check, which fails the job when a host is not as it was at the start. The cleanup removes every
 #              container, so the databases do not survive it; the results live under the runner user's home on disk, outside the runner
-#              directory (which sits on tmpfs and is wiped), and are uploaded before the teardown starts.
+#              directory (which sits on tmpfs and is wiped) and outside the bench root, are uploaded, and stay on purpose.
+#
+# Docker is left exactly as the benchmark flow leaves it (harshfinal/docker-state.sh has the rules): present Docker stays as found; absent Docker is installed
+# by the bootstrap through the dbservices role, recorded in the install manifest, and purged by the cleanup; the bootstrap refuses to install anything when the
+# removal cannot be proven.
 #
 # The host job gets no secret (the four below are read only by the hosted bootstrap and teardown jobs) and a contents: read token.
 
@@ -101,6 +106,23 @@ jobs:
           REPO: ${{ github.repository }}
           MATRIX: ${{ inputs.matrix }}
         run: bash tools/stresstally/runners-online.sh
+      # Docker on the planned hosts, the benchmark flow's way (harshfinal/docker-prepare.yml): present Docker stays as found; absent Docker is installed
+      # through the dbservices role and recorded in the install manifest that cleanup.yml purges; nothing is installed when its removal cannot be proven
+      # (this step then fails, the host jobs are skipped and the teardown runs). A probe only reports.
+      - name: Docker on the planned hosts (recorded in the install manifest; a probe only reports)
+        shell: bash
+        env:
+          ANSIBLE_HOST_KEY_CHECKING: "False"
+          ANSIBLE_ROLES_PATH: ansible/roles
+          MATRIX: ${{ inputs.matrix }}
+          HM_MODE: ${{ inputs.mode }}
+          HM_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          hosts=$(jq -r '.include[].host' <<<"$MATRIX" | paste -sd, -)
+          prepare=install
+          [ "$HM_MODE" != probe ] || prepare=report
+          ansible-playbook -i ansible/inventory.yml harshfinal/docker-prepare.yml --limit "$hosts" -e "hm_prepare=$prepare" -e "hm_tag=$HM_TAG"
 
   # A host job runs only on runners its own attempt's bootstrap registered; a re-run of this job alone would otherwise queue for a runner the first
   # attempt's teardown removed. It is skipped instead, and teardown still runs.
@@ -122,8 +144,7 @@ jobs:
       HM_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
       # probe records the host as found; the other modes refuse a disk with less than 60 GiB free
       HM_MIN_FREE_GIB: ${{ inputs.mode == 'probe' && '0' || '60' }}
-      # smoke, final and rerun may repair a host without Docker, only through the dbservices role (harshfinal/docker-ready.sh); a probe never changes the host
-      HM_DOCKER_INSTALL: ${{ inputs.mode == 'probe' && '0' || '1' }}
+      HM_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Check out the host scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,7 +167,7 @@ jobs:
         if: ${{ inputs.mode == 'probe' }}
         shell: bash
         run: bash probatorium/harshfinal/probe.sh
-      - name: Docker is ready
+      - name: Docker is usable (prepared by the bootstrap)
         if: ${{ inputs.mode != 'probe' }}
         shell: bash
         run: bash probatorium/harshfinal/docker-ready.sh
@@ -175,6 +196,12 @@ jobs:
         env:
           HM_RUN_BUDGET_MIN: ${{ inputs.run_timeout }}
         run: exec env --default-signal=INT,QUIT,HUP bash probatorium/harshfinal/run.sh "$HM_MODE"
+      # Our own objects by exact name (hm-* and hmrun-pf-* containers, hm-net, hm-gomod, hm-gocache, the tagged images this run added), the daemon and socket
+      # as found, the Cloudflare pin; no prune. Runs whatever happened; the teardown repeats it if this runner is gone, and proves the result.
+      - name: Remove what this run created, by exact name
+        if: ${{ always() && inputs.mode != 'probe' }}
+        shell: bash
+        run: bash probatorium/harshfinal/docker-state.sh remove
       - name: Upload the results area
         if: ${{ always() && env.HM_OUT != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -205,3 +232,19 @@ jobs:
           tailscale-oauth-secret:    ${{ secrets.TS_OAUTH_SECRET }}
           gh-runner-pat:             ${{ secrets.RUNNER_PAT }}
           forensics-reason:          harsh-matrix-final host=${{ needs.host.result }}
+      # After the cleanup (which purged what the install manifest lists): remove our own objects by exact name where this run's runner could not (nothing is
+      # pruned), then run the pristine check. The job fails when a host is not as it was at the start. The results under ~/harsh-matrix-final stay on purpose.
+      - name: Remove what the final created by exact name, and prove the hosts are pristine
+        if: always()
+        shell: bash
+        env:
+          ANSIBLE_HOST_KEY_CHECKING: "False"
+          MATRIX: ${{ inputs.matrix }}
+          HM_MODE: ${{ inputs.mode }}
+          HM_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          hosts=$(jq -r '.include[].host' <<<"$MATRIX" | paste -sd, -)
+          remove=true
+          [ "$HM_MODE" != probe ] || remove=false
+          ansible-playbook -i ansible/inventory.yml harshfinal/docker-teardown.yml --limit "$hosts" -e "hm_tag=$HM_TAG" -e "hm_remove=$remove"

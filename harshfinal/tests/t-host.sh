@@ -69,12 +69,18 @@ grep -q 'R2 host pinned' "$T/img2.out" && ! grep -q '172.64.66.3' "$T/hosts" && 
 for im in golang:1.27.4 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41; do grep -qF -- "$im" "$HF/lib.sh" || fail "image $im missing from lib.sh"; done
 ok "the five images of the plan are in lib.sh: golang:1.27.4 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41"
 grep -qF '172.64.66.3 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com' "$HF/images.sh" && ok "the pin line is the dbservices role's line, character for character" || fail "pin line"
-# --- docker-ready.sh
-touch "$STUB/docker-broken"; export HM_SUDO="true"
+# --- images.sh: a pull that fails even with the pin leaves no pin behind (every exit path)
+export HM_HOSTS_FILE=$T/hosts2; printf '172.17.0.2 host\n' >"$HM_HOSTS_FILE"; mkdir -p "$T/stub3"; printf '#!/bin/bash\n[ "$1" = image ] && exit 1\n[ "$1" = pull ] && { echo "i/o timeout" >&2; exit 1; }\nexit 0\n' >"$T/stub3/docker"; chmod +x "$T/stub3/docker"
+(PATH="$T/stub3:$PATH"; bash "$HF/images.sh" busybox:latest >"$T/img3.out" 2>&1) && fail "a failing pull exited 0" || ok "images.sh exits non-zero when the pull fails even with the pin"
+! grep -q 172.64.66.3 "$HM_HOSTS_FILE" && grep -q 'R2 pin removed' "$T/img3.out" && ok "the pin is removed on that failure path too" || fail "pin left after a failed pull: $(cat "$HM_HOSTS_FILE")"
+# --- docker-ready.sh installs and repairs nothing
+touch "$STUB/docker-broken"
 out=$(HM_FACTS=$T/f2 bash "$HF/docker-ready.sh" probe 2>&1); r=$?
-[ "$r" = 0 ] && echo "$out" | grep -q 'docker usable: NO' && ok "probe: reports an unusable docker and exits 0 without changing anything" || fail "probe: $out"
-out=$(HM_DOCKER_INSTALL=0 bash "$HF/docker-ready.sh" 2>&1); r=$?
-[ "$r" -ne 0 ] && echo "$out" | grep -q 'HM_DOCKER_INSTALL is not 1' && ok "without HM_DOCKER_INSTALL=1 an unusable docker stops the run with a clear message" || fail "no-install: $out"
+[ "$r" = 0 ] && echo "$out" | grep -q 'who installed Docker' && ok "probe: the Docker report, exit 0" || fail "probe: $out"
+out=$(bash "$HF/docker-ready.sh" 2>&1); r=$?
+[ "$r" -ne 0 ] && echo "$out" | grep -q 'The bootstrap prepares it' && ok "an unusable docker stops the host job with a message that names the bootstrap (nothing is repaired here)" || fail "unusable: $out"
+! grep -v '^#' "$HF/docker-ready.sh" | grep -qE 'sudo|apt-get|ansible-playbook|chmod|systemctl' && ok "docker-ready.sh contains no install or repair command" || fail "docker-ready.sh changes the host"
+rm -f "$STUB/docker-broken"
 # --- paths: the results path may not be tmpfs (the function is the one verify.sh and paths.sh call)
 ( . "$HF/lib.sh"; hm_fstype() { echo tmpfs; }; hm_need_disk /x ) >/dev/null 2>&1 && fail "a tmpfs results path was accepted" || ok "a results path on tmpfs is refused"
 ( . "$HF/lib.sh"; HM_MODE=probe; hm_fstype() { echo tmpfs; }; hm_need_disk /x ) >/dev/null 2>&1 && ok "a probe records a tmpfs path instead of refusing" || fail "probe tmpfs"

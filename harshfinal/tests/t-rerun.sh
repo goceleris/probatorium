@@ -63,4 +63,15 @@ HM_LOOP_DEADLINE=$(($(date +%s) + 3600)) bash "$HF/final-rerun-loop.sh" "$R6" 3 
 # 4. refusals
 bash "$HF/final-rerun-loop.sh" "$T/nope" >/dev/null 2>&1 && fail "loop ran on a missing directory" || ok "the loop refuses a directory without the FINAL marker"
 env -u LOAD_LIMIT bash "$HF/final-rerun-loop.sh" "$R" >/dev/null 2>&1 && fail "loop ran without LOAD_LIMIT" || ok "the loop refuses to run without LOAD_LIMIT (the frozen default 7 must never apply)"
+# 5. FAIL rows go to a file in the results directory, with the time, once each
+R7=$T/R-fails; mkres "$R7" 3.0
+python3 "$FH/prefinal_results.py" "$R7" "$T/lists" "$T/m-fail.md" --tree t --load-limit 8 >/dev/null 2>&1
+out1=$(bash "$HF/failrows.sh" "$T/m-fail.md" "$R7/FAIL-ROWS.txt"); n1=$(grep -c . "$R7/FAIL-ROWS.txt")
+echo "$out1" | grep -q '^NEW FAIL ROW: ' && [ "$n1" -ge 1 ] && ok "a FAIL row is printed and written to FAIL-ROWS.txt ($n1 row(s))" || fail "failrows: [$out1] $n1"
+head -1 "$R7/FAIL-ROWS.txt" | grep -qE '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z	\|' && ok "each line is the UTC time, a tab, and the master row" || fail "line format: $(head -1 "$R7/FAIL-ROWS.txt")"
+out2=$(bash "$HF/failrows.sh" "$T/m-fail.md" "$R7/FAIL-ROWS.txt"); n2=$(grep -c . "$R7/FAIL-ROWS.txt")
+[ -z "$out2" ] && [ "$n2" = "$n1" ] && ok "a second call prints and writes nothing new" || fail "second call: [$out2] $n2 vs $n1"
+bash "$HF/failrows.sh" "$T/m-hot.md" "$T/none/FAIL-ROWS.txt" >/dev/null; [ ! -s "$T/none/FAIL-ROWS.txt" ] && ok "a master without FAIL rows writes an empty file (INCONCLUSIVE rows are not FAIL rows)" || fail "rows from an INCONCLUSIVE master"
+grep -q 'failrows.sh' "$HF/run.sh" && grep -q 'FAIL-ROWS.txt' "$HF/run.sh" && ok "run.sh writes its FAIL rows through failrows.sh to \$R/FAIL-ROWS.txt" || fail "run.sh does not use failrows.sh"
+grep -q 'results/FAIL-ROWS.txt' "$REPO/.github/workflows/harsh-matrix-final.yml" && ok "the summary job echoes the tail of the file from the artifact" || fail "summary lacks the FAIL rows"
 summary

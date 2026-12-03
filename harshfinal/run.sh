@@ -64,14 +64,7 @@ status_line() {
   [ -f "$R/WORKER-EVENTS.log" ] && echo "  last worker event: $(tail -1 "$R/WORKER-EVENTS.log")"
   [ -f "$R/ALERTS.log" ] && echo "  last alert: $(tail -1 "$R/ALERTS.log")"
 }
-new_fail_rows() {
-  [ -f "$MASTER" ] || return 0
-  grep -E '\*\*FAIL' "$MASTER" | while IFS= read -r row; do
-    grep -qxF "$row" "$HM_OUT/fail-rows-seen.txt" 2>/dev/null && continue
-    echo "$row" >>"$HM_OUT/fail-rows-seen.txt"
-    echo "NEW FAIL ROW: $row"
-  done
-}
+new_fail_rows() { bash "$HF/failrows.sh" "$MASTER" "$R/FAIL-ROWS.txt"; }   # prints them and appends them, with the time, to $R/FAIL-ROWS.txt (uploaded with the results)
 report_once() {
   status_line
   if [ -d "$R" ] && assemble; then
@@ -120,6 +113,8 @@ finish() {  # exit code
   [ -d "$R" ] && assemble || true
   if [ -f "$MASTER" ]; then
     head -n 80 "$MASTER"
+    new_fail_rows
+    if [ -s "$R/FAIL-ROWS.txt" ]; then { echo "### FAIL rows (the file $R/FAIL-ROWS.txt, in the artifact)"; echo '```'; tail -n 40 "$R/FAIL-ROWS.txt"; echo '```'; } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"; fi
     { echo "### harsh matrix $mode on $(hostname -s): the head of the master table"; echo '```'; head -n 60 "$MASTER"; echo '```'; } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
   fi
   cp /proc/sys/kernel/random/boot_id "$HM_FACTS/boot-id-end.txt" 2>/dev/null || true

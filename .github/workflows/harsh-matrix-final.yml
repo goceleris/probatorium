@@ -255,6 +255,9 @@ jobs:
             [ -d "$d" ] || continue
             echo "### $(basename "$d")" >>"$GITHUB_STEP_SUMMARY"
             for f in "$d"VOID-*.txt "$d"RUNNER-FAILED.txt "$d"STOPPED.txt; do [ -e "$f" ] && echo "- **$(basename "$f")**: $(head -c 300 "$f")" >>"$GITHUB_STEP_SUMMARY"; done
+            if [ -s "$d/results/FAIL-ROWS.txt" ]; then
+              { echo "FAIL rows (results/FAIL-ROWS.txt):"; echo '```'; tail -n 40 "$d/results/FAIL-ROWS.txt"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+            fi
             if [ -f "$d/MASTER.md" ]; then
               { echo '```'; head -n 60 "$d/MASTER.md"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
             fi

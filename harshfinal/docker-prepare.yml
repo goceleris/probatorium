@@ -1,0 +1,77 @@
+---
+# Bootstrap step: Docker on the planned hosts exactly the way the benchmark flow does it, and nothing new.
+#   - Docker already on the host: it stays as found. If it is installed but not usable by the runner user, the dbservices role's own two steps are done (daemon
+#     started, socket opened) and what was changed is recorded, so the teardown puts it back.
+#   - Docker absent: the dbservices role installs it (deploy.yml: "ONLY the dbservices role may install docker"), and docker.io is recorded in the same install
+#     manifest the deploy writes (/tmp/celeris-bench-manifest.json), so cleanup.yml's apt-purge of what WE installed covers it. Before installing anything the
+#     play checks that its removal can be proven; when it cannot, the play stops with the reasons and nothing is installed.
+#   - hm_prepare=report (the probe): records nothing, installs nothing, prints the facts and the decision.
+# Run from the repository root:
+#   ANSIBLE_ROLES_PATH=ansible/roles ansible-playbook -i ansible/inventory.yml harshfinal/docker-prepare.yml --limit <hosts> -e hm_prepare=install -e hm_tag=<run id>-<attempt>
+- name: harshfinal | Docker the way the benchmark flow does it
+  hosts: cluster
+  gather_facts: true
+  vars:
+    hm_prepare: install
+    hm_tag: local
+    manifest_path: /tmp/celeris-bench-manifest.json
+    installed_packages: []
+    fetched_versions: {}
+  environment:
+    HM_BASE: "{{ ansible_user_dir }}/harsh-matrix-final"
+    HM_TAG: "{{ hm_tag }}"
+    HM_OWNER: "{{ ansible_user_id }}"
+    HM_MANIFEST: "{{ manifest_path }}"
+  tasks:
+    - name: Report the Docker facts and the decision (a probe changes nothing)
+      become: true
+      ansible.builtin.script: docker-state.sh report
+      when: hm_prepare == 'report'
+      changed_when: false
+      register: hm_report
+
+    - name: Show the report
+      ansible.builtin.debug:
+        msg: "{{ hm_report.stdout_lines }}"
+      when: hm_prepare == 'report'
+
+    - name: Record the start state
+      become: true
+      ansible.builtin.script: docker-state.sh record
+      when: hm_prepare == 'install'
+      changed_when: false
+
+    - name: Can the removal of a Docker install be proven? (exit 0 present, 10 install, 20 refused)
+      become: true
+      ansible.builtin.script: docker-state.sh decide
+      when: hm_prepare == 'install'
+      changed_when: false
+      failed_when: false
+      register: hm_decide
+
+    - name: Refuse to install when the removal cannot be proven
+      ansible.builtin.fail:
+        msg: "{{ hm_decide.stdout_lines }}"
+      when: hm_prepare == 'install' and hm_decide.rc == 20
+
+    - name: Docker is installed but not usable (the dbservices role's daemon and socket steps)
+      become: true
+      ansible.builtin.script: docker-state.sh open
+      when: hm_prepare == 'install' and hm_decide.rc == 0
+      changed_when: false
+
+    - name: Install Docker through the dbservices role
+      ansible.builtin.include_role:
+        name: dbservices
+      when: hm_prepare == 'install' and hm_decide.rc == 10
+
+    - name: Record docker.io in the install manifest (cleanup.yml purges what the manifest lists)
+      become: true
+      ansible.builtin.script: docker-state.sh manifest
+      when: hm_prepare == 'install' and hm_decide.rc == 10
+
+    - name: Docker is usable
+      become: true
+      ansible.builtin.script: docker-state.sh ready
+      when: hm_prepare == 'install'
+      changed_when: false

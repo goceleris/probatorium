@@ -307,3 +307,44 @@ func TestHarshMatrixFinalManifestVerifies(t *testing.T) {
 		t.Errorf("unexpected output:\n%s", out)
 	}
 }
+
+// Docker is left exactly as the benchmark flow leaves it: the bootstrap prepares it through the dbservices role and the install manifest, the host job
+// removes its own objects by exact name whatever happened, and the teardown repeats that and runs the pristine check after the cleanup.
+func TestHarshMatrixFinalLeavesDockerAsFound(t *testing.T) {
+	called := hmFinalSrc(t, hmFinalCluster)
+	boot := jobSection(t, called, "bootstrap")
+	if !strings.Contains(boot, "harshfinal/docker-prepare.yml") || !strings.Contains(boot, "ANSIBLE_ROLES_PATH: ansible/roles") {
+		t.Error("the bootstrap does not prepare Docker through harshfinal/docker-prepare.yml (the dbservices role)")
+	}
+	if !strings.Contains(boot, `[ "$HM_MODE" != probe ] || prepare=report`) {
+		t.Error("a probe must only report on Docker, never install")
+	}
+	if strings.Contains(called, "HM_DOCKER_INSTALL") {
+		t.Error("the host job must not install Docker (HM_DOCKER_INSTALL): the bootstrap does, through the manifest")
+	}
+	host := jobSection(t, called, "host")
+	rm := regexp.MustCompile(`(?s)- name: Remove what this run created, by exact name\n\s+if: (.*?)\n.*?run: (.*?)\n`).FindStringSubmatch(host)
+	if rm == nil || !strings.Contains(rm[1], "always()") || !strings.Contains(rm[2], "docker-state.sh remove") {
+		t.Errorf("the host job's removal step must run if: always() and call docker-state.sh remove, got %q", rm)
+	}
+	if strings.Index(host, "Remove what this run created") > strings.Index(host, "Upload the results area") {
+		t.Error("the removal must come before the upload")
+	}
+	down := jobSection(t, called, "teardown")
+	i, j := strings.Index(down, "cluster-runner-down"), strings.Index(down, "harshfinal/docker-teardown.yml")
+	if i < 0 || j < i {
+		t.Error("the pristine check must run after cluster-runner-down (the cleanup that purges the manifest's packages)")
+	}
+	if !regexp.MustCompile(`(?s)Remove what the final created by exact name, and prove the hosts are pristine\n\s+if: always\(\)`).MatchString(down) {
+		t.Error("the teardown's removal and pristine check must run if: always()")
+	}
+	for _, f := range []string{"harshfinal/docker-state.sh", "harshfinal/docker-prepare.yml", "harshfinal/docker-teardown.yml"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if regexp.MustCompile(`docker\s+(\w+\s+)?prune`).MatchString(withoutComments(string(b))) {
+			t.Errorf("%s calls a docker prune: only our own objects, by exact name, may be removed", f)
+		}
+	}
+}
