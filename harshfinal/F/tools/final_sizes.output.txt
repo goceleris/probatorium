@@ -1,0 +1,22 @@
+| lane | runs | cell-minutes | basis |
+|---|---|---|---|
+| A | 24 | 266 | harsh |
+| B | 32 | 387 | harsh |
+| C | 34 | 392 | harsh |
+| CTLD | 4 | 7 | harsh |
+| CTLKA | 5 | 19 | K (measured) |
+| D | 20 | 62 | harsh |
+| DR | 12 | 67 | harsh |
+| DS | 24 | 55 | harsh |
+| K1 | 7 | 47 | K (measured) |
+| K1R | 3 | 49 | K (measured) |
+| K2 | 18 | 65 | K (measured) |
+| KA | 15 | 15 | K (measured) |
+| KAH | 15 | 15 | K (measured) |
+| KAR | 4 | 5 | K (measured) |
+| KSTM | 6 | 19 | K (measured) |
+| MC5M | 4 | 80 | harsh |
+| STM | 12 | 18 | K (measured) |
+core lanes (A B C STM D DS MC5M K1 K2 KSTM KA K1R KAR; the 199 of the plan plus 4 adaptive runs): runs 203 cell-hours 24.34
+DR (Redis D shape): 12 runs, 1.11 h ; KAH: 15 runs, 0.26 h ; controls: 9 runs, 0.42 h
+ALL: runs 239 cell-hours 26.13

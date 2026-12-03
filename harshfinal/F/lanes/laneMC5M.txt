@@ -1,0 +1,4 @@
+mc5m-text-unstarted-norace norace TestHarshMC HM_DRIVER=mc HM_MODE=unstarted HM_PROTO=text HM_ADDR=hm-mc2:11211 HM_KIND=get:4,gets:2,multiget:3,set:2,delete:1,incr:1 HM_CALLS=5000000 HM_SECS=1200
+mc5m-text-unstarted-race race TestHarshMC HM_DRIVER=mc HM_MODE=unstarted HM_PROTO=text HM_ADDR=hm-mc2:11211 HM_KIND=get:4,gets:2,multiget:3,set:2,delete:1,incr:1 HM_CALLS=5000000 HM_SECS=1200
+mc5m-binary-unstarted-norace norace TestHarshMC HM_DRIVER=mc HM_MODE=unstarted HM_PROTO=binary HM_ADDR=hm-mc2:11211 HM_KIND=get:4,multiget:3,set:2 HM_CALLS=5000000 HM_SECS=1200
+mc5m-binary-unstarted-race race TestHarshMC HM_DRIVER=mc HM_MODE=unstarted HM_PROTO=binary HM_ADDR=hm-mc2:11211 HM_KIND=get:4,multiget:3,set:2 HM_CALLS=5000000 HM_SECS=1200
