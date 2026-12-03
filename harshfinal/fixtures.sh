@@ -1,6 +1,6 @@
 #!/bin/bash
 # usage: fixtures.sh            (host job; docker must be ready and the images pulled)
-# The servers of the matrix, as F/harsh-matrix/servers.sh runs them (one container each on the docker network hm-net), started ONE AT A TIME in the freeze page's
+# The servers of the test suite, as F/harsh-matrix/servers.sh runs them (one container each on the docker network hm-net), started ONE AT A TIME in the freeze page's
 # order with its health checks: hm-pg, hm-mc, hm-mc2, hm-redis, hm-valkey, hm-rcl. Every flag is servers.sh's, with two declared differences:
 #   - hm-pg keeps its data directory on a 16 GiB tmpfs (declared change; the same pattern as ansible/bench.yml: PGDATA is a subdirectory of the tmpfs mount,
 #     because Docker mounts the tmpfs world-writable and Postgres refuses such a data directory). The host's memory is printed beside it.
@@ -16,7 +16,7 @@ PG_TMPFS=${HM_PG_TMPFS:-16g}
 NET=hm-net
 
 for c in hm-pg hm-mc hm-mc2 hm-redis hm-valkey hm-rcl; do
-  if docker container inspect "$c" >/dev/null 2>&1; then hm_die "container $c already exists: the matrix starts on fresh fixtures (the teardown of the previous run removes them)"; fi
+  if docker container inspect "$c" >/dev/null 2>&1; then hm_die "container $c already exists: the test suite starts on fresh fixtures (the teardown of the previous run removes them)"; fi
 done
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET"
 for v in hm-gomod hm-gocache; do docker volume inspect "$v" >/dev/null 2>&1 || docker volume create "$v"; done

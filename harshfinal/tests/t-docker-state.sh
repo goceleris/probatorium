@@ -36,6 +36,7 @@ STUB
 echo "systemctl $*" >>"$STUB_LOG"
 case "$1" in
   is-active) [ -e "$STUB_S/daemon-active" ] && echo active || echo inactive ;;
+  is-enabled) [ -e "$STUB_S/socket-activation" ] && echo enabled || echo disabled ;;
   start) touch "$STUB_S/daemon-active" "$STUB_S/docker-up" ;;
   stop) rm "$STUB_S/daemon-active" "$STUB_S/docker-up" 2>/dev/null; true ;;
 esac
@@ -45,16 +46,18 @@ STUB
 #!/bin/bash
 echo "docker $*" >>"$STUB_LOG"
 case "$1" in
-  info) [ -e "$STUB_S/docker-up" ] && exit 0 || { echo "Cannot connect to the Docker daemon" >&2; exit 1; } ;;
+  info) if [ ! -e "$STUB_S/docker-up" ] && [ -e "$STUB_S/socket-activation" ]; then touch "$STUB_S/docker-up" "$STUB_S/daemon-active"; fi
+        [ -e "$STUB_S/docker-up" ] && exit 0 || { echo "Cannot connect to the Docker daemon" >&2; exit 1; } ;;
   version) echo 26.1.5; exit 0 ;;
   ps) ls "$STUB_S/containers" ;;
   images) cat "$STUB_S"/images/* 2>/dev/null ;;
   container) [ "$2" = inspect ] && [ -e "$STUB_S/containers/$3" ] ;;
-  network) case "$2" in inspect) [ -e "$STUB_S/networks/$3" ] ;; rm) rm "$STUB_S/networks/$3" ;; esac ;;
-  volume) case "$2" in inspect) [ -e "$STUB_S/volumes/$3" ] ;; rm) rm "$STUB_S/volumes/$3" ;; esac ;;
+  network) case "$2" in inspect) [ -e "$STUB_S/networks/$3" ] ;; rm) rm "$STUB_S/networks/$3" ;; ls) ls "$STUB_S/networks" ;; esac ;;
+  volume) case "$2" in inspect) [ -e "$STUB_S/volumes/$3" ] ;; rm) rm "$STUB_S/volumes/$3" ;; ls) ls "$STUB_S/volumes" ;; esac ;;
   rm) rm "$STUB_S/containers/${@: -1}" ;;
-  image) f="$STUB_S/images/$(echo "${@: -1}" | tr '/:' '__')"; [ -e "$f" ] && cat "$f" || exit 1 ;;
-  rmi) rm "$STUB_S/images/$(echo "$2" | tr '/:' '__')" ;;
+  image) a=${@: -1}; f="$STUB_S/images/$(echo "$a" | tr '/:' '__')"
+         if [ -e "$f" ]; then cat "$f"; else m=$(grep -lx "$a" "$STUB_S"/images/* 2>/dev/null | head -1); [ -n "$m" ] && cat "$m" || exit 1; fi ;;
+  rmi) f="$STUB_S/images/$(echo "$2" | tr '/:' '__')"; if [ -e "$f" ]; then rm "$f"; else m=$(grep -lx "$2" "$STUB_S"/images/* 2>/dev/null | head -1); [ -n "$m" ] && rm "$m" || exit 1; fi ;;
   *) exit 0 ;;
 esac
 STUB
@@ -65,24 +68,22 @@ ORIG_PATH=$PATH
 install_docker_stub() { cp "$W/docker.stub" "$BIN/docker"; touch "$S/docker-up" "$S/daemon-active"; }
 mkimg() { echo "$2" >"$S/images/$(echo "$1" | tr '/:' '__')"; }
 
-# ---------- A: Docker absent -> installed through the manifest -> removed -> pristine check
+# ---------- A: Docker absent -> recorded in the manifest BEFORE the install -> removed -> pristine check
 new_env A
-bash "$DS" record >"$T/A.rec" 2>&1; grep -q '^DOCKER_PKG=not-installed' "$HM_BASE/.start-state/t1/start.env" && grep -q '^DOCKER_BIN=0' "$HM_BASE/.start-state/t1/start.env" && ok "A: the start state says Docker is absent" || fail "A: record: $(cat "$T/A.rec")"
+bash "$DS" record >"$T/A.rec" 2>&1; grep -q '^DOCKER_PKG=not-installed' "$HM_BASE/.start-state/t1/start.env" && grep -q '^DOCKER_BIN=0' "$HM_BASE/.start-state/t1/start.env" && grep -q '^RECORD=complete' "$HM_BASE/.start-state/t1/start.env" && ok "A: the start state says Docker is absent, and the record is complete" || fail "A: record: $(cat "$T/A.rec")"
 bash "$DS" decide >"$T/A.dec" 2>&1; r=$?
 [ "$r" = 10 ] && ok "A: decide says install (exit 10): the removal can be proven" || fail "A: decide exit $r: $(cat "$T/A.dec")"
 bash "$DS" check >/dev/null 2>&1 && ok "A: the pristine check before the install is OK" || fail "A: check before"
-# the dbservices role installs docker.io, starts the daemon, opens the socket (simulated), pulls nothing of ours
-touch "$S/pkg-docker.io"; install_docker_stub; : >"$HM_SOCK"; chmod 660 "$HM_SOCK"
 bash "$DS" manifest >"$T/A.man" 2>&1
-python3 -c "import json,sys; m=json.load(open('$HM_MANIFEST')); assert m['installed_packages']==['docker.io'] and 'prior_sysctl' in m and 'installed_toolchains' in m" && ok "A: docker.io is in the install manifest, with the schema the deploy writes" || fail "A: manifest: $(cat "$HM_MANIFEST" 2>&1)"
+python3 -c "import json,sys; m=json.load(open('$HM_MANIFEST')); assert m['installed_packages']==['docker.io'] and 'prior_sysctl' in m and 'installed_toolchains' in m" && [ ! -e "$S/pkg-docker.io" ] && ok "A: docker.io is in the install manifest BEFORE anything is installed, with the schema the deploy writes" || fail "A: manifest: $(cat "$HM_MANIFEST" 2>&1)"
+# the role starts: docker.io is installed, the daemon runs, the socket is open (simulated)
+touch "$S/pkg-docker.io"; install_docker_stub; : >"$HM_SOCK"; chmod 660 "$HM_SOCK"
 bash "$DS" check >"$T/A.chk" 2>&1 && fail "A: the check passed while Docker and a manifest entry are there" || { grep -q 'still lists docker.io' "$T/A.chk" && ok "A: while docker.io is installed the pristine check FAILS and names the manifest entry"; }
-# a second manifest call does not duplicate, and an existing deploy manifest is merged, not replaced
 python3 - <<PY
 import json; m=json.load(open('$HM_MANIFEST')); m['installed_packages'].insert(0,'sysstat'); m['prior_sysctl']={'a':'1'}; json.dump(m,open('$HM_MANIFEST','w'))
 PY
 bash "$DS" manifest >/dev/null 2>&1
 python3 -c "import json; m=json.load(open('$HM_MANIFEST')); assert m['installed_packages']==['sysstat','docker.io'] and m['prior_sysctl']=={'a':'1'}" && ok "A: an existing manifest is merged (no duplicate, other entries kept)" || fail "A: merge"
-# our objects, then the run's own removal, then cleanup.yml (simulated: apt-purge what the manifest lists, kill containers, drop the manifest)
 echo x >"$S/containers/hm-pg"; echo x >"$S/networks/hm-net"; echo x >"$S/volumes/hm-gomod"
 bash "$DS" remove >"$T/A.rm" 2>&1
 [ ! -e "$S/containers/hm-pg" ] && [ ! -e "$S/networks/hm-net" ] && [ ! -e "$S/volumes/hm-gomod" ] && ok "A: remove took our container, network and volume out by name" || fail "A: remove: $(cat "$T/A.rm")"
@@ -95,9 +96,28 @@ cleanup_sim() {
 }
 cleanup_sim
 bash "$DS" check >"$T/A.chk2" 2>&1 && ok "A: after the manifest-driven cleanup the pristine check is OK: $(grep 'pristine check' "$T/A.chk2")" || { fail "A: check after cleanup"; cat "$T/A.chk2"; }
-# the same, when the manifest step was skipped: cleanup purges nothing, Docker is left running: the check must FAIL
-new_env A2; bash "$DS" record >/dev/null 2>&1; touch "$S/pkg-docker.io"; install_docker_stub; cleanup_sim_nomanifest() { rm -f "$HM_MANIFEST"; }; cleanup_sim_nomanifest
+# the install FAILS (or the run is cancelled) after the role installed docker.io: the manifest already lists it, so the cleanup purges it
+new_env A3; bash "$DS" record >/dev/null 2>&1; bash "$DS" decide >/dev/null 2>&1; bash "$DS" manifest >/dev/null 2>&1
+touch "$S/pkg-docker.io"; install_docker_stub   # the role installed the package, then failed at the image pull: no further step ran
+cleanup_sim
+bash "$DS" check >"$T/A3.chk" 2>&1 && ok "A3: a failed install is purged by the cleanup because the manifest listed docker.io first: pristine check OK" || { fail "A3: failed install left Docker behind"; cat "$T/A3.chk"; }
+# the same, if the manifest had been written AFTER the install (the old order): the failure leaves Docker installed and nothing purges it
+new_env A4; bash "$DS" record >/dev/null 2>&1; touch "$S/pkg-docker.io"; install_docker_stub; cleanup_sim
+bash "$DS" check >"$T/A4.chk" 2>&1 && fail "A4: the old order left Docker behind and passed" || ok "A4: (the old order) a failure between install and record leaves Docker installed, and the check FAILS: why the record comes first"
+# the second case of the earlier test: the manifest step skipped altogether
+new_env A2; bash "$DS" record >/dev/null 2>&1; touch "$S/pkg-docker.io"; install_docker_stub; rm -f "$HM_MANIFEST"
 bash "$DS" check >"$T/A2.chk" 2>&1 && fail "A2: Docker left installed and running passed the check" || { grep -q 'docker.io is installed; it was not at the start' "$T/A2.chk" && grep -q 'a Docker daemon is running' "$T/A2.chk" && ok "A2: Docker left installed and running FAILS the check (installed and daemon both named)"; }
+
+# ---------- S1: the base directory belongs to the runner user, though the bootstrap runs as root
+new_env S1; d=$W; while [ "$d" != / ]; do chmod a+rx "$d" 2>/dev/null; d=$(dirname "$d"); done; rm_base=$W/newbase; export HM_BASE=$rm_base HM_OWNER=nobody
+bash "$DS" record >/dev/null 2>&1
+[ "$(stat -c %U "$HM_BASE")" = nobody ] && [ "$(stat -c %U "$HM_BASE/.start-state")" = nobody ] && ok "S1: record creates HM_BASE and .start-state owned by the runner user (not root)" || fail "S1: owners: $(stat -c %U "$HM_BASE") $(stat -c %U "$HM_BASE/.start-state")"
+if command -v runuser >/dev/null 2>&1; then
+  : >"$W/ghenv"; chown nobody "$W/ghenv"
+  out=$(runuser -u nobody -- env HM_MODE=smoke HM_SHA=0123456789abcdef0123456789abcdef01234567 HM_BASE="$HM_BASE" GITHUB_ENV="$W/ghenv" bash "$HF/paths.sh" 2>&1); r=$?
+  [ "$r" = 0 ] && ok "S1: paths.sh, run as the runner user, can use the directory the bootstrap created" || fail "S1: paths.sh as the runner user failed: $out"
+else echo "  SKIP runuser is not installed"; fi
+export HM_OWNER=""
 
 # ---------- B: Docker present -> only our named objects are removed
 new_env B; install_docker_stub; touch "$S/pkg-docker.io"; : >"$HM_SOCK"; chmod 660 "$HM_SOCK"
@@ -123,6 +143,34 @@ bash "$DS" check >"$T/B.chk" 2>&1 && ok "B: the pristine check after the removal
 bash "$DS" remove >/dev/null 2>&1 && ok "B: remove is idempotent" || fail "B: second remove"
 grep -q "stays by design: $HM_BASE" "$T/B.chk" && ok "B: the check says what stays by design (the results directory)" || fail "B: stays line"
 
+# an object that was on the host at the start is not ours, even with a name of ours
+new_env B2; install_docker_stub; touch "$S/pkg-docker.io"; echo x >"$S/containers/hm-pg"; echo x >"$S/volumes/hm-gomod"; mkimg golang:1.27.4 sha256:aaa1
+bash "$DS" record >/dev/null 2>&1; echo x >"$S/containers/hm-mc"; : >"$STUB_LOG"
+bash "$DS" remove >"$T/B2.rm" 2>&1
+[ -e "$S/containers/hm-pg" ] && [ -e "$S/volumes/hm-gomod" ] && [ ! -e "$S/containers/hm-mc" ] && ok "B2: a container and a volume that were on the host at the start stay even with our names; the one this run added goes" || fail "B2: $(cat "$T/B2.rm")"
+bash "$DS" check >"$T/B2.chk" 2>&1 && ok "B2: and the pristine check accepts what was there at the start" || { fail "B2: check"; cat "$T/B2.chk"; }
+# a removal without a complete start record removes nothing and fails loudly
+new_env B3; install_docker_stub; touch "$S/pkg-docker.io"; echo x >"$S/containers/hm-pg"; echo x >"$S/networks/hm-net"; mkimg postgres:16 sha256:bbb1
+export HM_FAIL_ROWS=$W/results/FAIL-ROWS.txt; : >"$STUB_LOG"
+bash "$DS" remove >"$T/B3.rm" 2>&1; r=$?
+[ "$r" = 2 ] && grep -q 'TEARDOWN REMOVED NOTHING' "$T/B3.rm" && ok "B3: no start record: remove exits 2 with a clear line" || fail "B3: exit $r: $(cat "$T/B3.rm")"
+[ -e "$S/containers/hm-pg" ] && [ -e "$S/networks/hm-net" ] && [ -e "$S/images/postgres_16" ] && ! grep -qE 'docker (rm|rmi|network rm|volume rm)' "$STUB_LOG" && ok "B3: nothing was removed, no removal command was even called" || fail "B3: something was removed"
+grep -q 'TEARDOWN REMOVED NOTHING' "$HM_FAIL_ROWS" && grep -q 'TEARDOWN REMOVED NOTHING' "$HM_BASE/.start-state/t1/TEARDOWN-FAILED.txt" && ok "B3: the line is in FAIL-ROWS.txt and in the state directory" || fail "B3: failure not recorded"
+# an incomplete record (Docker unusable, the objects not recorded yet) is refused the same way
+new_env B4; install_docker_stub; rm "$S/docker-up" "$S/daemon-active"; touch "$S/pkg-docker.io"; export HM_FAIL_ROWS=$W/FAIL-ROWS.txt
+bash "$DS" record >/dev/null 2>&1; grep -q '^RECORD=pending' "$HM_BASE/.start-state/t1/start.env" && ok "B4: Docker present but unusable at the start: the record is pending, not guessed (no image list)" || fail "B4: record state"
+bash "$DS" remove >"$T/B4.rm" 2>&1; r=$?; [ "$r" = 2 ] && ok "B4: remove on a pending record exits 2" || fail "B4: exit $r"
+bash "$DS" recorded >/dev/null 2>&1 && fail "B4: recorded passed on a pending record" || ok "B4: 'recorded' (the playbook's gate) fails on a pending record"
+mkimg golang:1.27.4 sha256:aaa1; mkimg alpine:3 sha256:aaa2; export HM_FAIL_ROWS=""
+bash "$DS" open >/dev/null 2>&1; bash "$DS" recorded >/dev/null 2>&1 && grep -qx 'sha256:aaa1' "$HM_BASE/.start-state/t1/images-before.txt" && ok "B4: open makes Docker usable and records the images that were there, before anything of ours is pulled" || fail "B4: open did not complete the record"
+mkimg postgres:16 sha256:bbb1; bash "$DS" remove >/dev/null 2>&1
+[ -e "$S/images/golang_1.27.4" ] && [ -e "$S/images/alpine_3" ] && [ ! -e "$S/images/postgres_16" ] && ok "B4: after that, an image added by the run goes and the earlier ones stay" || fail "B4: images"
+# a pull by digest leaves the image untagged once the tag is removed: the id goes too
+new_env B5; install_docker_stub; touch "$S/pkg-docker.io"; mkimg alpine:3 sha256:aaa2; bash "$DS" record >/dev/null 2>&1
+mkimg golang:1.27.4 sha256:ddd1; echo sha256:ddd1 >"$S/images/golang_at_sha256_ddd1"
+bash "$DS" remove >"$T/B5.rm" 2>&1
+[ ! -e "$S/images/golang_1.27.4" ] && [ ! -e "$S/images/golang_at_sha256_ddd1" ] && [ -e "$S/images/alpine_3" ] && ok "B5: the tag AND the untagged id of an image pulled by digest are removed; another image stays" || fail "B5: $(cat "$T/B5.rm"; ls "$S/images")"
+
 # ---------- C: Docker present, daemon stopped
 new_env C; install_docker_stub; rm "$S/docker-up" "$S/daemon-active"; touch "$S/pkg-docker.io"; : >"$HM_SOCK"; chmod 660 "$HM_SOCK"
 bash "$DS" record >/dev/null 2>&1; grep -q '^DAEMON=inactive' "$HM_BASE/.start-state/t1/start.env" && ok "C: the start state says the daemon was stopped" || fail "C: record"
@@ -131,6 +179,13 @@ bash "$DS" check >/dev/null 2>&1 && fail "C: the check passed with the daemon we
 bash "$DS" remove >"$T/C.rm" 2>&1
 [ ! -e "$S/docker-up" ] && [ "$(stat -c %a "$HM_SOCK")" = 660 ] && ok "C: remove stopped the daemon and restored the socket mode 660" || fail "C: remove: $(cat "$T/C.rm")"
 bash "$DS" check >/dev/null 2>&1 && ok "C: the pristine check is OK" || fail "C: check"
+
+# the daemon that `docker info` itself starts (socket activation) while recording is ours to stop again
+new_env C2; install_docker_stub; rm "$S/docker-up" "$S/daemon-active"; touch "$S/pkg-docker.io" "$S/socket-activation"; mkimg golang:1.27.4 sha256:aaa1
+bash "$DS" record >/dev/null 2>&1
+grep -q '^DAEMON=inactive' "$HM_BASE/.start-state/t1/start.env" && grep -q '^DAEMON_STARTED=1' "$HM_BASE/.start-state/t1/start.env" && grep -q 'enabled=enabled' "$HM_BASE/.start-state/t1/start.env" && ok "C2: socket activation started the daemon during the record: noted as ours, the docker.socket unit state recorded" || fail "C2: $(cat "$HM_BASE/.start-state/t1/start.env")"
+bash "$DS" remove >/dev/null 2>&1; [ ! -e "$S/docker-up" ] && ok "C2: remove stopped that daemon" || fail "C2: daemon left"
+bash "$DS" check >/dev/null 2>&1 && ok "C2: no false NOT PRISTINE afterwards" || fail "C2: check"
 
 # ---------- D: the install is refused when its removal cannot be proven
 new_env D; touch "$S/no-candidate"; bash "$DS" record >/dev/null 2>&1
@@ -147,8 +202,8 @@ new_env D5; touch "$S/pkg-docker-ce"; bash "$DS" record >/dev/null 2>&1; out=$(b
 [ "$r" = 20 ] && echo "$out" | grep -q 'another docker package' && ok "D: another docker package installed (the purge covers docker.io only): refused" || fail "D5: exit $r: $out"
 # the playbook stops on exit 20 BEFORE the role runs, and the role runs only on 10, and only for an install
 P=$HF/docker-prepare.yml
-l_fail=$(grep -n 'Refuse to install when the removal cannot be proven' "$P" | cut -d: -f1); l_role=$(grep -n 'ansible.builtin.include_role' "$P" | cut -d: -f1); l_man=$(grep -n 'docker-state.sh manifest' "$P" | cut -d: -f1)
-[ -n "$l_fail" ] && [ "$l_fail" -lt "$l_role" ] && [ "$l_role" -lt "$l_man" ] && ok "playbook order: refuse, then install, then record in the manifest" || fail "playbook order $l_fail $l_role $l_man"
+l_fail=$(grep -n 'Refuse to install when the removal cannot be proven' "$P" | cut -d: -f1); l_role=$(grep -n 'ansible.builtin.include_role' "$P" | cut -d: -f1); l_man=$(grep -n 'docker-state.sh manifest' "$P" | cut -d: -f1); l_rec=$(grep -n 'docker-state.sh record$' "$P" | cut -d: -f1)
+[ -n "$l_rec" ] && [ "$l_rec" -lt "$l_fail" ] && [ "$l_fail" -lt "$l_man" ] && [ "$l_man" -lt "$l_role" ] && ok "playbook order: record the start state, refuse if removal cannot be proven, record docker.io in the manifest, THEN install" || fail "playbook order $l_rec $l_fail $l_man $l_role"
 grep -A3 'include_role' "$P" | grep -q "hm_prepare == 'install' and hm_decide.rc == 10" && ok "the role runs only for an install decided with exit 10" || fail "role condition"
 grep -B1 -A4 'docker-state.sh report' "$P" | grep -q "hm_prepare == 'report'" && ok "a probe (report) runs the report script only" || fail "probe branch"
 ! grep -A6 "docker-state.sh record" "$P" | grep -q "hm_prepare == 'report'" && ok "a probe records and installs nothing" || fail "probe records"

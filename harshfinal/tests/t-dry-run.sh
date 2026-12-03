@@ -72,7 +72,7 @@ export HM_SHA=0123456789abcdef0123456789abcdef01234567
 case "$HM_S" in "$HOME"/harsh-matrix-final/smoke-*/hm) ok "HM_S is under the home directory, on disk: $HM_S" ;; *) fail "HM_S = $HM_S" ;; esac
 HM_TICK_SECONDS=3 bash "$HF/run.sh" smoke >"$T/run-smoke.out" 2>&1; rc=$?
 [ "$rc" = 0 ] && ok "run.sh smoke (dry) exits 0" || { fail "run.sh smoke exited $rc"; tail -15 "$T/run-smoke.out"; }
-[ "$(grep -c -x 'rc=0' "$HM_R"/*.log 2>/dev/null | grep -vc ':0')" = 31 ] && ok "the 31 smoke cells ran through the frozen runner" || fail "smoke cell logs: $(ls "$HM_R"/*.log 2>/dev/null | wc -l)"
+[ "$(grep -c -x 'rc=0' "$HM_R"/*.log 2>/dev/null | grep -vc ':0')" = "$(cat "$HF"/smoke/lists/lane*.txt | grep -c .)" ] && ok "every smoke cell ran through the frozen runner" || fail "smoke cell logs: $(ls "$HM_R"/*.log 2>/dev/null | wc -l)"
 [ -s "$HM_OUT/MASTER.md" ] && ok "run.sh wrote the master table with --load-limit $(nproc)" || fail "no MASTER.md"
 grep -q "assembler --load-limit $(nproc)" "$T/run-smoke.out" && grep -q "high=$(nproc) low=" "$T/run-smoke.out" && ok "the load arguments are the host's CPU count" || fail "load arguments line missing"
 if grep -q "Traceback" "$HM_OUT/watcher.log" 2>/dev/null; then fail "watcher traceback: $(tail -3 "$HM_OUT/watcher.log")"; else ok "the watcher (started by run.sh with the host's load arguments) left no traceback"; fi

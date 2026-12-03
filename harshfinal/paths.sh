@@ -6,7 +6,7 @@
 #   HM_RUN_DIR   <base>/<mode>-<sha12>-<run id>-<attempt>;  rerun: the newest final-<sha12>-* that has a results directory
 #   HM_S         <run dir>/hm        celeris clone, worktrees, binaries (the frozen scripts' scratch directory)
 #   HM_OUT       <run dir>/out       everything that is uploaded
-#   HM_R         <out>/results       the results directory of the matrix (its siblings <R>.FINAL-RUN.txt and <R>-alone* sit in out/)
+#   HM_R         <out>/results       the results directory of the test suite (its siblings <R>.FINAL-RUN.txt and <R>-alone* sit in out/)
 # Inputs: HM_MODE (probe|smoke|final|rerun), HM_SHA (40 hex), HM_HOST, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT.
 set -euo pipefail
 # shellcheck source=lib.sh

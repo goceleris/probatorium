@@ -13,6 +13,16 @@ miss=""; for k in $lanes; do [ -s "$S/lists/lane$k.txt" ] || miss="$miss $k"; do
 all=$(cat "$S"/lists/lane*.txt)
 echo "$all" | grep -q '^[^ ]*-pb-' && ok "a hang-class -pb- run is in" || fail "no -pb- run"
 echo "$all" | grep -q 'rediscluster' && echo "$all" | grep -q 'HM_DRIVER=rediscluster' && ok "a Redis Cluster run (hm-rcl) is in" || fail "no rediscluster run"
+echo "$all" | grep -q 'HM_ADDR=hm-valkey:6379' && ok "a Valkey run (hm-valkey) is in" || fail "no Valkey run"
+python3 - "$F/lanes" "$S/lists" <<'PY' && ok "every binary a frozen line uses (bin-final, -d, -ctl-ca, -ctl-d; norace and race where a frozen line has it) is used by a smoke line" || fail "a binary the final uses is not used by any smoke cell"
+import glob, re, sys
+def key(l):
+    n = l.split()[0]
+    return ("ctl-ca" if n.startswith("ctl-ca-") else "ctl-d" if n.startswith("ctl-d") else "d" if re.match(r'd(300|5000)-', n) else "final", l.split()[1])
+def keys(d): return {key(l) for f in glob.glob(d + "/lane*.txt") for l in open(f) if l.strip()}
+missing = keys(sys.argv[1]) - keys(sys.argv[2])
+print("missing:", missing); sys.exit(1 if missing else 0)
+PY
 echo "$all" | grep -q 'HM_ADDR=hm-mc2:11211' && ok "a memcached run on hm-mc2 is in" || fail "no hm-mc2 run"
 echo "$all" | grep -q '^ctl-ca-' && ok "a ctl-ca control is in" || fail "no ctl-ca"
 echo "$all" | grep -q '^ctl-d' && ok "a ctl-d control is in" || fail "no ctl-d"
@@ -22,7 +32,7 @@ head -1 "$S/lists/SMOKE-CELLS.txt" | grep -q 'about 6[0-9] minutes on two worker
 ph() { sed -n "$2" "$1" | tr -s ' \n' ' ' | grep -oE 'lane[A-Za-z0-9]+\.txt|--workers [0-9]|--fresh|--skip -pb-|--only -pb-' | tr '\n' ' '; }
 f1=$(sed -n '/^    run laneA.txt/p' "$FH/run_final.sh" | grep -oE 'lane[A-Za-z0-9]+\.txt|--workers [0-9]|--skip -pb-|--only -pb-' | tr '\n' ' ')
 s1=$(sed -n '/^  run laneA.txt/p' "$HF/run.sh" | grep -oE 'lane[A-Za-z0-9]+\.txt|--workers [0-9]|--skip -pb-|--only -pb-' | tr '\n' ' ')
-grep -q 'FRESH="--fresh"' "$FH/run_final.sh" && grep -q -- '--fresh --skip -pb-' "$HF/run.sh" && ok "phase 1 starts fresh in both (run_final.sh sets FRESH=--fresh)" || fail "--fresh handling differs"
+grep -q 'FRESH="--fresh"' "$FH/run_final.sh" && grep -q 'local fresh="--fresh"' "$HF/run.sh" && grep -q -- '\$fresh --skip -pb-' "$HF/run.sh" && ok "phase 1 starts fresh in both (run_final.sh sets FRESH=--fresh)" || fail "--fresh handling differs"
 [ -n "$f1" ] && [ "$f1" = "$s1" ] && ok "phase 1: the same 14 lane files and flags as run_final.sh" || fail "phase 1 differs: [$f1] vs [$s1]"
 f2=$(grep -E '^     run laneC.txt laneSTM.txt' "$FH/run_final.sh" | grep -oE 'lane[A-Za-z0-9]+\.txt|--workers [0-9]|--only -pb-' | tr '\n' ' ')
 s2=$(grep -E '^    run laneC.txt laneSTM.txt' "$HF/run.sh" | grep -oE 'lane[A-Za-z0-9]+\.txt|--workers [0-9]|--only -pb-' | tr '\n' ' ')

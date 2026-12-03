@@ -16,6 +16,10 @@ for tool in git python3 awk docker; do
   command -v "$tool" >/dev/null 2>&1 || echo "tool missing: $tool" | tee -a "$HM_FACTS/manifest-check.txt"
 done
 hm_need_disk "$HM_RUN_DIR"
+if ! hm_cpu_ok; then
+  msg="nproc ($(hm_cpus)) is below the online CPUs ($(hm_cpu_facts)): the load rule would be computed from too few CPUs and would excuse hangs too easily"
+  if [ "${HM_MODE:-}" = probe ]; then echo "WARNING: $msg" | tee -a "$HM_FACTS/manifest-check.txt"; else hm_die "$msg"; fi
+fi
 free=$(hm_free_gib "$HM_RUN_DIR")
 min=${HM_MIN_FREE_GIB:-60}
 {
@@ -26,7 +30,7 @@ min=${HM_MIN_FREE_GIB:-60}
   echo "memory_gib $(hm_memtotal_gib)  ($(grep -E '^(MemTotal|MemAvailable|SwapTotal):' /proc/meminfo 2>/dev/null | tr -s ' ' | tr '\n' ';'))"
   echo "runner_user $(id -un) uid $(id -u) groups $(id -Gn | tr ' ' ',')"
   echo "home ${HOME:-unset}"
-  echo "tmp_fstype $(hm_fstype /tmp)  (tmpfs: nothing of the matrix may live there)"
+  echo "tmp_fstype $(hm_fstype /tmp)  (tmpfs: nothing of the test suite may live there)"
   echo "run_dir $HM_RUN_DIR fstype $(hm_fstype "$HM_RUN_DIR") free_gib $free (minimum $min)"
   echo "docker_version $(docker version --format 'client {{.Client.Version}} server {{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}' 2>&1 | head -1)"
   echo "df_run_dir"; df -h "$HM_RUN_DIR"

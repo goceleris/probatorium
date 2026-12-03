@@ -1,6 +1,6 @@
 #!/bin/bash
 # usage: images.sh [image ...]        (default: golang:1.27.4 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41)
-# Pulls what the matrix needs and records the digests in $HM_FACTS/image-digests.txt. An image already on the host is kept (same bytes for the smoke and the FINAL).
+# Pulls what the test suite needs and records the digests in $HM_FACTS/image-digests.txt. An image already on the host is kept (same bytes for the smoke and the FINAL).
 # A plain pull is tried first. Only when it fails, the dbservices role's workaround is used, line for line: the cluster's route to 172.64.66.1/.2 (the
 # Cloudflare R2 host of Docker Hub's blobs) is black-holed, so the R2 host is pinned to 172.64.66.3 in /etc/hosts for the pulls and the pin is removed again
 # (on exit, whatever happened). HM_HOSTS_FILE and HM_SUDO exist for the tests.
@@ -37,14 +37,26 @@ pull_tries() {  # image tries
   done
   return 1
 }
+# The toolchain image of a final or a rerun is pulled BY THE DIGEST the smoke recorded (the "# golang-image" line of harshfinal/expected/BINARIES-<arch>.sha256), and
+# tagged golang:1.27.4 for the frozen scripts. The teardown removes the images this run added, so the final pulls again; a tag that was pushed again in between would
+# change the binaries and void the hash comparison. The digest cannot move.
+pinned_ref() {  # image: prints the recorded repo@digest for the toolchain image, else nothing
+  [ "$1" = golang:1.27.4 ] || return 0
+  case "${HM_MODE:-}" in final | rerun) ;; *) return 0 ;; esac
+  local f=${HM_EXPECTED_DIR:-$HF/expected}/BINARIES-${HM_ARCH:-$(hm_arch)}.sha256
+  [ -f "$f" ] || return 0
+  sed -n 's/^# golang-image \(.*@sha256:[0-9a-f]\{64\}\)$/\1/p' "$f" | head -1
+}
 rc=0
 for img in "${imgs[@]}"; do
   if docker image inspect "$img" >/dev/null 2>&1; then hm_log "image present: $img"; continue; fi
-  hm_log "pulling $img"
-  if pull_tries "$img" 1; then continue; fi
-  hm_log "plain pull of $img failed; trying with the R2 pin"
-  if pin && pull_tries "$img" 3; then continue; fi
-  echo "ERROR: could not pull $img" >&2; rc=1
+  ref=$(pinned_ref "$img"); ref=${ref:-$img}
+  hm_log "pulling $ref"
+  if pull_tries "$ref" 1 || { hm_log "plain pull of $ref failed; trying with the R2 pin"; pin && pull_tries "$ref" 3; }; then
+    [ "$ref" = "$img" ] || { docker tag "$ref" "$img" && hm_log "tagged $ref as $img"; }
+    continue
+  fi
+  echo "ERROR: could not pull $ref" >&2; rc=1
 done
 unpin
 if [ -n "${HM_FACTS:-}" ]; then

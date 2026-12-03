@@ -189,7 +189,7 @@ jobs:
       # env --default-signal: the cluster's runner hands every step SIGINT and SIGQUIT ignored (ansible/runner-setup.yml starts it with nohup from a
       # non-interactive shell), and bash cannot trap a signal that was ignored when it started. Reset here, as on a GitHub-hosted runner
       # (probatorium#435; the hosts run Ubuntu 26.04, whose uutils env has --default-signal).
-      - name: Run the matrix
+      - name: Run the test suite
         if: ${{ inputs.mode != 'probe' }}
         timeout-minutes: ${{ inputs.run_timeout }}
         shell: bash
@@ -201,6 +201,8 @@ jobs:
       - name: Remove what this run created, by exact name
         if: ${{ always() && inputs.mode != 'probe' }}
         shell: bash
+        env:
+          HM_FAIL_ROWS: ${{ env.HM_R }}/FAIL-ROWS.txt
         run: bash probatorium/harshfinal/docker-state.sh remove
       - name: Upload the results area
         if: ${{ always() && env.HM_OUT != '' }}

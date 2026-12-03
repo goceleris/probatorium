@@ -13,16 +13,21 @@
 # Our own objects are removed by EXACT NAME (nothing is pruned): the containers hm-* and hmrun-pf-*, the network hm-net, the volumes hm-gomod and hm-gocache, the
 # tagged images we pulled that were not on the host at the start (ids recorded at the start). The results under $HM_BASE are meant to stay.
 #
-#   record    write the start state ($HM_BASE/.start-state/$HM_TAG): docker binary and package, daemon, socket mode, manifest, image ids, hosts pin.
+#   record    write the start state ($HM_BASE/.start-state/$HM_TAG) BEFORE anything is installed or pulled: docker binary and package, daemon, socket unit and mode,
+#             manifest, hosts pin, and the images, containers, networks and volumes on the host. Creates $HM_BASE for the runner user (HM_OWNER). When Docker is there
+#             but not usable, the objects are recorded by `open`, still before anything of ours exists.
 #   decide    exit 0: nothing to install (Docker is there); 10: Docker must be installed and its removal can be proven; 20: it must be installed and removal CANNOT
 #             be proven, so nothing is installed (the reasons are printed). The probe and the playbooks use this.
 #   open      Docker is installed but not usable: start the daemon and open the socket, as the dbservices role does, noting what was changed.
-#   manifest  Docker was absent at the start and is installed now: record docker.io in the install manifest (merged with what is there).
+#   manifest  Docker was absent at the start: record docker.io in the install manifest (merged with what is there) BEFORE the install, so a failed or cancelled install is purged.
 #   ready     exit 0 when `docker info` works.
-#   remove    remove our objects by name, stop the daemon if we started it, restore the socket mode, take the hosts pin out. Idempotent. Never prunes.
+#   recorded  exit 0 when the start record is complete (the playbook checks it before the run goes on).
+#   remove    remove our objects by name when the start record does not list them, stop the daemon if we started it, restore the socket mode, take the hosts pin out.
+#             Idempotent. Never prunes. Without a complete start record it removes NOTHING and fails (exit 2), with a line in the log, in $STATE/TEARDOWN-FAILED.txt and
+#             in $HM_FAIL_ROWS (the FAIL-ROWS.txt of the results) when that is set: it never guesses.
 #   check     the pristine check: exit 1 and say what is left when the host is not as the start state (or, without one, as a host nothing ran on).
 #   report    facts and the checks, changing nothing (the probe).
-# Environment: HM_BASE, HM_TAG, HM_OWNER (chown the state to this user), HM_MANIFEST, HM_SOCK, HM_HOSTS_FILE, HM_SUDO (empty = none; default sudo -n unless root).
+# Environment: HM_BASE, HM_TAG, HM_OWNER (chown the state to this user), HM_FAIL_ROWS, HM_MANIFEST, HM_SOCK, HM_HOSTS_FILE, HM_SUDO (empty = none; default sudo -n unless root).
 set -uo pipefail
 cmd=${1:-}
 HM_BASE=${HM_BASE:-${HOME:-/root}/harsh-matrix-final}
@@ -56,26 +61,55 @@ else: print("empty")
 PY
 }
 image_ids() { docker images -q --no-trunc 2>/dev/null | sort -u; }
-get() { sed -n "s/^$1=//p" "$STATE/start.env" 2>/dev/null | head -1; }
+get() { sed -n "s/^$1=//p" "$STATE/start.env" 2>/dev/null | tail -1; }
+setkv() { local tmp; tmp=$(mktemp); grep -v "^$1=" "$STATE/start.env" >"$tmp" 2>/dev/null; echo "$1=$2" >>"$tmp"; cat "$tmp" >"$STATE/start.env"; }
+socket_state() { echo "enabled=$(systemctl is-enabled docker.socket 2>/dev/null | head -1) active=$(systemctl is-active docker.socket 2>/dev/null | head -1)"; }
+# the objects on the host before this run puts anything there: the only thing a removal is ever allowed to compare with
+record_objects() {
+  image_ids >"$STATE/images-before.txt"
+  docker ps -a --format '{{.Names}}' 2>/dev/null | sort -u >"$STATE/containers-before.txt"
+  docker network ls --format '{{.Name}}' 2>/dev/null | sort -u >"$STATE/networks-before.txt"
+  docker volume ls -q 2>/dev/null | sort -u >"$STATE/volumes-before.txt"
+  setkv OBJECTS known; setkv RECORD complete
+}
+# a removal needs a complete start record; without one it removes nothing and fails loudly (never a guess)
+fail_loudly() {
+  local msg="TEARDOWN REMOVED NOTHING: $*"
+  say "$msg"
+  mkdir -p "$STATE" 2>/dev/null; printf '%s\t%s\n' "$(date -u +%FT%TZ)" "$msg" >>"$STATE/TEARDOWN-FAILED.txt" 2>/dev/null
+  [ -z "${HM_FAIL_ROWS:-}" ] || { mkdir -p "$(dirname "$HM_FAIL_ROWS")" 2>/dev/null; printf '%s\t%s\n' "$(date -u +%FT%TZ)" "$msg" >>"$HM_FAIL_ROWS" 2>/dev/null; }
+  return 0
+}
+listed() { grep -qxF "$2" "$STATE/$1-before.txt" 2>/dev/null; }
 
 case "$cmd" in
 record)
   mkdir -p "$STATE"
-  if [ -f "$STATE/start.env" ]; then say "start state already recorded: $STATE"; exit 0; fi   # the first record of a dispatch wins
+  if [ "$(get RECORD)" = complete ]; then say "start state already recorded: $STATE"; exit 0; fi   # the first complete record of a dispatch wins
+  : >"$STATE/start.env"
   {
     echo "TIME=$(date -u +%FT%TZ)"
     echo "DOCKER_BIN=$(command -v docker >/dev/null 2>&1 && echo 1 || echo 0)"
     echo "DOCKER_PKG=$(pkg_state docker.io)"
     echo "DAEMON=$(daemon_state)"
+    echo "DOCKER_SOCKET_UNIT=$(socket_state)"
     echo "SOCK_MODE=$(sock_mode)"
     echo "MANIFEST=$(manifest_state)"
-    echo "USABLE=$(usable && echo 1 || echo 0)"
     echo "PIN=$(grep -qxF "$PIN" "$HM_HOSTS_FILE" 2>/dev/null && echo present || echo absent)"
-  } >"$STATE/start.env"
-  usable && image_ids >"$STATE/images-before.txt" || : >"$STATE/images-before.txt"
-  [ -z "${HM_OWNER:-}" ] || chown -R "$HM_OWNER" "$HM_BASE/.start-state" 2>/dev/null || true
-  chmod -R a+rX "$HM_BASE/.start-state" 2>/dev/null || true
-  say "start state recorded in $STATE:"; cat "$STATE/start.env"; say "images before: $(wc -l <"$STATE/images-before.txt" | tr -d ' ')"
+  } >>"$STATE/start.env"
+  d0=$(daemon_state)
+  if usable; then
+    # `docker info` can start the daemon through socket activation: that daemon is ours to stop again
+    [ "$d0" = active ] || { [ "$(daemon_state)" != active ] || setkv DAEMON_STARTED 1; }
+    setkv USABLE 1; record_objects
+  elif [ "$(get DOCKER_BIN)" = 0 ] && [ "$(get DOCKER_PKG)" = not-installed ]; then
+    setkv USABLE 0; setkv OBJECTS none; setkv RECORD complete; : >"$STATE/images-before.txt"; : >"$STATE/containers-before.txt"; : >"$STATE/networks-before.txt"; : >"$STATE/volumes-before.txt"
+  else
+    setkv USABLE 0; setkv OBJECTS pending; setkv RECORD pending   # Docker is there but not usable yet: `open` completes the record, before anything of ours is pulled
+  fi
+  if [ -n "${HM_OWNER:-}" ]; then chown "$HM_OWNER" "$HM_BASE" 2>/dev/null; chown -R "$HM_OWNER" "$HM_BASE/.start-state" 2>/dev/null; fi
+  chmod -R a+rX "$HM_BASE/.start-state" 2>/dev/null
+  say "start state recorded in $STATE:"; cat "$STATE/start.env"; say "images before: $(wc -l <"$STATE/images-before.txt" 2>/dev/null | tr -d ' ')"
   ;;
 decide)
   if command -v docker >/dev/null 2>&1 || [ "$(pkg_state docker.io)" = installed ]; then say "decide: Docker is on the host; nothing to install"; exit 0; fi
@@ -97,16 +131,21 @@ decide)
   exit 10
   ;;
 open)
-  usable && { say "open: Docker is usable already"; exit 0; }
-  if [ "$(daemon_state)" != active ]; then
-    priv systemctl start docker && echo "DAEMON_STARTED=1" >>"$STATE/start.env" && say "open: daemon started (was $(get DAEMON))"
+  if ! usable; then
+    if [ "$(daemon_state)" != active ]; then
+      priv systemctl start docker && setkv DAEMON_STARTED 1 && say "open: daemon started (was $(get DAEMON))"
+    fi
+    if [ -e "$HM_SOCK" ]; then priv chmod 0666 "$HM_SOCK" && say "open: socket opened (was $(get SOCK_MODE))"; fi
+    usable || { say "open: Docker is still not usable"; exit 1; }
+  else
+    say "open: Docker is usable already"
   fi
-  if [ -e "$HM_SOCK" ]; then priv chmod 0666 "$HM_SOCK" && say "open: socket opened (was $(get SOCK_MODE))"; fi
-  usable || { say "open: Docker is still not usable"; exit 1; }
+  # Docker is usable now and nothing of ours has been pulled or started yet: this is the start state of the objects
+  if [ "$(get RECORD)" != complete ]; then record_objects; say "open: the objects of the start state are recorded now"; fi
   ;;
 manifest)
-  if [ "$(get DOCKER_PKG)" = installed ]; then say "manifest: docker.io was on the host before; not ours, not recorded"; exit 0; fi
-  [ "$(pkg_state docker.io)" = installed ] || { say "manifest: docker.io is not installed; nothing to record"; exit 0; }
+  # Recorded BEFORE the install: cleanup.yml's purge of a package that was never installed does nothing, and a failed or cancelled install is still purged.
+  if [ "$(get DOCKER_PKG)" != not-installed ]; then say "manifest: docker.io was on the host before; not ours, not recorded"; exit 0; fi
   priv python3 - "$HM_MANIFEST" <<'PY'
 import json, os, sys
 p = sys.argv[1]
@@ -118,30 +157,43 @@ for k, v in (("prior_sysctl", {}), ("prior_limits_conf", ""), ("installed_toolch
     m.setdefault(k, v)
 json.dump(m, open(p, "w"), indent=2)
 PY
-  say "manifest: docker.io recorded in $HM_MANIFEST ($(manifest_state))"
+  say "manifest: docker.io recorded in $HM_MANIFEST before the install ($(manifest_state))"
   ;;
 ready)
   usable
   ;;
+recorded)
+  [ "$(get RECORD)" = complete ] && { say "recorded: the start record is complete"; exit 0; }
+  say "recorded: the start record is missing or incomplete"; exit 1
+  ;;
 remove)
   rc=0
+  if [ ! -f "$STATE/start.env" ] || [ "$(get RECORD)" != complete ] || [ ! -f "$STATE/images-before.txt" ] || [ ! -f "$STATE/containers-before.txt" ]; then
+    fail_loudly "the start record $STATE is missing, empty or incomplete; a removal only ever removes what the record shows this run added, so nothing was removed"
+    exit 2
+  fi
   if usable; then
     for c in $FIXTURES $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^hmrun-pf-' || true); do
-      docker container inspect "$c" >/dev/null 2>&1 && { docker rm -f -v "$c" >/dev/null && say "removed container $c" || { say "could not remove container $c"; rc=1; }; }
+      docker container inspect "$c" >/dev/null 2>&1 || continue
+      if listed containers "$c"; then say "container $c was on the host at the start: kept"; continue; fi
+      docker rm -f -v "$c" >/dev/null && say "removed container $c" || { say "could not remove container $c"; rc=1; }
     done
-    docker network inspect "$NETWORK" >/dev/null 2>&1 && { docker network rm "$NETWORK" >/dev/null && say "removed network $NETWORK" || { say "could not remove network $NETWORK"; rc=1; }; }
-    for v in $VOLUMES; do
-      docker volume inspect "$v" >/dev/null 2>&1 && { docker volume rm "$v" >/dev/null && say "removed volume $v" || { say "could not remove volume $v"; rc=1; }; }
-    done
-    if [ -f "$STATE/images-before.txt" ]; then
-      for t in $TAGS; do
-        id=$(docker image inspect -f '{{.Id}}' "$t" 2>/dev/null) || continue
-        if grep -qxF "$id" "$STATE/images-before.txt"; then say "image $t was on the host at the start: kept"
-        else docker rmi "$t" >/dev/null && say "removed image $t (not there at the start)" || { say "could not remove image $t"; rc=1; }; fi
-      done
-    else
-      say "no start record of the images: tagged images left as they are (nothing is removed without one)"
+    if docker network inspect "$NETWORK" >/dev/null 2>&1; then
+      if listed networks "$NETWORK"; then say "network $NETWORK was on the host at the start: kept"
+      else docker network rm "$NETWORK" >/dev/null && say "removed network $NETWORK" || { say "could not remove network $NETWORK"; rc=1; }; fi
     fi
+    for v in $VOLUMES; do
+      docker volume inspect "$v" >/dev/null 2>&1 || continue
+      if listed volumes "$v"; then say "volume $v was on the host at the start: kept"; continue; fi
+      docker volume rm "$v" >/dev/null && say "removed volume $v" || { say "could not remove volume $v"; rc=1; }
+    done
+    for t in $TAGS; do
+      id=$(docker image inspect -f '{{.Id}}' "$t" 2>/dev/null) || continue
+      if grep -qxF "$id" "$STATE/images-before.txt"; then say "image $t was on the host at the start: kept"; continue; fi
+      docker rmi "$t" >/dev/null && say "removed image $t (not there at the start)" || { say "could not remove image $t"; rc=1; }
+      # a pull by digest leaves the image with no tag once the tag is gone: remove that id too (it was not there at the start)
+      docker image inspect -f '{{.Id}}' "$id" >/dev/null 2>&1 && { docker rmi "$id" >/dev/null && say "removed the untagged image $id" || rc=1; }
+    done
   else
     say "remove: Docker is not usable here; nothing of ours to remove through it"
   fi
@@ -160,7 +212,7 @@ check | report)
   if [ "$cmd" = report ]; then
     say "docker binary: $(command -v docker || echo absent)"
     say "docker.io package: $(pkg_state docker.io)"
-    say "daemon: $(daemon_state); socket mode: $(sock_mode); usable by $(id -un): $(usable && echo yes || echo no)"
+    say "daemon: $(daemon_state); docker.socket unit: $(socket_state); socket mode: $(sock_mode); usable by $(id -un): $(usable && echo yes || echo no)"
     say "install manifest $HM_MANIFEST: $(manifest_state)"
     case "$(manifest_state)" in lists-docker) say "who installed Docker: the benchmark flow (the manifest lists docker.io; cleanup.yml purges it)" ;; *) [ "$(pkg_state docker.io)" = installed ] && say "who installed Docker: not the benchmark flow (docker.io is installed and no manifest lists it)" || say "who installed Docker: nobody (docker.io is not installed)" ;; esac
     [ "$(pkg_state docker.io)" = installed ] && say "apt purge simulation: $(apt-get -s purge docker.io 2>&1 | grep -c '^Purg') package(s) would be purged"
@@ -170,6 +222,7 @@ check | report)
   fi
   if [ "$have_start" = 1 ]; then
     start_pkg=$(get DOCKER_PKG)
+    [ "$(get RECORD)" = complete ] || problem "the start record is incomplete: the teardown could not tell what this run added"
     [ "$cmd" = report ] && say "start state: found in $STATE" || say "check against the start state recorded at $(get TIME)"
   else
     start_pkg=""
@@ -190,9 +243,9 @@ check | report)
     o=$(get SOCK_MODE); { [ "$o" = none ] || [ "$o" = unknown ] || [ "$(sock_mode)" = "$o" ]; } || problem "the socket mode is $(sock_mode); at the start it was $o"
   fi
   if usable; then
-    for c in $FIXTURES $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^hmrun-pf-' || true); do docker container inspect "$c" >/dev/null 2>&1 && problem "container $c is still there"; done
-    docker network inspect "$NETWORK" >/dev/null 2>&1 && problem "network $NETWORK is still there"
-    for v in $VOLUMES; do docker volume inspect "$v" >/dev/null 2>&1 && problem "volume $v is still there"; done
+    for c in $FIXTURES $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^hmrun-pf-' || true); do docker container inspect "$c" >/dev/null 2>&1 && ! listed containers "$c" && problem "container $c is still there"; done
+    docker network inspect "$NETWORK" >/dev/null 2>&1 && ! listed networks "$NETWORK" && problem "network $NETWORK is still there"
+    for v in $VOLUMES; do docker volume inspect "$v" >/dev/null 2>&1 && ! listed volumes "$v" && problem "volume $v is still there"; done
     if [ "$have_start" = 1 ]; then
       for t in $TAGS; do
         id=$(docker image inspect -f '{{.Id}}' "$t" 2>/dev/null) || continue

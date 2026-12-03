@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 export T
 T=$(mktemp -d)
 rc=0
-for t in t-scripts t-shim t-manifest t-smoke t-host t-docker-state t-rerun t-dry-run t-workflow; do
+for t in t-scripts t-shim t-manifest t-smoke t-host t-docker-state t-fixture-watch t-rerun t-run t-dry-run t-workflow; do
   T=$(mktemp -d "$T/../$t.XXXXXX" 2>/dev/null || mktemp -d)
   echo
   if ! bash "$here/$t.sh"; then rc=1; echo "*** $t FAILED"; fi

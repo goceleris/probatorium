@@ -1,6 +1,6 @@
 name: Harsh Matrix Final
 
-# The frozen harsh matrix (the final run, 239 runs) on the bare-metal cluster: harshfinal/README.md has the full description.
+# The frozen harsh test suite (the final run, 239 runs) on the bare-metal cluster: harshfinal/README.md has the full description.
 # The frozen test files and lane lists are under harshfinal/F, byte for byte, and are checked against two manifests before anything
 # runs; nothing frozen is edited. The host layer (harshfinal/*.sh) prepares the host, builds the test binaries for its own
 # architecture, creates the databases and runs the frozen runner.
@@ -9,7 +9,7 @@ name: Harsh Matrix Final
 #   gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main -f mode=probe -f host=msa2-server -f celeris_sha=<40 hex> -f manifest_sha256=<sha256 of harshfinal/MANIFEST-CLUSTER.sha256> -f reason="..."
 #   mode=probe  facts about the host only (about 0.6 h): kernel, memory, disks, tmpfs, sudo, Docker, one small image pull, a network create.
 #   mode=smoke  the same machinery on a few cells of every lane (about 1.6 h), which also records the binary hashes.
-#   mode=final  the whole matrix (about 20 h; the job limit is 25 h), then the re-runs of hang rows excused by load.
+#   mode=final  the whole test suite (about 20 h; the job limit is 25 h), then the re-runs of hang rows excused by load.
 #   mode=rerun  only the re-run rounds, on the results of the newest final run of that commit still on the host.
 #
 # Job graph:  plan -> cluster-guard -> cluster (bootstrap -> host -> teardown) -> summary
@@ -23,7 +23,7 @@ name: Harsh Matrix Final
 #                  succeeded in this attempt. Never re-run a cluster run: dispatch a new one.
 #   summary        hosted: the head of every host's master table, and red unless the cluster job succeeded.
 
-run-name: Harsh matrix final ${{ inputs.mode }} [${{ inputs.host }}] ${{ inputs.celeris_sha }}
+run-name: Harsh final run ${{ inputs.mode }} [${{ inputs.host }}] ${{ inputs.celeris_sha }}
 
 on:
   workflow_dispatch:
@@ -38,7 +38,7 @@ on:
         options: [msa2-server, msr1, both]
         required: true
       mode:
-        description: "probe: host facts only. smoke: a few cells of every lane. final: the whole matrix and the re-runs. rerun: only the re-run rounds of the newest final run of this commit."
+        description: "probe: host facts only. smoke: a few cells of every lane. final: the whole test suite and the re-runs. rerun: only the re-run rounds of the newest final run of this commit."
         type: choice
         options: [probe, smoke, final, rerun]
         required: true
@@ -126,7 +126,7 @@ jobs:
             echo "run_timeout=$run_timeout"
           } >>"$GITHUB_OUTPUT"
           {
-            echo "### Harsh matrix final: $IN_MODE on $IN_HOST"
+            echo "### Harsh final run: $IN_MODE on $IN_HOST"
             echo "- reason: $IN_REASON"
             echo "- celeris \`$IN_SHA\`, manifest \`$IN_MANIFEST\`"
             echo "- host job limit $host_timeout minutes, run step $run_timeout minutes"

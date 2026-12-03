@@ -18,6 +18,14 @@ hm_cpus() { nproc 2>/dev/null || getconf _NPROCESSORS_ONLN; }
 hm_fstype() { findmnt -no FSTYPE -T "$1" 2>/dev/null || stat -f -c %T "$1" 2>/dev/null || echo unknown; }
 # free GiB (integer) on the filesystem of a path
 hm_free_gib() { df -Pk "$1" | awk 'NR==2 { printf "%d", $4 / 1048576 }'; }
+# the CPU facts the load rule depends on, and the refusal when nproc (what --load-limit, --high, --low and --alert are computed from) is below the online CPUs
+hm_cpu_facts() { printf 'nproc=%s online=%s cpuinfo=%s allowed=%s' "$(hm_cpus)" "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo ?)" "$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo ?)" "$(awk '/^Cpus_allowed_list/ { print $2 }' /proc/self/status 2>/dev/null)"; }
+hm_cpu_ok() {
+  local n on ci
+  n=$(hm_cpus); on=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "$n"); ci=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 0)
+  case "$n$on$ci" in *[!0-9]*) return 0 ;; esac
+  [ "$n" -ge "$on" ] && [ "$n" -ge "$ci" ]
+}
 hm_memtotal_gib() { awk '/^MemTotal:/ { printf "%d", $2 / 1048576 }' /proc/meminfo 2>/dev/null || echo 0; }
 
 # Every shipped script that starts a frozen script needs HM_S, an existing directory on disk. The frozen scripts default it to the
@@ -42,5 +50,5 @@ hm_arch_checked() {
   case "${HM_ARCH:-}" in amd64 | arm64) ;; *) HM_ARCH=$(hm_arch) ;; esac
   export HM_ARCH
 }
-# the docker command names the matrix uses
+# the images the test suite uses
 HM_IMAGES=(golang:1.27.4 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41)

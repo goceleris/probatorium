@@ -17,6 +17,7 @@ COUNTS = {"A": 2, "B": 2, "C": 2, "D": 2, "DR": 2, "DS": 2, "K1": 1, "K1R": 1, "
 REQUIRED = [  # (what, predicate on the line, lanes it may be taken from)
     ("a hang-class -pb- run", lambda l: "-pb-" in l.split()[0], ["C", "STM"]),
     ("a Redis Cluster run", lambda l: "HM_DRIVER=rediscluster" in l or "hm-rcl:" in l, ["A"]),
+    ("a Valkey run (hm-valkey)", lambda l: "HM_ADDR=hm-valkey:" in l, ["B"]),
     ("a memcached run on hm-mc2", lambda l: "HM_ADDR=hm-mc2:11211" in l, ["K1", "K1R", "KA", "KAH", "MC5M", "K2"]),
     ("a ctl-ca control", lambda l: l.split()[0].startswith("ctl-ca-"), ["CTLKA"]),
     ("a ctl-d control", lambda l: l.split()[0].startswith("ctl-d"), ["CTLD"]),
@@ -31,6 +32,11 @@ def est(l):  # the estimate of prefinal_run.py, in seconds
         kinds = len(re.search(r'HM_KIND=(\S+)', l).group(1).split(',')) if 'HM_KIND=' in l else 4
         s = it * kinds * 0.35
     return s
+
+
+def binary_set(line):  # the binary directory prefinal_run.py picks for a cell: bin-final, -d, -ctl-ca or -ctl-d, in its norace or race build
+    n = line.split()[0]
+    return ("ctl-ca" if n.startswith("ctl-ca-") else "ctl-d" if n.startswith("ctl-d") else "d" if re.match(r'd(300|5000)-', n) else "final", line.split()[1])
 
 
 def lanes_of(d):
@@ -52,6 +58,13 @@ def select(lanes):
             continue
         cands = sorted(((est(l), l.split()[0], k, l) for k in allowed for l in lanes[k] if pred(l)))
         assert cands, "no cell for " + what
+        _, _, k, l = cands[0]
+        chosen[k].append(l)
+    # every binary the final uses (hm.test and hm-race.test of each of the four sets that a frozen line names) is used by at least one smoke line
+    wanted = {binary_set(l) for k in lanes for l in lanes[k]}
+    have = {binary_set(l) for k in chosen for l in chosen[k]}
+    for pair in sorted(wanted - have):
+        cands = sorted((est(l), l.split()[0], k, l) for k in lanes for l in lanes[k] if binary_set(l) == pair)
         _, _, k, l = cands[0]
         chosen[k].append(l)
     return {k: [l for l in lanes[k] if l in set(v)] for k, v in chosen.items()}  # frozen order within the lane

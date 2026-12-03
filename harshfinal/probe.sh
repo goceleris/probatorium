@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: probe.sh            (mode probe: facts only; no fixtures, no build, nothing of the matrix is started)
+# usage: probe.sh            (mode probe: facts only; no fixtures, no build, nothing of the test suite is started)
 # Records what the final run depends on, for the declaration: kernel, CPUs, memory, boot id, runner user and sudo, whether /tmp and the home directory are tmpfs,
 # the disks, Docker (installed? usable? what the install would take), one small image pulled (with the Cloudflare pin only if the plain pull fails) and a Docker
 # network created and removed under a throwaway name, a tmpfs mount of the kind hm-pg uses, and the tools the scripts need.

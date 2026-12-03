@@ -3,7 +3,7 @@
 # The re-runs of the HANG rows that were INCONCLUSIVE by load (the frozen load rule: a hang above the load limit is INCONCLUSIVE and is re-run ALONE; a hang that repeats at or
 # below the limit is a FAIL). Runs after the four phases, on one worker, with the frozen runner and the frozen assembler:
 #   round N: prefinal_results.py (with the combined re-run directory) writes R/RERUN-ALONE.txt; empty = done; else
-#            prefinal_run.py final R R-alone-rN RERUN-ALONE.txt --workers 1 (the frozen alone re-run command), then merge-rerun.py folds round N into R-alone
+#            prefinal_run.py final R R-alone-<tag>-rN RERUN-ALONE.<tag>.roundN.txt --workers 1 (the frozen alone re-run command on a copy of the list), then merge-rerun.py folds round N into R-alone
 #            (the newest log and load reading of a cell win), pause, next round.
 # Stops when RERUN-ALONE.txt is empty, after the maximum of rounds, or when the deadline HM_LOOP_DEADLINE (epoch seconds) is too near for the NEXT round: the
 # round's length is estimated from its lines (the box of each run plus a minute, as prefinal_run.py estimates a run) and 15 minutes are kept for the last assembly; then
@@ -21,6 +21,9 @@ LISTS=${LISTS:-$HERE/F/lanes}
 MASTER=${MASTER:-$R.MASTER.md}
 TREE=${FINAL_TREE:-"X unknown"}
 ALONE=$R-alone
+# The round directories carry the tag of THIS dispatch (HM_TAG): prefinal_run.py and runlane.sh skip every cell whose log already ends with rc=, so a later dispatch
+# (mode rerun) that wrote into R-alone-r1 again would re-run nothing. The merged directory R-alone is the same for every dispatch (the newest log of a cell wins).
+TAG=${HM_TAG:-t$(date +%s)}
 [ -d "$R" ] && [ -e "$R.FINAL-RUN.txt" ] || { echo "refused: $R or $R.FINAL-RUN.txt missing"; exit 1; }
 round_seconds() {  # the estimated length of a round: the boxes of the lines of RERUN-ALONE.txt (one worker), a minute each for the container
   python3 - "$1" <<'PY'
@@ -57,9 +60,10 @@ while [ "$n" -le "$MAXR" ]; do
       echo "$(date -u +%FT%TZ) STOP: round $n needs about $need s and the deadline is too near" | tee -a "$R/RERUN-LOOP.log"; break
     fi
   fi
-  cp "$R/RERUN-ALONE.txt" "$R/RERUN-ALONE.round$n.txt"
-  python3 "$FH/prefinal_run.py" final "$R" "$R-alone-r$n" RERUN-ALONE.txt --workers 1
-  python3 "$HERE/merge-rerun.py" "$ALONE" "$R-alone-r$n" | tee -a "$R/RERUN-LOOP.log"
+  cp "$R/RERUN-ALONE.txt" "$R/RERUN-ALONE.$TAG.round$n.txt"
+  # the runner reads the round's own copy, never RERUN-ALONE.txt (which the assembler rewrites)
+  python3 "$FH/prefinal_run.py" final "$R" "$R-alone-$TAG-r$n" "RERUN-ALONE.$TAG.round$n.txt" --workers 1
+  python3 "$HERE/merge-rerun.py" "$ALONE" "$R-alone-$TAG-r$n" | tee -a "$R/RERUN-LOOP.log"
   n=$((n+1)); [ "$n" -le "$MAXR" ] && [ "$PAUSE" -gt 0 ] && sleep "$PAUSE"
 done
 # last assemble after the final round, to see what is still open

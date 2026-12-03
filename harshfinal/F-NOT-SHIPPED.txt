@@ -1,4 +1,4 @@
-# Lines of the laptop manifest (F/MANIFEST.sha256) whose file is NOT shipped here: the freeze checks of 28-29 Nov (freeze-checks/**) and BINARIES-FREEZECHECK.sha256 are laptop run records, not part of the matrix. Same two-column format as the manifest.
+# Lines of the laptop manifest (F/MANIFEST.sha256) whose file is NOT shipped here: the freeze checks of 28-29 Nov (freeze-checks/**) and BINARIES-FREEZECHECK.sha256 are laptop run records, not part of the test suite. Same two-column format as the manifest.
 93d3a83066735f670c079d48e9f3caafb7d86358b357dd08102e731687935d19  BINARIES-FREEZECHECK.sha256
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  freeze-checks/dry-p1.out
 e07fae081b8e6bc3a85aee81e70fc2388da6e1f6ae4328a2e933f68b5f46011b  freeze-checks/race-run/k-pgstream-native-unstarted-race.log
