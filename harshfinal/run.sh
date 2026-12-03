@@ -32,7 +32,7 @@ L=$F/lanes
 TREE_TEXT="X $HM_SHA tree $(git -C "$HM_S/final" rev-parse 'HEAD^{tree}' 2>/dev/null || echo unknown)"
 export FINAL_TREE=$TREE_TEXT LOAD_LIMIT=$LIMIT LISTS=$L MASTER
 mkdir -p "$HM_FACTS"
-hm_log "run.sh $mode: cpus $CPUS, load arguments high=$HIGH low=$LOW alert=$ALERT assembler --load-limit $LIMIT; lists $L; results $R"
+hm_log "run.sh $mode: cpus $CPUS (nproc; online $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo ?)), load arguments high=$HIGH low=$LOW alert=$ALERT assembler --load-limit $LIMIT; lists $L; results $R"
 
 pids=()
 stop_all() {

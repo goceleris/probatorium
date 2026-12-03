@@ -20,7 +20,7 @@ free=$(hm_free_gib "$HM_RUN_DIR")
 min=${HM_MIN_FREE_GIB:-60}
 {
   echo "time $(date -u +%FT%TZ)"
-  echo "host $(hostname -s) arch $(hm_arch) cpus $(hm_cpus)"
+  echo "host $(hostname -s) arch $(hm_arch) cpus (nproc) $(hm_cpus) online $(getconf _NPROCESSORS_ONLN) allowed $(grep -E '^Cpus_allowed_list' /proc/self/status | cut -f2)"
   echo "kernel $(uname -srvm)"
   echo "boot_id $(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)"
   echo "memory_gib $(hm_memtotal_gib)  ($(grep -E '^(MemTotal|MemAvailable|SwapTotal):' /proc/meminfo 2>/dev/null | tr -s ' ' | tr '\n' ';'))"
