@@ -230,6 +230,9 @@ jobs:
     timeout-minutes: ${{ fromJSON('{"heavy":6600,"off":6600,"single":6600,"all":7080}')[(github.event.inputs.target || 'both') != 'both' && 'single' || github.event.inputs.arch_exclusive || 'all'] }}
     env:
       BENCH_PROFILE: ${{ github.event.inputs.profile || 'full' }}
+      # IO512 lane (throwaway, 4 Dec 2026, not for merge): the 25 Oct io512 windows, 90 s measured after a 20 s warm-up (mage_tier.go honours preset BENCH_DURATION and BENCH_WARMUP).
+      BENCH_DURATION: 90s
+      BENCH_WARMUP: 20s
       # Job-level so BOTH `mage Deploy` and `mage BenchTier` see it. Deploy uses
       # it to scope its ansible --limit; without that an amd64-only bench still
       # CONNECTED to the arm64 host, and unrelated maintenance there aborted a
