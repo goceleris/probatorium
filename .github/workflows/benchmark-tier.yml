@@ -230,6 +230,8 @@ jobs:
     timeout-minutes: ${{ fromJSON('{"heavy":6600,"off":6600,"single":6600,"all":7080}')[(github.event.inputs.target || 'both') != 'both' && 'single' || github.event.inputs.arch_exclusive || 'all'] }}
     env:
       BENCH_PROFILE: ${{ github.event.inputs.profile || 'full' }}
+      # SAT300 lane (throwaway, 4 Dec 2026, not for merge): the measured window of every cell is 300 s instead of the profile's 90 s (mage_tier.go honours a preset BENCH_DURATION).
+      BENCH_DURATION: 300s
       # Job-level so BOTH `mage Deploy` and `mage BenchTier` see it. Deploy uses
       # it to scope its ansible --limit; without that an amd64-only bench still
       # CONNECTED to the arm64 host, and unrelated maintenance there aborted a
