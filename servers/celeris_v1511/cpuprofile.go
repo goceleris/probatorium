@@ -15,8 +15,9 @@ package main
 // When the profile is on, the process writes ONE CPU profile of the benchmark window:
 //   - armed at the FIRST WebSocket upgrade of the process. The loadgen (saturation mode) dials and upgrades all connections when the cell's warm-up begins and
 //     keeps them across the warm-up -> measure handoff, so the first upgrade marks the start of the warm-up; the server cannot see the handoff itself.
-//   - started profDelay (10 s = the warm-up of profile=fast, 35 s measured / 10 s warm-up) after that upgrade, i.e. when the measured window opens;
-//   - stopped profWindow (25 s) later (inside the 35 s measured window), or when the adapter's shutdown path calls profileStop (SIGTERM), whichever is first.
+//   - started profDelay after that upgrade, i.e. when the measured window opens (PROF3 default 10 s = the warm-up of profile=fast, 35 s measured / 10 s warm-up; HUBPROF lane 25 s = the
+//     20 s warm-up of the 90 s cells plus 5 s margin);
+//   - stopped profWindow (25 s) later (inside the measured window), or when the adapter's shutdown path calls profileStop (SIGTERM), whichever is first.
 //   - sampled at 100 Hz, which is runtime/pprof.StartCPUProfile's own rate: calling runtime.SetCPUProfileRate(100) first is not done because the runtime
 //     answers the second call (the one inside StartCPUProfile) with "cannot set cpu profile rate until previous profile has finished" on stderr.
 //
@@ -60,7 +61,7 @@ const (
 
 var (
 	profEnabled           = os.Getenv(profEnv) == "1"
-	profDelay             = 10 * time.Second
+	profDelay             = 25 * time.Second // HUBPROF lane: 20 s warm-up of the 90 s cells (BENCH_WARMUP) + 5 s margin, so the 25 s window lies inside the measured window (the PROF3 default was 10 s for the 10 s warm-up of profile=fast)
 	profWindow            = 25 * time.Second
 	profOut     io.Writer = os.Stderr
 
