@@ -122,6 +122,8 @@ var StreamScenarioNames = []string{
 	"ws-echo",
 	"ws-large-echo",
 	"ws-hub-broadcast-128",
+	"ws-hub-broadcast-256",
+	"ws-hub-broadcast-512",
 	"ws-hub-broadcast-1024",
 	"sse-fanout-128",
 	"sse-fanout-1024",
@@ -131,6 +133,10 @@ func init() {
 	Register(NewStreamScenario("ws-echo", CategoryWS, StreamModeWSEcho, "/ws", 128, 256))
 	Register(NewStreamScenario("ws-large-echo", CategoryWS, StreamModeWSLargeEcho, "/ws", 64, 64*1024))
 	Register(NewStreamScenario("ws-hub-broadcast-128", CategoryWS, StreamModeWSHub, "/ws", 128, 256))
+	// HUBFINAL lane: the subscriber counts the Hub worker threshold (celeris#1532, 256) sits between. Same mode and route as -128 and -1024; the runner maps Connections onto
+	// loadgen Workers for every Mode scenario (cmd/runner/main.go), so no loadgen change is involved.
+	Register(NewStreamScenario("ws-hub-broadcast-256", CategoryWS, StreamModeWSHub, "/ws", 256, 256))
+	Register(NewStreamScenario("ws-hub-broadcast-512", CategoryWS, StreamModeWSHub, "/ws", 512, 256))
 	Register(NewStreamScenario("ws-hub-broadcast-1024", CategoryWS, StreamModeWSHub, "/ws", 1024, 256))
 	Register(NewStreamScenario("sse-fanout-128", CategorySSE, StreamModeSSEFanout, "/events", 128, 256))
 	Register(NewStreamScenario("sse-fanout-1024", CategorySSE, StreamModeSSEFanout, "/events", 1024, 256))

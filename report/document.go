@@ -289,7 +289,7 @@ const (
 // ws-large-echo) are client-driven round-trips and stay ranked.
 func isFanoutBound(scenarioName string) bool {
 	switch scenarioName {
-	case "ws-hub-broadcast-128", "ws-hub-broadcast-1024",
+	case "ws-hub-broadcast-128", "ws-hub-broadcast-256", "ws-hub-broadcast-512", "ws-hub-broadcast-1024",
 		"sse-fanout-128", "sse-fanout-1024":
 		return true
 	}
