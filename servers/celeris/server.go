@@ -131,6 +131,12 @@ func main() {
 		log.Fatalf("celeris: %v", err)
 	}
 	log.Printf("celeris: Config.SocketBusyPoll=%v (%s=%q)", busyPoll, busyPollEnv, os.Getenv(busyPollEnv))
+	// Opt-in TCP_DEFER_ACCEPT off (CHURN lane, see deferaccept_env.go): unset leaves Config.DisableDeferAccept false, the library default (on), so the process is exactly as before.
+	disableDeferAccept, err := disableDeferAcceptFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("celeris: %v", err)
+	}
+	log.Printf("celeris: Config.DisableDeferAccept=%v (%s=%q)", disableDeferAccept, deferAcceptEnv, os.Getenv(deferAcceptEnv))
 	// gc-option:end
 	srv := celeris.New(celeris.Config{
 		Addr:            *bind,
@@ -146,6 +152,8 @@ func main() {
 		Workers:   workers,
 		// SocketBusyPoll is the one Config field the PROF2 lane moves (the Bp column only, via the column's SUTEnv; every other column leaves it 0).
 		SocketBusyPoll: busyPoll,
+		// DisableDeferAccept is the one Config field the CHURN lane's no-defer column moves (via the column's SUTEnv; every other column leaves it false).
+		DisableDeferAccept: disableDeferAccept,
 		// gc-option:end
 	})
 	registerRoutes(srv)
@@ -188,9 +196,10 @@ func main() {
 }
 
 func registerRoutes(srv *celeris.Server) {
-	srv.GET("/", func(c *celeris.Context) error {
+	// profWrapR (cpuprofile.go) is the handler itself unless the column's env turns the window counters or the CPU profile on (CHURN lane: the first GET / arms the window).
+	srv.GET("/", profWrapR(func(c *celeris.Context) error {
 		return c.String(200, "Hello, World!")
-	})
+	}))
 	srv.GET("/json", func(c *celeris.Context) error {
 		return c.Blob(200, "application/json", []byte(`{"message":"Hello, World!"}`))
 	})

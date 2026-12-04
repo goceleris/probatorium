@@ -9,11 +9,11 @@ package main
 //   - PROBATORIUM_CELERIS_CPUPROFILE=1 (the "ap", "vp" and "bp" columns): the CPU profile below; profEnabled.
 //   - PROBATORIUM_CELERIS_COUNTERS=1 (every column of the lane): the two snapshots of counters.go over the same window; ctrEnabled.
 //
-// When both are off, profWrap returns the handler it was given: no hook, no atomic, no goroutine, no output. When either is on, the first /ws upgrade arms ONE window
-// (profDelay, profWindow below) in which the profile and/or the counters run.
+// When both are off, profWrap (and profWrapR) returns the handler it was given: no hook, no atomic, no goroutine, no output. When either is on, the first /ws upgrade (profWrap,
+// ws cells) or the first GET / (profWrapR, the churn-close cells of the CHURN lane) arms ONE window (profDelay, profWindow below) in which the profile and/or the counters run.
 //
 // When the profile is on, the process writes ONE CPU profile of the benchmark window:
-//   - armed at the FIRST WebSocket upgrade of the process. The loadgen (saturation mode) dials and upgrades all connections when the cell's warm-up begins and
+//   - armed at the FIRST WebSocket upgrade of the process (CHURN lane: or the first GET /, see profWrapR; "first_upgrade" in the probe lines then means the first request). The loadgen (saturation mode) dials and upgrades all connections when the cell's warm-up begins and
 //     keeps them across the warm-up -> measure handoff, so the first upgrade marks the start of the warm-up; the server cannot see the handoff itself.
 //   - started profDelay (10 s = the warm-up of profile=fast, 35 s measured / 10 s warm-up) after that upgrade, i.e. when the measured window opens;
 //   - stopped profWindow (25 s) later (inside the 35 s measured window), or when the adapter's shutdown path calls profileStop (SIGTERM), whichever is first.
@@ -82,6 +82,22 @@ func profWrap[C any](h func(C)) func(C) {
 			profArm()
 		}
 		h(c)
+	}
+}
+
+// profWrapR is profWrap for a handler that returns a value (the HTTP route handlers: func(*celeris.Context) error). Same rules: off -> h itself, no hook; on -> the first
+// call arms the window. CHURN lane (4 Dec 2026): GET / is wrapped by it in server.go, so for the churn-close cells (new connection per request, path /) the FIRST HTTP request
+// marks the start of the warm-up (the runner's ready check is a bare TCP dial, no HTTP; the loadgen starts its warm-up with the first request), and the window below
+// (profDelay 10 s after it, profWindow 25 s) lies inside the 35 s measured window that opens at warm-up + 10 s.
+func profWrapR[C, R any](h func(C) R) func(C) R {
+	if !profEnabled && !ctrEnabled {
+		return h
+	}
+	return func(c C) R {
+		if !profArmedFast.Load() {
+			profArm()
+		}
+		return h(c)
 	}
 }
 

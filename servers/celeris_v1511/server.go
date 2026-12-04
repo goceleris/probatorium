@@ -171,9 +171,10 @@ func main() {
 }
 
 func registerRoutes(srv *celeris.Server) {
-	srv.GET("/", func(c *celeris.Context) error {
+	// profWrapR (cpuprofile.go) is the handler itself unless the column's env turns the window counters or the CPU profile on (CHURN lane: the first GET / arms the window).
+	srv.GET("/", profWrapR(func(c *celeris.Context) error {
 		return c.String(200, "Hello, World!")
-	})
+	}))
 	srv.GET("/json", func(c *celeris.Context) error {
 		return c.Blob(200, "application/json", []byte(`{"message":"Hello, World!"}`))
 	})

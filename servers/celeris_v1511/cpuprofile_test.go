@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"log"
 	"os"
 	"regexp"
@@ -180,5 +181,37 @@ func TestProfEnvIsReadOnce(t *testing.T) {
 	}
 	if profEnabled || ctrEnabled {
 		t.Fatal("a switch is on without its variable")
+	}
+}
+
+// CHURN lane: profWrapR (the HTTP route handlers return an error) is the identity when both switches are off, and when on it arms the window on the first call and returns the handler's result.
+func TestProfWrapRIdentityAndArm(t *testing.T) {
+	logs, out := profFresh(t, false, false, time.Hour, time.Hour)
+	calls := 0
+	h := profWrapR(func(int) error { calls++; return nil })
+	if err := h(1); err != nil || calls != 1 || profArmed || profArmedFast.Load() {
+		t.Fatalf("off: err=%v calls=%d armed=%v", err, calls, profArmed)
+	}
+	if logs.Len() != 0 || out.Len() != 0 {
+		t.Errorf("off printed: log %q out %q", logs.String(), out.String())
+	}
+
+	logs, _ = profFresh(t, false, true, 20*time.Millisecond, 100*time.Millisecond)
+	t.Setenv(profColumnEnv, "celeris-test-churn")
+	want := errors.New("handler result")
+	h2 := profWrapR(func(int) error { return want })
+	if err := h2(1); !errors.Is(err, want) {
+		t.Fatalf("on: handler result lost: %v", err)
+	}
+	if !profArmed || !profArmedFast.Load() {
+		t.Fatal("the first call did not arm the window")
+	}
+	select {
+	case <-profDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("window did not finish")
+	}
+	if !strings.Contains(logs.String(), "[prof-probe] armed prof=0 counters=1 column=celeris-test-churn") {
+		t.Errorf("no armed line:\n%s", logs.String())
 	}
 }
