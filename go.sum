@@ -15,6 +15,8 @@ github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/goceleris/loadgen v1.4.15 h1:H3xtLM/cI65df9LZ3+L/krpfejM8hbJ4WlVpnFpIu3I=
 github.com/goceleris/loadgen v1.4.15/go.mod h1:MF6i/MLX0uqvxWdgVhtWnAemuWGX2pgDOOKxTXu1B2o=
+github.com/goceleris/loadgen v1.4.16-0.20261206082406-b4623629f67a h1:ccJlEBBpPOwXDzW+fmzGOZ5tTp4Gq0+azXiynDUYBjg=
+github.com/goceleris/loadgen v1.4.16-0.20261206082406-b4623629f67a/go.mod h1:MF6i/MLX0uqvxWdgVhtWnAemuWGX2pgDOOKxTXu1B2o=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/gofuzz v1.2.0 h1:xRy4A+RhZaiKjJ1bPfwQ8sedCA+YS2YcCHW6ec7JMi0=

@@ -57,6 +57,10 @@ type StreamScenario struct {
 	// MessageSize is the per-message payload size in bytes (echo modes). Zero
 	// uses the loadgen default.
 	MessageSize int
+
+	// PayloadBytes is the echo payload size the runner asks loadgen for (loadgen.Config.MessageSize). Zero keeps loadgen's own payload of the mode
+	// (7 bytes for ws-echo, 64 KiB for ws-large-echo): every row of the base branch has zero. YLANE lane only (needs the loadgen branch that has MessageSize).
+	PayloadBytes int
 }
 
 // NewStreamScenario constructs a [StreamScenario].
@@ -69,6 +73,13 @@ func NewStreamScenario(name, category, mode, path string, connections, messageSi
 		Connections: connections,
 		MessageSize: messageSize,
 	}
+}
+
+// NewStreamScenarioSized is NewStreamScenario with an explicit echo payload size in bytes (YLANE lane): both the MessageSize metadata and the PayloadBytes loadgen is told.
+func NewStreamScenarioSized(name, category, mode, path string, connections, payloadBytes int) *StreamScenario {
+	s := NewStreamScenario(name, category, mode, path, connections, payloadBytes)
+	s.PayloadBytes = payloadBytes
+	return s
 }
 
 // Name implements [Scenario].
@@ -94,6 +105,7 @@ func (s *StreamScenario) Workload(target string) loadgen.Config {
 		Method:      "GET",
 		Connections: conns,
 		Mode:        s.mode,
+		MessageSize: s.PayloadBytes,
 	}
 }
 
@@ -121,6 +133,12 @@ var _ Scenario = (*StreamScenario)(nil)
 var StreamScenarioNames = []string{
 	"ws-echo",
 	"ws-echo-32",
+	"ws-echo-1k",
+	"ws-echo-4087",
+	"ws-echo-4088",
+	"ws-echo-16k",
+	"ws-echo-64k",
+	"ws-echo-1m",
 	"ws-large-echo",
 	"ws-hub-broadcast-128",
 	"ws-hub-broadcast-1024",
@@ -133,6 +151,15 @@ func init() {
 	// YLANE lane (throwaway, not for merge): the second connection count of ws-echo (same mode, route and frames as ws-echo; only the connection count differs). The runner maps
 	// Connections onto loadgen Workers for every Mode scenario (cmd/runner/main.go buildCellConfig), so no loadgen change is involved.
 	Register(NewStreamScenario("ws-echo-32", CategoryWS, StreamModeWSEcho, "/ws", 32, 256))
+	// YLANE message-size ladder (throwaway, not for merge): the payload size is asked of loadgen (MessageSize), mode ws-large-echo so the server's read limit is 1 MiB, route /ws. 64 connections
+	// like ws-large-echo, 32 for the 1 MiB row (the client allocates and masks every frame). 4087 and 4088 bracket the engines' half-buffer read (BufferSize 8192, WSBigReadDiv 2:
+	// a client frame of 4087 payload bytes is 4095 on the wire, one of 4088 is 4096).
+	Register(NewStreamScenarioSized("ws-echo-1k", CategoryWS, StreamModeWSLargeEcho, "/ws", 64, 1024))
+	Register(NewStreamScenarioSized("ws-echo-4087", CategoryWS, StreamModeWSLargeEcho, "/ws", 64, 4087))
+	Register(NewStreamScenarioSized("ws-echo-4088", CategoryWS, StreamModeWSLargeEcho, "/ws", 64, 4088))
+	Register(NewStreamScenarioSized("ws-echo-16k", CategoryWS, StreamModeWSLargeEcho, "/ws", 64, 16*1024))
+	Register(NewStreamScenarioSized("ws-echo-64k", CategoryWS, StreamModeWSLargeEcho, "/ws", 64, 64*1024))
+	Register(NewStreamScenarioSized("ws-echo-1m", CategoryWS, StreamModeWSLargeEcho, "/ws", 32, 1<<20))
 	Register(NewStreamScenario("ws-large-echo", CategoryWS, StreamModeWSLargeEcho, "/ws", 64, 64*1024))
 	Register(NewStreamScenario("ws-hub-broadcast-128", CategoryWS, StreamModeWSHub, "/ws", 128, 256))
 	Register(NewStreamScenario("ws-hub-broadcast-1024", CategoryWS, StreamModeWSHub, "/ws", 1024, 256))

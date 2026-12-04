@@ -74,6 +74,12 @@ var clientLoadTable = map[string]ClientLoad{
 	"get-simple-512c":       LoadHeavy, // 1.32M | 427k rps
 	"get-simple-1024c":      LoadHeavy, // 1.39M | 422k rps
 	"ws-echo":               LoadHeavy, // 796k | 224k rps
+	"ws-echo-1k":            LoadLight, // YLANE ladder rows, not measured. Light on purpose: the lane runs single-arch with every cell spelled out, and a heavy class would move the full grid's arch plan (TestArchPlanDriftSweep passes on BASE)
+	"ws-echo-4087":          LoadLight,
+	"ws-echo-4088":          LoadLight,
+	"ws-echo-16k":           LoadLight,
+	"ws-echo-64k":           LoadLight,
+	"ws-echo-1m":            LoadLight,
 	"ws-echo-32":            LoadHeavy, // YLANE lane row, not measured: heavy until a run says otherwise (an unclassified row is heavy anyway)
 	"ws-hub-broadcast-1024": LoadHeavy, // 961k | 324k frames/s read
 	"sse-fanout-1024":       LoadHeavy, // 997k | 872k events/s read
