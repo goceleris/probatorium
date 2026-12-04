@@ -46,6 +46,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
+	rtrace "runtime/trace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,13 +57,17 @@ const (
 	profEnv = "PROBATORIUM_CELERIS_CPUPROFILE"
 	// profColumnEnv carries the column's own name on EVERY column of the lane (the probe lines print it; the reader cross-checks it against the column dir).
 	profColumnEnv = "PROBATORIUM_CELERIS_PROBE_COLUMN"
+	// traceEnv switches the scheduler trace (runtime/trace) of the first traceDur of the measured window (TRACE lane, 4 Dec 2026, throwaway: evidence CUT/WS-ECHO-TRACE-*.md).
+	traceEnv = "PROBATORIUM_CELERIS_TRACE"
 )
 
 var (
-	profEnabled           = os.Getenv(profEnv) == "1"
-	profDelay             = 10 * time.Second
-	profWindow            = 25 * time.Second
-	profOut     io.Writer = os.Stderr
+	profEnabled            = os.Getenv(profEnv) == "1"
+	traceEnabled           = os.Getenv(traceEnv) == "1"
+	traceDur               = traceDuration()
+	profDelay              = 10 * time.Second
+	profWindow             = 25 * time.Second
+	profOut      io.Writer = os.Stderr
 
 	profArmedFast atomic.Bool
 	profMu        sync.Mutex
@@ -74,7 +79,7 @@ var (
 
 // profWrap returns h itself when the profile and the counters are both off; otherwise the first call arms the window (see above).
 func profWrap[C any](h func(C)) func(C) {
-	if !profEnabled && !ctrEnabled {
+	if !profEnabled && !ctrEnabled && !traceEnabled {
 		return h
 	}
 	return func(c C) {
@@ -100,7 +105,7 @@ func profArm() {
 // profileStop is called by the adapter's shutdown path (the SIGTERM goroutine of server.go), before anything is torn down: it ends a running profile and
 // returns after the block has been written (at most 8 s), so main cannot return in the middle of the write.
 func profileStop() {
-	if !profEnabled && !ctrEnabled {
+	if !profEnabled && !ctrEnabled && !traceEnabled {
 		return
 	}
 	profMu.Lock()
@@ -188,6 +193,22 @@ func profRun(armedAt time.Time) {
 			profiling = true
 		}
 	}
+	// The scheduler trace of the first traceDur of the window (TRACE lane): started right after the counters snapshot, stopped by its own timer, written after the window.
+	var tbuf bytes.Buffer
+	tracing := false
+	traceStopped := make(chan struct{})
+	if traceEnabled {
+		if err := rtrace.Start(&tbuf); err != nil {
+			log.Printf("[prof-probe] trace-start-FAILED: %v", err)
+		} else {
+			tracing = true
+			go func() {
+				time.Sleep(traceDur)
+				rtrace.Stop()
+				close(traceStopped)
+			}()
+		}
+	}
 	start := time.Now()
 	log.Printf("[prof-probe] start %s start_unixnano=%d offset_from_first_upgrade=%s", profFlags(), start.UnixNano(), start.Sub(armedAt).Round(time.Millisecond))
 	reason := "timer"
@@ -210,6 +231,17 @@ func profRun(armedAt time.Time) {
 		log.Print(ctrLine(profEnabled, reason, c0, c1))
 		log.Printf("[prof-probe] busypoll %s", ctrBusyPollReadback())
 	}
+	if tracing {
+		<-traceStopped
+		var zb bytes.Buffer
+		zw := gzip.NewWriter(&zb)
+		_, _ = zw.Write(tbuf.Bytes())
+		_ = zw.Close()
+		tgz := zb.Bytes()
+		tsum := sha256.Sum256(tgz)
+		log.Printf("[prof-probe] trace %s trace_duration=%s raw_bytes=%d gzip_bytes=%d sha256=%x", profFlags(), traceDur, tbuf.Len(), len(tgz), tsum)
+		_, _ = profOut.Write(traceBlock(engine, column, tgz))
+	}
 	if !profiling {
 		return
 	}
@@ -222,6 +254,33 @@ func profRun(armedAt time.Time) {
 	log.Printf("[prof-probe] stop %s reason=%s stop_unixnano=%d elapsed=%s samples=%d stacks=%d cpu_ns=%d period_ns=%d gzip_bytes=%d sha256=%x",
 		profFlags(), reason, stop.UnixNano(), stop.Sub(start).Round(time.Millisecond), ticks, stacks, cpuNS, period, len(gz), sum)
 	_, _ = profOut.Write(profBlock(engine, column, gz))
+}
+
+// traceBlock is the TRACE-BEGIN .. TRACE-END block (the gzip of the runtime/trace bytes as base64, 76 characters per line), built in memory for one Write.
+func traceBlock(engine, column string, gz []byte) []byte {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "TRACE-BEGIN %s %s\n", engine, column)
+	enc := base64.StdEncoding.EncodeToString(gz)
+	for len(enc) > 0 {
+		n := min(76, len(enc))
+		b.WriteString(enc[:n])
+		b.WriteByte('\n')
+		enc = enc[n:]
+	}
+	b.WriteString("TRACE-END\n")
+	return b.Bytes()
+}
+
+// traceDuration is the length of the trace window: PROBATORIUM_CELERIS_TRACE_MS (default 500 ms, at most 5000 ms: a saturated ws-echo makes tens of MB of trace a second).
+func traceDuration() time.Duration {
+	ms := 500
+	if v := os.Getenv("PROBATORIUM_CELERIS_TRACE_MS"); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 && n <= 5000 {
+			ms = n
+		}
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // profBlock is the whole PROFILE-BEGIN .. PROFILE-END block, newline terminated, built in memory for one Write.
