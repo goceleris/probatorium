@@ -131,6 +131,13 @@ func main() {
 		log.Fatalf("celeris: %v", err)
 	}
 	log.Printf("celeris: Config.SocketBusyPoll=%v (%s=%q)", busyPoll, busyPollEnv, os.Getenv(busyPollEnv))
+	// Opt-in server-wide connection limit (cost lane, see maxconns_env.go): unset leaves Config.MaxConns 0 (no limit), so the process is
+	// exactly as before. The effective value is logged at start.
+	maxConns, err := maxConnsFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("celeris: %v", err)
+	}
+	log.Printf("celeris: Config.MaxConns=%d (%s=%q)", maxConns, maxConnsEnv, os.Getenv(maxConnsEnv))
 	// gc-option:end
 	srv := celeris.New(celeris.Config{
 		Addr:            *bind,
@@ -146,6 +153,8 @@ func main() {
 		Workers:   workers,
 		// SocketBusyPoll is the one Config field the PROF2 lane moves (the Bp column only, via the column's SUTEnv; every other column leaves it 0).
 		SocketBusyPoll: busyPoll,
+		// MaxConns is moved by the cost lane's -zmcfar columns only (PROBATORIUM_CELERIS_MAXCONNS); every other column leaves it 0.
+		MaxConns: maxConns,
 		// gc-option:end
 	})
 	registerRoutes(srv)
