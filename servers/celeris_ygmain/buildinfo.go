@@ -13,6 +13,13 @@ func init() {
 		log.Printf("celeris: build info unavailable")
 		return
 	}
+	tags := "(none)"
+	for _, st := range bi.Settings {
+		if st.Key == "-tags" {
+			tags = st.Value
+		}
+	}
+	log.Printf("celeris: build -tags=%s", tags) // YIELDGATE lane: proof in server.log of the tag the Deploy hook built (yieldnop, yieldoff or none)
 	for _, d := range bi.Deps {
 		if d.Path == "github.com/goceleris/celeris" {
 			v := d.Version
