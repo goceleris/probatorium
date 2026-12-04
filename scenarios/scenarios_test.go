@@ -32,6 +32,9 @@ var expectedRegistry = []string{
 	"get-simple-256c",
 	"get-simple-512c",
 	"get-simple-1024c",
+
+	// DSTREAM (throwaway branch ab/dstream-*): GET /chunked through the StreamWriter (scenarios/dstream_rows.go).
+	"stream-chunked",
 }
 
 func TestRegistryContainsExpectedScenarios(t *testing.T) {
