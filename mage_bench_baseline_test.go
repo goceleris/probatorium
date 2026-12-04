@@ -211,7 +211,8 @@ func TestBaselineHangGuardIsSizedFromTheRealGrid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != 30 || got != twin {
-		t.Errorf("baseline %s sized for %d scenarios, its twin %d, want 30", auto, got, twin)
+	// 30 scenarios until the YIELDDIAG lane, which registers ws-echo-32: 31.
+	if got != 31 || got != twin {
+		t.Errorf("baseline %s sized for %d scenarios, its twin %d, want 31", auto, got, twin)
 	}
 }
