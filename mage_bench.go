@@ -756,6 +756,8 @@ func resolveBenchColumns(arg string) ([]benchColumn, error) {
 	// names starting with "baseline-" (servers.InterleaveBaseline). A no-op
 	// without baseline columns, so every routine run keeps its sorted order.
 	names = servers.InterleaveBaseline(names)
+	// COST LANE XM ARM ONLY (throwaway branch): each engine's -zmcfar / -zmcnear columns run before its plain column. No-op without them.
+	names = servers.CostLimitFirst(names)
 	cols := make([]benchColumn, 0, len(names))
 	for _, n := range names {
 		a := servers.Registry[n]
