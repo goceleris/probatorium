@@ -120,6 +120,7 @@ var _ Scenario = (*StreamScenario)(nil)
 // StreamScenarioNames is the canonical ordered list of streaming cell-rows.
 var StreamScenarioNames = []string{
 	"ws-echo",
+	"ws-echo-32",
 	"ws-large-echo",
 	"ws-hub-broadcast-128",
 	"ws-hub-broadcast-1024",
@@ -129,6 +130,9 @@ var StreamScenarioNames = []string{
 
 func init() {
 	Register(NewStreamScenario("ws-echo", CategoryWS, StreamModeWSEcho, "/ws", 128, 256))
+	// YLANE lane (throwaway, not for merge): the second connection count of ws-echo (same mode, route and frames as ws-echo; only the connection count differs). The runner maps
+	// Connections onto loadgen Workers for every Mode scenario (cmd/runner/main.go buildCellConfig), so no loadgen change is involved.
+	Register(NewStreamScenario("ws-echo-32", CategoryWS, StreamModeWSEcho, "/ws", 32, 256))
 	Register(NewStreamScenario("ws-large-echo", CategoryWS, StreamModeWSLargeEcho, "/ws", 64, 64*1024))
 	Register(NewStreamScenario("ws-hub-broadcast-128", CategoryWS, StreamModeWSHub, "/ws", 128, 256))
 	Register(NewStreamScenario("ws-hub-broadcast-1024", CategoryWS, StreamModeWSHub, "/ws", 1024, 256))
