@@ -75,6 +75,8 @@ var clientLoadTable = map[string]ClientLoad{
 	"get-simple-1024c":      LoadHeavy, // 1.39M | 422k rps
 	"ws-echo":               LoadHeavy, // 796k | 224k rps
 	"ws-hub-broadcast-1024": LoadHeavy, // 961k | 324k frames/s read
+	"ws-hub-broadcast-256":  LoadHeavy, // HUBFINAL lane row, not measured: heavy until a run says otherwise (an unclassified row is heavy anyway)
+	"ws-hub-broadcast-512":  LoadHeavy, // HUBFINAL lane row, not measured: heavy until a run says otherwise
 	"sse-fanout-1024":       LoadHeavy, // 997k | 872k events/s read
 
 	// not scheduled on the cluster today (no TLS terminator, -tls-terminator

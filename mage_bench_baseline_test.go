@@ -211,7 +211,8 @@ func TestBaselineHangGuardIsSizedFromTheRealGrid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != 30 || got != twin {
-		t.Errorf("baseline %s sized for %d scenarios, its twin %d, want 30", auto, got, twin)
+	// 30 scenarios until the HUBFINAL lane (celeris#1532), which registers ws-hub-broadcast-256 and -512: 32.
+	if got != 32 || got != twin {
+		t.Errorf("baseline %s sized for %d scenarios, its twin %d, want 32", auto, got, twin)
 	}
 }
