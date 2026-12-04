@@ -163,6 +163,8 @@ func mountDriverHandlers(srv *celeris.Server) *driverClients {
 		}
 	}
 
+	startPoolDiag(c) // PDRV1611 lane: the pools' open connections, logged (pooldiag.go)
+
 	srv.GET("/db/user/:id", c.dbUserHandler).Async()
 	srv.GET("/db/sql/user/:id", c.dbSQLUserHandler).Async()
 	srv.GET("/cache/:key", c.cacheHandler).Async()
