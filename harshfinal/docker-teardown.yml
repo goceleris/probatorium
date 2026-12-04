@@ -20,6 +20,14 @@
     HM_OWNER: "{{ ansible_user_id | default('') }}"
     HM_MANIFEST: "{{ manifest_path }}"
   tasks:
+    - name: The facts this play's environment needs are present (the environment above defaults them for the fact-gathering task only)
+      ansible.builtin.assert:
+        that:
+          - ansible_user_dir is defined and ansible_user_dir | length > 0
+          - ansible_user_id is defined and ansible_user_id | length > 0
+        fail_msg: "docker-teardown.yml: ansible_user_dir or ansible_user_id is missing after fact gathering; refusing to run, because HM_BASE would otherwise be /harsh-matrix-final"
+        quiet: true
+
     - name: Remove what this run created, by exact name
       become: true
       ansible.builtin.script: docker-state.sh remove
