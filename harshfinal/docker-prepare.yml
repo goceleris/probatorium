@@ -17,10 +17,11 @@
     manifest_path: /tmp/celeris-bench-manifest.json
     installed_packages: []
     fetched_versions: {}
+  # The fact-gathering task runs under this environment too, before the facts exist: the default keeps it from failing there; every later task sees the real values.
   environment:
-    HM_BASE: "{{ ansible_user_dir }}/harsh-matrix-final"
+    HM_BASE: "{{ ansible_user_dir | default('') }}/harsh-matrix-final"
     HM_TAG: "{{ hm_tag }}"
-    HM_OWNER: "{{ ansible_user_id }}"
+    HM_OWNER: "{{ ansible_user_id | default('') }}"
     HM_MANIFEST: "{{ manifest_path }}"
   tasks:
     - name: Report the Docker facts and the decision (a probe changes nothing)
