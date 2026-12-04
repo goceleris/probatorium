@@ -32,9 +32,9 @@ type YGateArm struct {
 
 // YGateArms are the three arms.
 var YGateArms = map[string]YGateArm{
-	"on":   {"servers/celeris_ygate", []string{"yieldnop"}, "v1.5.12-0.20261207072031-504e6e1c7f44"},
-	"off":  {"servers/celeris_ygoff", []string{"yieldoff"}, "v1.5.12-0.20261207072031-504e6e1c7f44"},
-	"main": {"servers/celeris_ygmain", nil, "v1.5.12-0.20261207072037-e2c9e779949b"},
+	"on":   {"servers/celeris_ygate", []string{"yieldnop"}, "v1.5.12-0.20261207073621-382361f0753c"},
+	"off":  {"servers/celeris_ygoff", []string{"yieldoff"}, "v1.5.12-0.20261207073621-382361f0753c"},
+	"main": {"servers/celeris_ygmain", nil, "v1.5.12-0.20261207073626-bec8d2579416"},
 }
 
 // YGateCol is one column of the lane.
