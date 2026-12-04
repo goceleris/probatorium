@@ -7,7 +7,7 @@
 #   HM_S         <run dir>/hm        celeris clone, worktrees, binaries (the frozen scripts' scratch directory)
 #   HM_OUT       <run dir>/out       everything that is uploaded
 #   HM_R         <out>/results       the results directory of the test suite (its siblings <R>.FINAL-RUN.txt and <R>-alone* sit in out/)
-# Inputs: HM_MODE (probe|smoke|final|rerun), HM_SHA (40 hex), HM_HOST, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT.
+# Inputs: HM_MODE (probe|smoke|final|rerun|supplementary), HM_SHA (40 hex), HM_HOST, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -21,6 +21,7 @@ case "$HM_MODE" in
   probe) slug=probe-$run ;;
   smoke) slug=smoke-$sha12-$run ;;
   final) slug=final-$sha12-$run ;;
+  supplementary) slug=supp-$sha12-$run ;;
   rerun)
     slug=""
     for d in "$base"/final-"$sha12"-*/; do

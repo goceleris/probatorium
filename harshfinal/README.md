@@ -16,6 +16,7 @@ test sources, the lane lists, the sizes and the verdict rules are the frozen fil
 | `paths.sh verify.sh docker-ready.sh images.sh fixtures.sh build.sh run.sh probe.sh lib.sh failrows.sh` | the host layer, one step each |
 | `docker-state.sh`, `docker-prepare.yml`, `docker-teardown.yml` | Docker left exactly as the benchmark flow leaves it (below) |
 | `final-rerun-loop.sh`, `merge-rerun.py` | the re-run rounds of hang rows that load excused |
+| `supp/` | the supplementary run (below): the amended copy of `k_test.go`, the rule and its unit test, the twelve cells, and the checks that prove the amended copy differs from the frozen one only in the declared hunks |
 | `smoke/` | `select.py` and the lists it produced: a few real cells of every lane |
 | `expected/` | per-architecture binary hashes of the smoke, committed before the final (`BINARIES-<arch>.sha256`) |
 | `tests/` | `run-all.sh` is the one entry point |
@@ -34,7 +35,7 @@ By workflow inputs only; there is no free-form environment (the lane lines carry
 |---|---|
 | `celeris_sha` | the celeris commit under test, 40 hex characters, contained in a branch or tag of goceleris/celeris (the plan job proves it, and the two control commits) |
 | `host` | `msa2-server` (amd64), `msr1` (arm64) or `both` (one host job each, in parallel, one hold of the group) |
-| `mode` | `probe`, `smoke`, `final` or `rerun` (below) |
+| `mode` | `probe`, `smoke`, `final`, `rerun` or `supplementary` (below) |
 | `manifest_sha256` | the sha256 of `harshfinal/MANIFEST-CLUSTER.sha256` at the dispatched ref; the dispatch is refused on any other value |
 | `reason` | one line, recorded in the step summary |
 
@@ -44,7 +45,7 @@ gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main \
   -f manifest_sha256=$(sha256sum harshfinal/MANIFEST-CLUSTER.sha256 | cut -d' ' -f1) -f reason="host facts"
 ```
 
-`final` and `rerun` are accepted from `main` only; `probe` and `smoke` also from a branch, so the machinery can be tried before a merge.
+`final`, `rerun` and `supplementary` are accepted from `main` only; `probe` and `smoke` also from a branch, so the machinery can be tried before a merge.
 
 | mode | what runs | job limit |
 |---|---|---|
@@ -53,7 +54,39 @@ gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main \
 | `final` | the same on the frozen lane lists: phases 1 to 4 of `run_final.sh` (phase 2, the hang-class runs, on ONE worker), then up to 8 re-run rounds. Needs `expected/BINARIES-<arch>.sha256`. About 20 hours. | 1500 min |
 | `rerun` | only the re-run rounds, on the results of the newest `final` run of that commit that is still on the host, with fresh databases and the binaries checked against the recorded hashes | 600 min |
 
+| `supplementary` | the twelve close-after cells that carry the incr kind, on the binary set `bin-amended`, with the amended next-call check (below). Fresh databases, its own build, two workers, one master table per host, the usual teardown. No re-run loop. About 15 minutes of cells. | 120 min |
+
 The run step of every mode has its own limit, shorter than the job's, so the upload that follows always has time.
+
+## The supplementary run
+
+In the frozen `k_test.go`, the `incr` case of `TestKRedis` and of `TestKMC` sets the key to 100, and its `verify` demands "returned 101 and the key holds 101". The
+next call after a close-after-completion runs the same `verify` again. A second INCR that succeeds returns 102, so every correct success counted as WRONG, and a
+stale reply (101 handed to the second call) would have passed. Twelve cells of the FINAL carry that kind with the next-call block: `kimm-after-redis-bare`,
+`-unstarted`, `-std`, `-epoll` (lane KAR), `kimm-after-mc-text-*` (lane KA) and `k-after-mc-text-*` (lane KAH, recorded, never a gate). The supplementary run exists
+only to decide those twelve rows after the FINAL. It runs them again on the same celeris commit and the same hosts, from a copy of the test package in `supp/`; the
+frozen files in `F/` are not touched and the FINAL does not use the copy.
+
+**The amended rule, for the next call of the incr kind only:** a success must have been executed by the server (the proxy trace shows the request on a connection
+that had not carried it before the next call), must return 102, and the key must hold 102; a success that returns 101, or that the server never saw, is a FAIL.
+An error return is not judged by this rule, exactly as in the frozen block, and every other kind and every other check of the next-call block is the frozen code.
+The sample line of a failure prints the returned value, the key's value and the proxy trace; the first three passing next calls are printed as `HMK next-call-ok:` lines.
+Each kind's summary line (`HMK label=...`) keeps every field in its place and gets `nextOK=<n>` at its end: the number of next calls that got through with a nil error.
+The frozen assembler reads the line with `dict(re.findall(r'(\w+)=(\S+)'))`, so the extra field does not disturb it (`tests/t-supp.sh` shows this on a log).
+
+| file | what |
+|---|---|
+| `supp/rule/incrnext.go`, `incrnext_test.go` | the decision as a pure function (no network, no clock) and its unit test: 102/102 seen passes; 101/101, 101/102, 102/101 and a success the server never saw fail; an error is not a verdict. The test also fails if the rule is replaced by the frozen condition. `cd harshfinal && go test ./supp/rule/` |
+| `supp/hmx/k_test.go` | the amended copy of the frozen `k_test.go` |
+| `supp/EXPECTED-DIFF.txt`, `supp/check.py` | the declared hunks, and the check that the amended copy differs from the frozen file in nothing else (it prints the diff and fails on any other hunk); it also checks the twelve cells |
+| `supp/assemble.sh` | the frozen `hmx/*.go`, the amended `k_test.go` over it, and `rule/incrnext.go` copied as `k_incrnext_test.go`: the source directory of the amended binaries. Copies only |
+| `supp/e2e/` | an offline end-to-end proof, run by hand (`supp/e2e/run.sh <scratch checkout of celeris>`, no Docker, no network service): a fake Redis server behind the real proxy and the real `runK`, three behaviours of a stand-in driver (a correct second INCR, a stale reply from the server, a stale reply from the client). The amended copy passes the first and fails the other two; the frozen file fails the first and passes the other two. Not part of the test binaries and not run by CI (it needs celeris) |
+| `supp/lists/` | `laneKAR.txt`, `laneKA.txt`, `laneKAH.txt` with the twelve frozen lines, byte for byte (the frozen lane file names, so the runner and the assembler read them as they read the real lists) |
+
+In mode `supplementary`, `build.sh` builds only the set `bin-amended` (and `bin-amended-d`, which the frozen build script always makes next to it) for the host's
+architecture through the frozen `build.sh`, with `HMX_DIR` pointing at the assembled directory, and records the binary hashes and the hashes of the two source files that
+differ in `BINARIES.sha256`. It builds no control and never touches `bin-final`; it fails if `bin-amended` already exists. `run.sh` runs the three lane files with two workers
+and builds one master table. A hang that load excuses stays INCONCLUSIVE; there is no re-run loop.
 
 ## What a host job does
 

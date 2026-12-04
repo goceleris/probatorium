@@ -5,16 +5,17 @@ name: Harsh Matrix Final
 # runs; nothing frozen is edited. The host layer (harshfinal/*.sh) prepares the host, builds the test binaries for its own
 # architecture, creates the databases and runs the frozen runner.
 #
-# Dispatch (the final itself from main only; probe and smoke from main or from a branch while the machinery is being tried):
+# Dispatch (final, rerun and supplementary from main only; probe and smoke from main or from a branch while the machinery is being tried):
 #   gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main -f mode=probe -f host=msa2-server -f celeris_sha=<40 hex> -f manifest_sha256=<sha256 of harshfinal/MANIFEST-CLUSTER.sha256> -f reason="..."
 #   mode=probe  facts about the host only (about 0.6 h): kernel, memory, disks, tmpfs, sudo, Docker, one small image pull, a network create.
 #   mode=smoke  the same machinery on a few cells of every lane (about 1.6 h), which also records the binary hashes.
 #   mode=final  the whole test suite (about 20 h; the job limit is 25 h), then the re-runs of hang rows excused by load.
 #   mode=rerun  only the re-run rounds, on the results of the newest final run of that commit still on the host.
+#   mode=supplementary  the twelve close-after cells that carry the incr kind, with the amended next-call check of harshfinal/supp (about 0.5 h of cells; the job limit is 2 h).
 #
 # Job graph:  plan -> cluster-guard -> cluster (bootstrap -> host -> teardown) -> summary
 #
-#   plan           refuses a malformed request, a final or rerun dispatched from any ref but main, and a manifest hash that is not the
+#   plan           refuses a malformed request, a final, rerun or supplementary dispatched from any ref but main, and a manifest hash that is not the
 #                  manifest's own; checks the shipped files against the manifests; proves the celeris commit (and the two control
 #                  commits) are contained in a goceleris/celeris branch or tag.
 #   cluster-guard  outside the group: lists every open run and refuses unless the cluster is idle (tools/stresstally guard -idle).
@@ -38,9 +39,9 @@ on:
         options: [msa2-server, msr1, both]
         required: true
       mode:
-        description: "probe: host facts only. smoke: a few cells of every lane. final: the whole test suite and the re-runs. rerun: only the re-run rounds of the newest final run of this commit."
+        description: "probe: host facts only. smoke: a few cells of every lane. final: the whole test suite and the re-runs. rerun: only the re-run rounds of the newest final run of this commit. supplementary: the twelve close-after cells that carry the incr kind, with the amended next-call check (harshfinal/supp)."
         type: choice
-        options: [probe, smoke, final, rerun]
+        options: [probe, smoke, final, rerun, supplementary]
         required: true
       manifest_sha256:
         description: "sha256 of harshfinal/MANIFEST-CLUSTER.sha256 at the dispatched ref. The dispatch is refused when it is not the manifest's own hash."
@@ -85,8 +86,8 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -eu
-          case "$IN_MODE" in probe | smoke | final | rerun) ;; *) echo "::error::mode must be probe, smoke, final or rerun, got: $IN_MODE"; exit 1 ;; esac
-          if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ]; then
+          case "$IN_MODE" in probe | smoke | final | rerun | supplementary) ;; *) echo "::error::mode must be probe, smoke, final, rerun or supplementary, got: $IN_MODE"; exit 1 ;; esac
+          if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ] || [ "$IN_MODE" = supplementary ]; then
             if [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
               echo "::error::mode $IN_MODE is dispatched from $DEFAULT_BRANCH only (got $REF): the final runs the reviewed machinery"
               exit 1
@@ -118,6 +119,7 @@ jobs:
             smoke) host_timeout=240 run_timeout=200 ;;
             final) host_timeout=1500 run_timeout=1420 ;;
             rerun) host_timeout=600 run_timeout=540 ;;
+            supplementary) host_timeout=120 run_timeout=100 ;;
           esac
           {
             echo "matrix=$matrix"

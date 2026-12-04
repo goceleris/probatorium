@@ -5,6 +5,9 @@
 #          build_controls.sh (golang:1.27.4 in docker, the hm-gomod and hm-gocache volumes) for THIS host's architecture. Writes $HM_OUT/BINARIES.sha256.
 #          mode final: the result must equal harshfinal/expected/BINARIES-<arch>.sha256 (the smoke's file, committed before the FINAL); a different hash, tree or
 #          toolchain image fails the job, and a missing file fails it too. Other modes record only.
+#          mode supplementary (the supplementary run, harshfinal/README.md): builds ONLY the binary set bin-amended (and bin-amended-d) from the frozen hmx with the
+#          amended k_test.go laid over it (supp/assemble.sh, handed to the frozen build.sh as HMX_DIR); no control build, no comparison with expected/. It never
+#          touches bin-final. The hashes of the four binaries and of the two source files that differ are recorded in BINARIES.sha256.
 #   check  (mode rerun) recomputes the hashes of the binaries already in $HM_S and compares them with $HM_OUT/BINARIES.sha256.
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -17,6 +20,11 @@ what=${1:-build}
 CTL_CA=12985d6372f9fadb1c12940f30f5a21970855a36
 CTL_D=a1154a6c998235d41d791be69731ab05e540e05c
 BINS=(bin-final/hm.test bin-final/hm-race.test bin-final-d/hm.test bin-final-d/hm-race.test bin-final-ctl-ca/hm.test bin-final-ctl-ca/hm-race.test bin-final-ctl-d/hm.test bin-final-ctl-d/hm-race.test)
+SUPP=""
+if [ "${HM_MODE:-}" = supplementary ]; then
+  SUPP=1
+  BINS=(bin-amended/hm.test bin-amended/hm-race.test bin-amended-d/hm.test bin-amended-d/hm-race.test)
+fi
 hashlines() { grep -E '^[0-9a-f]{64}  ' "$1" | sort -k2; }
 compared() { grep -v -E '^# built ' "$1"; }
 
@@ -35,7 +43,9 @@ command -v shasum >/dev/null 2>&1 || hm_die "neither shasum nor sha256sum is ava
 url=${HM_CELERIS_URL:-https://github.com/goceleris/celeris.git}
 integ=$HM_S/integ
 if [ -d "$integ/.git" ]; then git -C "$integ" fetch -q --tags origin; else git clone -q "$url" "$integ"; fi
-for c in "$HM_SHA" "$CTL_CA" "$CTL_D"; do
+commits=("$HM_SHA" "$CTL_CA" "$CTL_D")
+[ -z "$SUPP" ] || commits=("$HM_SHA")
+for c in "${commits[@]}"; do
   git -C "$integ" cat-file -e "$c^{commit}" 2>/dev/null || git -C "$integ" fetch -q origin "$c"
   held=$(git -C "$integ" for-each-ref --count=1 --contains "$c" --format='%(refname)' refs/remotes refs/tags)
   [ -n "$held" ] || hm_die "commit $c is contained in no branch or tag of goceleris/celeris: the cluster runs only code a maintainer pushed"
@@ -43,19 +53,31 @@ for c in "$HM_SHA" "$CTL_CA" "$CTL_D"; do
 done
 [ -d "$HM_S/final" ] || git -C "$integ" worktree add --detach "$HM_S/final" "$HM_SHA"
 [ "$(git -C "$HM_S/final" rev-parse HEAD)" = "$HM_SHA" ] || hm_die "$HM_S/final is not at $HM_SHA"
-[ -d "$HM_S/w-t1old" ] || git -C "$integ" worktree add --detach "$HM_S/w-t1old" "$CTL_CA"
+[ -n "$SUPP" ] || [ -d "$HM_S/w-t1old" ] || git -C "$integ" worktree add --detach "$HM_S/w-t1old" "$CTL_CA"
 mkdir -p "$HM_OUT/facts"
-{
-  "$FH/build_final.sh" final "$HM_S/final"
-  "$FH/build_controls.sh" final
-} 2>&1 | tee "$HM_OUT/facts/build.log"
+if [ -n "$SUPP" ]; then
+  [ ! -e "$HM_S/bin-amended" ] || hm_die "$HM_S/bin-amended exists already: the supplementary run builds its own, new binary set"
+  HMX_DIR=$(bash "$HF/supp/assemble.sh" "$HM_S/hmx-amended") || hm_die "supp/assemble.sh failed"
+  export HMX_DIR
+  { "$FH/build_final.sh" amended "$HM_S/final"; } 2>&1 | tee "$HM_OUT/facts/build.log"
+else
+  {
+    "$FH/build_final.sh" final "$HM_S/final"
+    "$FH/build_controls.sh" final
+  } 2>&1 | tee "$HM_OUT/facts/build.log"
+fi
 [ "${PIPESTATUS[0]}" -eq 0 ] || hm_die "the frozen build scripts failed (see build.log)"
 for b in "${BINS[@]}"; do [ -s "$HM_S/$b" ] || hm_die "binary missing after the build: $b"; done
 img=$(docker image inspect --format '{{index .RepoDigests 0}}' golang:1.27.4 2>/dev/null || echo unknown)
 {
   echo "# celeris $HM_SHA tree $(git -C "$HM_S/final" rev-parse 'HEAD^{tree}') arch $HM_ARCH"
   echo "# golang-image $img"
-  echo "# controls ctl-ca $CTL_CA tree $(git -C "$HM_S/w-t1old" rev-parse 'HEAD^{tree}') ctl-d base $CTL_D patch $(hm_sha256 "$F/controls/ctl-d-revert-1438-on-a1154a6.patch" | cut -d' ' -f1)"
+  if [ -n "$SUPP" ]; then
+    echo "# supplementary run: binary set bin-amended; hmx = the frozen files with k_test.go and k_incrnext_test.go (sources: harshfinal/supp)"
+    (cd "$HM_S/hmx-amended" && hm_sha256 k_test.go k_incrnext_test.go | sed 's/^/# source /')
+  else
+    echo "# controls ctl-ca $CTL_CA tree $(git -C "$HM_S/w-t1old" rev-parse 'HEAD^{tree}') ctl-d base $CTL_D patch $(hm_sha256 "$F/controls/ctl-d-revert-1438-on-a1154a6.patch" | cut -d' ' -f1)"
+  fi
   echo "# built $(date -u +%FT%TZ) on $(hostname -s)"
   (cd "$HM_S" && hm_sha256 "${BINS[@]}" | sort -k2)
 } >"$HM_OUT/BINARIES.sha256"
