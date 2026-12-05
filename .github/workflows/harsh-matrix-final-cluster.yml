@@ -27,7 +27,7 @@ on:
         type: string
         required: true
       mode:
-        description: probe, smoke, final, rerun or supplementary.
+        description: probe, smoke, final, rerun, supplementary, topup or ctlrerun.
         type: string
         required: true
       celeris_sha:
@@ -180,7 +180,7 @@ jobs:
         shell: bash
         run: bash probatorium/harshfinal/fixtures.sh
       - name: Build the test binaries for this host
-        if: ${{ inputs.mode == 'smoke' || inputs.mode == 'final' || inputs.mode == 'supplementary' }}
+        if: ${{ inputs.mode == 'smoke' || inputs.mode == 'final' || inputs.mode == 'supplementary' || inputs.mode == 'topup' || inputs.mode == 'ctlrerun' }}
         shell: bash
         run: bash probatorium/harshfinal/build.sh build
       # exec: on a cancel or a timeout the runner signals the step's process alone (SIGINT, then SIGTERM, then SIGKILL), never its children, so that

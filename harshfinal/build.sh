@@ -5,6 +5,8 @@
 #          build_controls.sh (golang:1.27.4 in docker, the hm-gomod and hm-gocache volumes) for THIS host's architecture. Writes $HM_OUT/BINARIES.sha256.
 #          mode final: the result must equal harshfinal/expected/BINARIES-<arch>.sha256 (the smoke's file, committed before the FINAL); a different hash, tree or
 #          toolchain image fails the job, and a missing file fails it too. Other modes record only.
+#          modes topup and ctlrerun: the same build as the FINAL (all eight binaries), and the comparison with the FINAL's recorded hashes is RECORDED in
+#          $HM_OUT/BINARIES-COMPARISON.txt (never a refusal). The control re-run needs only the ctl-ca set; building the others keeps the comparison complete.
 #          mode supplementary (the supplementary run, harshfinal/README.md): builds ONLY the binary set bin-amended (and bin-amended-d) from the frozen hmx with the
 #          amended k_test.go laid over it (supp/assemble.sh, handed to the frozen build.sh as HMX_DIR); no control build, no comparison with expected/. It never
 #          touches bin-final. The hashes of the four binaries and of the two source files that differ are recorded in BINARIES.sha256.
@@ -89,4 +91,36 @@ if [ "${HM_MODE:-}" = final ]; then
     hm_die "the FINAL build differs from the smoke's recorded hashes (diff above): the run is void"
   fi
   hm_log "binary hashes equal the smoke's ($exp)"
+fi
+# Modes topup and ctlrerun build exactly as the FINAL did (the frozen build scripts, the digest-pinned toolchain image) and RECORD the comparison with the binaries
+# the FINAL recorded for this architecture (harshfinal/topup/FINAL-BINARIES-<arch>.sha256, a copy of the BINARIES.sha256 of run 47277496272). They never refuse on a
+# difference: the comparison is part of the output (BINARIES-COMPARISON.txt, the step summary) and the reader decides.
+if [ "${HM_MODE:-}" = topup ] || [ "${HM_MODE:-}" = ctlrerun ]; then
+  ref=${HM_FINAL_BINARIES_REF:-$HF/topup/FINAL-BINARIES-$HM_ARCH.sha256}
+  cmpf=$HM_OUT/BINARIES-COMPARISON.txt
+  nbad=0; nsame=0; hbad=0
+  {
+    echo "mode $HM_MODE on $(hostname -s) ($HM_ARCH): the binaries built in this run against the binaries the FINAL recorded (run 47277496272)"
+    if [ -f "$ref" ]; then
+      echo "reference: $ref (sha256 $(hm_sha256 "$ref" | cut -d' ' -f1))"
+      while read -r h n; do
+        now=$(awk -v n="$n" '$2 == n { print $1 }' "$HM_OUT/BINARIES.sha256")
+        if [ "$now" = "$h" ]; then echo "IDENTICAL  $n  $h"; nsame=$((nsame + 1))
+        else echo "DIFFERENT  $n  FINAL $h  this run ${now:-missing}"; nbad=$((nbad + 1)); fi
+      done < <(hashlines "$ref")
+      # the header lines (commit, tree, toolchain image digest, control commits and patch), without the build time
+      if ! diff <(compared "$ref" | grep -v -E '^[0-9a-f]{64}  ') <(compared "$HM_OUT/BINARIES.sha256" | grep -v -E '^[0-9a-f]{64}  ') >"$HM_OUT/BINARIES-HEADER-DIFF.txt" 2>&1; then
+        hbad=$(grep -c '^[<>]' "$HM_OUT/BINARIES-HEADER-DIFF.txt" || true)
+        echo "DIFFERENT header lines ($hbad, see BINARIES-HEADER-DIFF.txt):"; sed 's/^/  /' "$HM_OUT/BINARIES-HEADER-DIFF.txt"
+      else
+        echo "IDENTICAL header lines (celeris commit and tree, toolchain image digest, control commits and patch)"
+      fi
+      if [ "$nbad" -eq 0 ] && [ "$hbad" -eq 0 ] && [ "$nsame" -gt 0 ]; then echo "RESULT: BIT-IDENTICAL to the FINAL's: $nsame binaries, the same sources and toolchain"
+      else echo "RESULT: NOT IDENTICAL to the FINAL's: $nbad of $((nbad + nsame)) binaries differ, $hbad header line(s) differ; the run goes on and records this"; fi
+    else
+      echo "RESULT: NO REFERENCE: $ref does not exist; nothing was compared"
+    fi
+  } >"$cmpf"
+  cat "$cmpf"
+  { echo "### binaries against the FINAL's ($HM_MODE, ${HM_HOST:-$(hostname -s)})"; echo '```'; cat "$cmpf"; echo '```'; } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 fi

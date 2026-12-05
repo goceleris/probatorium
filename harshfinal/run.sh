@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: run.sh smoke|final|rerun|supplementary      (host job; env from paths.sh: HM_S HM_OUT HM_R HM_RUN_DIR HM_FACTS, and HM_SHA)
+# usage: run.sh smoke|final|rerun|supplementary|topup|ctlrerun      (host job; env from paths.sh: HM_S HM_OUT HM_R HM_RUN_DIR HM_FACTS, and HM_SHA)
 # Runs the test suite through the frozen runner, with the host's own load arguments (the frozen thresholds are command-line arguments, so no frozen file is edited):
 #   CPUS = nproc at run time;  prefinal_results.py --load-limit CPUS;  prefinal_watch.py --high CPUS --low 0.8*CPUS --alert CPUS.
 #   A hang is excused only by a load reading above CPUS. ONE-WORKER engages at load above CPUS for ten consecutive minutes while the Postgres lane runs.
@@ -7,6 +7,11 @@
 # smoke  the same four phases (the same lane files, flags and workers as run_final.sh) on the smoke lists, then one re-run round.
 # supplementary  the twelve close-after cells that carry the incr kind (supp/lists), on the binary set bin-amended, on two workers, one assembly of the master table;
 #        no re-run loop (the supplementary run only decides the pending incr rows; see harshfinal/README.md).
+# topup  the repeated runs of the cells listed in topup/lists/<host>.runs.tsv (the FINAL's frozen command lines; the list is hashed in the manifest), extra_reps more times each,
+#        as the cells <run>-t<k> of ONE new results directory, on the binary set bin-final* built from the FINAL's commit, two workers (the -pb- runs alone on one), the
+#        frozen load watcher and ONE-WORKER rule, then the frozen re-run loop for a repetition that hung above the load limit. The FINAL's results are neither read nor written.
+# ctlrerun  the one re-run of the five ctl-ca cells of laneCTLKA (msa2-server only), as the cells ctl-ca-*-t1 of a new results directory; the same runner, watcher and loop.
+#        Both modes read repetitions round by round through topup/assemble.py (the frozen assembler on one view per round; see its header).
 # rerun  only the re-run loop on the results directory of the newest final run of this commit (fixtures are fresh, the binaries are checked against BINARIES.sha256).
 # The shim directory is first on PATH HERE ONLY (the frozen scripts read `uptime`). Nothing is ever removed: files are left or moved.
 # The watcher runs with --no-master: its own master rebuild would call the assembler without --load-limit (the frozen default is 7). This script rebuilds the master
@@ -15,7 +20,7 @@ set -uo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 mode=${1:-}
-case "$mode" in smoke | final | rerun | supplementary) ;; *) hm_die "usage: run.sh smoke|final|rerun|supplementary" ;; esac
+case "$mode" in smoke | final | rerun | supplementary | topup | ctlrerun) ;; *) hm_die "usage: run.sh smoke|final|rerun|supplementary|topup|ctlrerun" ;; esac
 hm_need_hms
 : "${HM_OUT:?HM_OUT}" "${HM_FACTS:?HM_FACTS}" "${HM_R:?HM_R}" "${HM_RUN_DIR:?HM_RUN_DIR}" "${HM_SHA:?HM_SHA}"
 export PATH="$HF/bin:$PATH"
@@ -33,6 +38,40 @@ BUDGET_MIN=${HM_RUN_BUDGET_MIN:-0}
 L=$F/lanes
 [ "$mode" = smoke ] && L=$HF/smoke/lists
 [ "$mode" = supplementary ] && L=$HF/supp/lists
+TOP=""
+ASM=(python3 "$FH/prefinal_results.py")
+case "$mode" in topup | ctlrerun) TOP=1; L=$HM_OUT/lists; ASM=(python3 "$HF/topup/assemble.py") ;; esac
+export HM_ASSEMBLER="${ASM[*]}"
+# The lane files of a top-up or a control re-run: refusals first, then the repetitions the list names (topup/expand.py), nothing computed from results.
+topup_prepare() {
+  : "${HM_HOST:?HM_HOST}"
+  [ -z "$(ls -A "$L" 2>/dev/null)" ] || hm_die "$L is not empty: the lane files of $mode are written once"
+  if [ "$mode" = ctlrerun ]; then
+    [ "$HM_HOST" = msa2-server ] && [ "${HM_ARCH:-$(hm_arch)}" = amd64 ] || hm_die "mode ctlrerun runs on msa2-server (amd64) only (host $HM_HOST, arch ${HM_ARCH:-$(hm_arch)})"
+    python3 "$HF/topup/expand.py" ctlrerun "$L" || hm_die "topup/expand.py ctlrerun failed"
+    hm_sha256 "$F/lanes/laneCTLKA.txt" >"$HM_OUT/TOPUP-LIST.sha256"
+  else
+    local list=$HF/topup/lists/$HM_HOST.runs.tsv want have
+    [ -f "$list" ] || hm_die "mode topup has no list for host $HM_HOST ($list)"
+    want=$(awk -v p="harshfinal/topup/lists/$HM_HOST.runs.tsv" '$2 == p { print $1 }' "$HF/MANIFEST-CLUSTER.sha256")
+    have=$(hm_sha256 "$list" | cut -d' ' -f1)
+    { [ -n "$want" ] && [ "$want" = "$have" ]; } || hm_die "the list $list (sha256 $have) is not the one MANIFEST-CLUSTER.sha256 lists (${want:-no line})"
+    python3 "$HF/topup/expand.py" topup "$list" "$L" || hm_die "topup/expand.py topup failed"
+    cp "$list" "$HM_OUT/TOPUP-LIST.tsv"
+    echo "$have  harshfinal/topup/lists/$HM_HOST.runs.tsv" >"$HM_OUT/TOPUP-LIST.sha256"
+  fi
+  cp "$L/EXPANDED.tsv" "$HM_OUT/TOPUP-EXPANDED.tsv"
+}
+# a fingerprint of every results directory of a FINAL of this commit on this host (names and contents): a top-up or a re-run must leave them as they were
+final_fp() {
+  local d f
+  [ -n "${HM_BASE:-}" ] || return 0
+  for d in "$HM_BASE"/final-"${HM_SHA:0:12}"-*/out; do
+    [ -d "$d" ] || continue
+    echo "$d $(find "$d" -type f | sort | while IFS= read -r f; do hm_sha256 "$f"; done | hm_sha256 | cut -d' ' -f1)"
+  done
+}
+[ -z "$TOP" ] || { topup_prepare; final_fp >"$HM_OUT/FINAL-RESULTS-FINGERPRINT-before.txt"; }
 [ "$BUDGET_MIN" -gt 0 ] && export HM_LOOP_DEADLINE=$(($(date +%s) + BUDGET_MIN * 60))
 TREE_TEXT="X $HM_SHA tree $(git -C "$HM_S/final" rev-parse 'HEAD^{tree}' 2>/dev/null || echo unknown)"
 export FINAL_TREE=$TREE_TEXT LOAD_LIMIT=$LIMIT LISTS=$L MASTER
@@ -73,7 +112,7 @@ fail_row() { mkdir -p "$R"; printf '%s\t%s\n' "$(date -u +%FT%TZ)" "$*" >>"$R/FA
 assemble() {
   local rr=()
   [ -d "$R-alone" ] && rr=(--rerun-dir "$R-alone")
-  python3 "$FH/prefinal_results.py" "$R" "$L" "$MASTER" --tree "$TREE_TEXT" --load-limit "$LIMIT" "${rr[@]}" >"$HM_OUT/assemble.out" 2>&1
+  "${ASM[@]}" "$R" "$L" "$MASTER" --tree "$TREE_TEXT" --load-limit "$LIMIT" "${rr[@]}" >"$HM_OUT/assemble.out" 2>&1
 }
 status_line() {
   local total done_n one="no" load1 fx=""
@@ -185,9 +224,25 @@ phases_supp() {
   # shellcheck disable=SC2086  # $fresh is --fresh or nothing
   python3 "$FH/prefinal_run.py" amended "$L" "$R" laneKAR.txt laneKA.txt laneKAH.txt --workers 2 $fresh
 }
+# The top-up and the control re-run: the lane files of $L (the repetition cells), the binary set bin-final* of this run, two workers; the -pb- runs (hang class) alone
+# on one worker, last, as phase 2 of the FINAL; the load watcher and the ONE-WORKER rule are the FINAL's (they are started by this script for $R).
+phases_top() {
+  local fresh="--fresh" tag
+  tag=$(echo "$mode" | tr '[:lower:]' '[:upper:]')
+  if [ "${1:-}" = resume ]; then fresh=""; echo "$tag resumed $(date -u +%FT%TZ)" >>"$MARK"
+  else
+    [ -e "$MARK" ] && { echo "$mode refused: $MARK exists"; return 1; }
+    [ -d "$R" ] && [ -n "$(ls -A "$R")" ] && { echo "$mode refused: $R is not empty"; return 1; }
+    echo "$tag phase 1 started $(date -u +%FT%TZ) results $R lists $L binaries bin-final* manifest sha256 $(hm_sha256 "$HF/MANIFEST-CLUSTER.sha256" | cut -d' ' -f1)" >"$MARK"
+  fi
+  # shellcheck disable=SC2086  # $fresh is --fresh or nothing
+  python3 "$FH/prefinal_run.py" final "$L" "$R" --workers 2 $fresh --skip -pb- &&
+    python3 "$FH/prefinal_run.py" final "$L" "$R" --workers 1 --only -pb-
+}
 run_phases() {  # fresh | resume
   case "$mode" in
     final) phases_final "$1" & ;;
+    topup | ctlrerun) phases_top "$1" & ;;
     supplementary) phases_supp "$1" & ;;
     *) phases_smoke "$1" & ;;
   esac
@@ -237,6 +292,20 @@ finish() {  # exit code
     { echo "### final run, $mode on $(hostname -s): the head of the master table"; echo '```'; head -n 60 "$MASTER"; echo '```'; } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
   fi
   if [ -s "$R/FAIL-ROWS.txt" ]; then { echo "### FAIL rows (the file $R/FAIL-ROWS.txt, in the artifact)"; echo '```'; tail -n 40 "$R/FAIL-ROWS.txt"; echo '```'; } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"; fi
+  if [ -n "$TOP" ]; then
+    # the listing of every results directory of this run (names, sizes, hashes) and the proof that the FINAL's results are as they were
+    {
+      echo "results directories of this run, $(date -u +%FT%TZ)"
+      for c in "$R" "$R"-alone "$R"-alone-*; do [ -d "$c" ] && { echo "== $c"; ls -la "$c"; }; done
+    } >"$HM_OUT/RESULTS-LISTING.txt" 2>&1
+    (cd "$R" 2>/dev/null && hm_sha256 ./*.log) >"$HM_OUT/RESULTS-LOGS.sha256" 2>/dev/null
+    final_fp >"$HM_OUT/FINAL-RESULTS-FINGERPRINT-after.txt"
+    if cmp -s "$HM_OUT/FINAL-RESULTS-FINGERPRINT-before.txt" "$HM_OUT/FINAL-RESULTS-FINGERPRINT-after.txt"; then
+      echo "the FINAL's results directories ($(wc -l <"$HM_OUT/FINAL-RESULTS-FINGERPRINT-after.txt" | tr -d ' ')) are byte-identical to what they were before this run" >"$HM_OUT/FINAL-RESULTS-UNTOUCHED.txt"
+    else
+      echo "the FINAL's results changed during this run (see the two FINGERPRINT files)" >"$HM_OUT/FINAL-RESULTS-CHANGED.txt"; fail_row "the FINAL's results changed during this run"; rc=1
+    fi
+  fi
   cp /proc/sys/kernel/random/boot_id "$HM_FACTS/boot-id-end.txt" 2>/dev/null || true
   if [ -f "$HM_FACTS/boot-id-start.txt" ] && ! cmp -s "$HM_FACTS/boot-id-start.txt" "$HM_FACTS/boot-id-end.txt"; then
     echo "boot id changed during the run: the run is void (host reboot)" | tee "$HM_OUT/VOID-REBOOT.txt"; fail_row "boot id changed: the run is void (host reboot)"; rc=1

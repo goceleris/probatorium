@@ -16,6 +16,7 @@ test sources, the lane lists, the sizes and the verdict rules are the frozen fil
 | `paths.sh verify.sh docker-ready.sh images.sh fixtures.sh build.sh run.sh probe.sh lib.sh failrows.sh` | the host layer, one step each |
 | `docker-state.sh`, `docker-prepare.yml`, `docker-teardown.yml` | Docker left exactly as the benchmark flow leaves it (below) |
 | `final-rerun-loop.sh`, `merge-rerun.py` | the re-run rounds of hang rows that load excused |
+| `topup/` | the top-up and the control re-run (below): the two list files, the expander, the round-by-round assembler, the FINAL's recorded binary hashes |
 | `supp/` | the supplementary run (below): the amended copy of `k_test.go`, the rule and its unit test, the twelve cells, and the checks that prove the amended copy differs from the frozen one only in the declared hunks |
 | `smoke/` | `select.py` and the lists it produced: a few real cells of every lane |
 | `expected/` | per-architecture binary hashes of the smoke, committed before the final (`BINARIES-<arch>.sha256`) |
@@ -35,7 +36,7 @@ By workflow inputs only; there is no free-form environment (the lane lines carry
 |---|---|
 | `celeris_sha` | the celeris commit under test, 40 hex characters, contained in a branch or tag of goceleris/celeris (the plan job proves it, and the two control commits) |
 | `host` | `msa2-server` (amd64), `msr1` (arm64) or `both` (one host job each, in parallel, one hold of the group) |
-| `mode` | `probe`, `smoke`, `final`, `rerun` or `supplementary` (below) |
+| `mode` | `probe`, `smoke`, `final`, `rerun`, `supplementary`, `topup` or `ctlrerun` (below) |
 | `manifest_sha256` | the sha256 of `harshfinal/MANIFEST-CLUSTER.sha256` at the dispatched ref; the dispatch is refused on any other value |
 | `reason` | one line, recorded in the step summary |
 
@@ -45,7 +46,7 @@ gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main \
   -f manifest_sha256=$(sha256sum harshfinal/MANIFEST-CLUSTER.sha256 | cut -d' ' -f1) -f reason="host facts"
 ```
 
-`final`, `rerun` and `supplementary` are accepted from `main` only; `probe` and `smoke` also from a branch, so the machinery can be tried before a merge.
+`final`, `rerun`, `supplementary`, `topup` and `ctlrerun` are accepted from `main` only; `probe` and `smoke` also from a branch, so the machinery can be tried before a merge.
 
 | mode | what runs | job limit |
 |---|---|---|
@@ -55,6 +56,9 @@ gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main \
 | `rerun` | only the re-run rounds, on the results of the newest `final` run of that commit that is still on the host, with fresh databases and the binaries checked against the recorded hashes | 600 min |
 
 | `supplementary` | the twelve close-after cells that carry the incr kind, on the binary set `bin-amended`, with the amended next-call check (below). Fresh databases, its own build, two workers, one master table per host, the usual teardown. No re-run loop. About 15 minutes of cells. | 120 min |
+
+| `topup` | the repeated runs of the cells listed in `topup/lists/<host>.runs.tsv` (below), on the binaries built from the FINAL's commit. `host=both` runs both hosts in one dispatch. The limit is set for amd64 (about 3.1 hours of cells at two workers, 38 repetitions; arm64 is about 1 hour, 24 repetitions) with a margin for the build and the re-run rounds. | 440 min (run step 360) |
+| `ctlrerun` | the one re-run of the five `ctl-ca` cells of the FINAL, `host=msa2-server` only (the plan refuses any other host, and so does `run.sh`). About 25 minutes with the build. | 120 min (run step 75) |
 
 The run step of every mode has its own limit, shorter than the job's, so the upload that follows always has time.
 
@@ -87,6 +91,30 @@ In mode `supplementary`, `build.sh` builds only the set `bin-amended` (and `bin-
 architecture through the frozen `build.sh`, with `HMX_DIR` pointing at the assembled directory, and records the binary hashes and the hashes of the two source files that
 differ in `BINARIES.sha256`. It builds no control and never touches `bin-final`; it fails if `bin-amended` already exists. `run.sh` runs the three lane files with two workers
 and builds one master table. A hang that load excuses stays INCONCLUSIVE; there is no re-run loop.
+
+## The top-up and the control re-run
+
+Declared in `TOPUP-DECLARATION-20261205.md` (kept with the release evidence, not here). Both modes run the FINAL's cells again, from the FINAL's commit, with the FINAL's
+runner, load watcher, ONE-WORKER rule, 20-minute cap and re-run loop. They read no result of the FINAL and write nothing into its directories; a fingerprint of every
+`final-<sha12>-*/out` directory on the host is taken before the first cell and after the last one and recorded (`FINAL-RESULTS-UNTOUCHED.txt`).
+
+- **Lists.** `topup/lists/<host>.runs.tsv` is a copy of the declared file (its hash is in the declaration and in `tests/t-topup.sh`). A line is: run, build, extra repetitions,
+  box seconds, the frozen command line (one line of one lane file of `F/lanes`, byte for byte), the rows the run covers. `run.sh` checks the list's sha256 against its line
+  of `MANIFEST-CLUSTER.sha256` and refuses on any difference or a host without a list. `topup/expand.py` writes the repetitions: the line of the list with only the first
+  field (the name) changed to `<run>-t<k>`, `k` = 1 to the extra repetitions. Each line goes into the lane file the frozen lists keep it in (`laneC.txt`, `laneDS.txt`, ...). No entry is
+  computed from any result. `ctlrerun` takes the five `ctl-ca` lines of `F/lanes/laneCTLKA.txt` as `<run>-t1`.
+- **Running.** One new results directory (`<run dir>/out/results`), the logs `<run>-t<k>.log`, `one-<run>-t<k>.txt`, `hang-stack-<run>-t<k>.txt`, `load.log` as the frozen runner writes
+  them; two workers (`--skip -pb-`), then the hang-class runs alone on one worker (`--only -pb-`), as phases 1 and 2 of `run_final.sh`; the binary set is `bin-final*`, built in this
+  run's own directory (`build.sh`). The re-run loop (`final-rerun-loop.sh`) follows, as in the FINAL.
+- **Reading.** The frozen assembler cannot read two logs of one run side by side (`table.py` needs a name ending in `-norace` or `-race` and keeps one log per path, mode, kind and
+  build). `topup/assemble.py` therefore gives it one view per repetition round `k` (a new `views.XXXXXX/t<k>/` under `$HM_S` on every call, outside the uploaded area: the logs of `<run>-t<k>` linked as `<run>`, the cell lines of `load.log`
+  renamed, the lane files with the FINAL's lines), runs it unmodified on each view, and writes `MASTER.md` (one section per round, rows tagged `[t<k>]`), `MASTER-t<k>.md` and `RERUN-ALONE.txt` (the
+  cells that hung above the load limit, under their `<run>-t<k>` names, which the loop re-runs alone). Nothing is pooled by the machinery.
+- **Binaries.** `build.sh` builds as for the FINAL (frozen scripts, toolchain image pulled by the recorded digest) and writes `BINARIES-COMPARISON.txt`: each of the eight hashes
+  and the header lines (commit, tree, image digest, control commits and patch) against `topup/FINAL-BINARIES-<arch>.sha256`, a copy of the FINAL's own `BINARIES.sha256`. A
+  difference is recorded and the run goes on.
+- **Output (uploaded whatever happened).** The results directory with its re-run directories, `MASTER.md` and the per-round masters, `TOPUP-LIST.tsv` and its hash, `TOPUP-EXPANDED.tsv`,
+  `BINARIES.sha256`, `BINARIES-COMPARISON.txt`, `RESULTS-LISTING.txt`, `RESULTS-LOGS.sha256`, the fingerprints, the load and watcher logs.
 
 ## What a host job does
 

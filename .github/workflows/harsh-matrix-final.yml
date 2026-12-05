@@ -5,18 +5,21 @@ name: Harsh Matrix Final
 # runs; nothing frozen is edited. The host layer (harshfinal/*.sh) prepares the host, builds the test binaries for its own
 # architecture, creates the databases and runs the frozen runner.
 #
-# Dispatch (final, rerun and supplementary from main only; probe and smoke from main or from a branch while the machinery is being tried):
+# Dispatch (final, rerun, supplementary, topup and ctlrerun from main only; probe and smoke from main or from a branch while the machinery is being tried):
 #   gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main -f mode=probe -f host=msa2-server -f celeris_sha=<40 hex> -f manifest_sha256=<sha256 of harshfinal/MANIFEST-CLUSTER.sha256> -f reason="..."
 #   mode=probe  facts about the host only (about 0.6 h): kernel, memory, disks, tmpfs, sudo, Docker, one small image pull, a network create.
 #   mode=smoke  the same machinery on a few cells of every lane (about 1.6 h), which also records the binary hashes.
 #   mode=final  the whole test suite (about 20 h; the job limit is 25 h), then the re-runs of hang rows excused by load.
 #   mode=rerun  only the re-run rounds, on the results of the newest final run of that commit still on the host.
 #   mode=supplementary  the twelve close-after cells that carry the incr kind, with the amended next-call check of harshfinal/supp (about 0.5 h of cells; the job limit is 2 h).
+#   mode=topup  the repeated runs of the cells listed in harshfinal/topup/lists/<host>.runs.tsv, the FINAL's frozen command lines, as the cells <run>-t<k> of a new results directory
+#               (arm64 about 1.0 h, amd64 about 3.1 h of cells; the job limit is 7.3 h, set for amd64, host=both runs both hosts in one dispatch).
+#   mode=ctlrerun  the one re-run of the five ctl-ca cells of the FINAL, host=msa2-server only (about 25 minutes; the job limit is 2 h).
 #
 # Job graph:  plan -> cluster-guard -> cluster (bootstrap -> host -> teardown) -> summary
 #
-#   plan           refuses a malformed request, a final, rerun or supplementary dispatched from any ref but main, and a manifest hash that is not the
-#                  manifest's own; checks the shipped files against the manifests; proves the celeris commit (and the two control
+#   plan           refuses a malformed request, a final, rerun, supplementary, topup or ctlrerun dispatched from any ref but main, a ctlrerun for any host but
+#                  msa2-server, and a manifest hash that is not the manifest's own; checks the shipped files against the manifests; proves the celeris commit (and the two control
 #                  commits) are contained in a goceleris/celeris branch or tag.
 #   cluster-guard  outside the group: lists every open run and refuses unless the cluster is idle (tools/stresstally guard -idle).
 #   cluster        the ONLY job inside the matrix-tier-cluster concurrency group (job level, never workflow level, so that a refused guard
@@ -39,9 +42,9 @@ on:
         options: [msa2-server, msr1, both]
         required: true
       mode:
-        description: "probe: host facts only. smoke: a few cells of every lane. final: the whole test suite and the re-runs. rerun: only the re-run rounds of the newest final run of this commit. supplementary: the twelve close-after cells that carry the incr kind, with the amended next-call check (harshfinal/supp)."
+        description: "probe: host facts only. smoke: a few cells of every lane. final: the whole test suite and the re-runs. rerun: only the re-run rounds of the newest final run of this commit. supplementary: the twelve close-after cells that carry the incr kind, with the amended next-call check (harshfinal/supp). topup: the repeated runs of the cells of harshfinal/topup/lists, as the cells <run>-t<k> of a new results directory. ctlrerun: the one re-run of the five ctl-ca cells (host msa2-server only)."
         type: choice
-        options: [probe, smoke, final, rerun, supplementary]
+        options: [probe, smoke, final, rerun, supplementary, topup, ctlrerun]
         required: true
       manifest_sha256:
         description: "sha256 of harshfinal/MANIFEST-CLUSTER.sha256 at the dispatched ref. The dispatch is refused when it is not the manifest's own hash."
@@ -86,12 +89,17 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -eu
-          case "$IN_MODE" in probe | smoke | final | rerun | supplementary) ;; *) echo "::error::mode must be probe, smoke, final, rerun or supplementary, got: $IN_MODE"; exit 1 ;; esac
-          if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ] || [ "$IN_MODE" = supplementary ]; then
+          case "$IN_MODE" in probe | smoke | final | rerun | supplementary | topup | ctlrerun) ;; *) echo "::error::mode must be probe, smoke, final, rerun, supplementary, topup or ctlrerun, got: $IN_MODE"; exit 1 ;; esac
+          if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ] || [ "$IN_MODE" = supplementary ] || [ "$IN_MODE" = topup ] || [ "$IN_MODE" = ctlrerun ]; then
             if [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
               echo "::error::mode $IN_MODE is dispatched from $DEFAULT_BRANCH only (got $REF): the final runs the reviewed machinery"
               exit 1
             fi
+          fi
+          # the control re-run is for amd64 only: the control of arm64 behaved as it had to
+          if [ "$IN_MODE" = ctlrerun ] && [ "$IN_HOST" != msa2-server ]; then
+            echo "::error::mode ctlrerun runs on msa2-server only (got host $IN_HOST)"
+            exit 1
           fi
           case "$IN_HOST" in
             msa2-server) matrix='{"include":[{"host":"msa2-server","arch":"amd64"}]}' arches="amd64" ;;
@@ -107,10 +115,16 @@ jobs:
           case "$IN_REASON" in *'{'* | *'}'*) echo "::error::reason must not contain braces"; exit 1 ;; esac
           # the shipped files against MANIFEST-CLUSTER.sha256 and the copy of F against the laptop's manifest; a dispatch that names another manifest is refused
           bash harshfinal/check-manifest.sh "$IN_MANIFEST"
-          # a final needs the smoke's binary hashes for every planned architecture, committed (the build must reproduce them)
-          if [ "$IN_MODE" = final ]; then
+          # a final needs the smoke's binary hashes for every planned architecture, committed (the build must reproduce them); a top-up or a control re-run pulls the
+          # toolchain image by the digest recorded there and compares its binaries with the FINAL's (harshfinal/topup/FINAL-BINARIES-<arch>.sha256)
+          if [ "$IN_MODE" = final ] || [ "$IN_MODE" = topup ] || [ "$IN_MODE" = ctlrerun ]; then
             for a in $arches; do
-              [ -s "harshfinal/expected/BINARIES-$a.sha256" ] || { echo "::error::mode final needs harshfinal/expected/BINARIES-$a.sha256: the smoke's BINARIES.sha256 for $a, committed before the final"; exit 1; }
+              [ -s "harshfinal/expected/BINARIES-$a.sha256" ] || { echo "::error::mode $IN_MODE needs harshfinal/expected/BINARIES-$a.sha256: the smoke's BINARIES.sha256 for $a, committed before the final"; exit 1; }
+            done
+          fi
+          if [ "$IN_MODE" = topup ] || [ "$IN_MODE" = ctlrerun ]; then
+            for a in $arches; do
+              [ -s "harshfinal/topup/FINAL-BINARIES-$a.sha256" ] || { echo "::error::mode $IN_MODE needs harshfinal/topup/FINAL-BINARIES-$a.sha256"; exit 1; }
             done
           fi
           # the job limits (minutes): the run step ends well before the job, so the upload still has time
@@ -120,6 +134,8 @@ jobs:
             final) host_timeout=1500 run_timeout=1420 ;;
             rerun) host_timeout=600 run_timeout=540 ;;
             supplementary) host_timeout=120 run_timeout=100 ;;
+            topup) host_timeout=440 run_timeout=360 ;;
+            ctlrerun) host_timeout=120 run_timeout=75 ;;
           esac
           {
             echo "matrix=$matrix"
