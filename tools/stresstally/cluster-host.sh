@@ -28,8 +28,17 @@
 # step), never in the host's shared ~/go or ~/.cache/go-build that the tiers
 # build from.
 #
+# Mode bench (go test benchmarks, the same arms, blocks, quiet check and CPU
+# set as a timing): prebuild_bench builds every arm's test binary once and
+# keeps it, and every observation is one process of one arm's binary,
+# `-test.bench RE -test.count N`, pinned to the CPU set and run in the arm's
+# package directory (bench-obs.sh, instead of shard.sh). After the first block
+# an arm with no benchmark result stops the job (the regexp matched nothing
+# there). The raw outputs are the artifact; tools/stresstally/benchreport.sh
+# turns them into benchstat tables on a hosted runner, not here.
+#
 # Inputs (validated by `stresstally plan`): STRESS_ARCH, STRESS_HOST,
-# STRESS_MODE (stress|timing), STRESS_SEQUENCE (CASE:SHARD:SHUFFLE tokens in
+# STRESS_MODE (stress|timing|bench), STRESS_SEQUENCE (CASE:SHARD:SHUFFLE tokens in
 # run order), STRESS_CASE_SHAS and STRESS_CASE_REFS (CASE=VALUE tokens),
 # STRESS_LOG_DIR, STRESS_FACTS, STRESS_CPUS, STRESS_PMU, and the shared
 # go test configuration shard.sh reads (STRESS_PACKAGES ... STRESS_ENV).
@@ -269,6 +278,57 @@ prebuild_arms() {
 	done
 }
 
+# prebuild_bench (bench): build every arm's test binary once, with -trimpath
+# (and -tags when asked), into $TMPDIR/bench/ARM.test, and KEEP it: the
+# observations run these bytes. The same toolchain builds every arm (setup-go
+# installed the first arm's), so a difference between arms is a difference of
+# code. Records each binary's sha256 (two arms of one commit share it, and an
+# arm whose binary equals another commit's shows the change did not reach this
+# test binary). A failed build refuses every observation (pre_refuse).
+prebuild_bench() {
+	local kv arm out rc p
+	local -a build=(-trimpath) flags=() asked=()
+	read -r -a flags <<<"${STRESS_FLAGS-}"
+	for p in ${flags[@]+"${flags[@]}"}; do
+		case "$p" in -tags=*) build+=("$p") ;; esac
+	done
+	read -r -a asked <<<"$STRESS_PACKAGES"
+	mkdir -p "$TMPDIR/bench"
+	note "go: $(go version 2>&1) GOTOOLCHAIN=${GOTOOLCHAIN-}"
+	for kv in $STRESS_CASE_SHAS; do
+		arm=${kv%%=*}
+		out="$TMPDIR/bench/$arm.test"
+		resolve_pkg "celeris-$arm" "${asked[0]}"
+		bench_pkg[$arm]=$pkg_out
+		[ "$pkg_out" = "${asked[0]}" ] || note "prebuild $arm: package ${asked[0]} -> $pkg_out (not a package at this arm's commit as named)"
+		rc=0
+		# shellcheck disable=SC2016 # $1 and $@ are the inner shell's
+		in_session bash -c 'cd "$1" && shift && exec go test -c "$@"' _ "celeris-$arm" -o "$out" "${build[@]}" "$pkg_out" \
+			>"$TMPDIR/prebuild-$arm.log" 2>&1 || rc=$?
+		if [ "$rc" = 0 ] && [ -x "$out" ]; then
+			note "prebuild $arm: binary $(sha256sum "$out" | awk '{print $1}') (go test -c ${build[*]} $pkg_out)"
+		else
+			note "prebuild $arm: go test -c exited $rc"
+			tail -n 30 "$TMPDIR/prebuild-$arm.log" >>"$STRESS_FACTS" 2>/dev/null || true
+			pre_refuse="${pre_refuse:+$pre_refuse; }arm $arm: go test -c failed (exit $rc)"
+		fi
+	done
+}
+
+# bench_first_block_check N: after the first block (N arms), every arm's log
+# must hold a benchmark result line; else the regexp matched nothing in that
+# tree, and the rest of the run would measure nothing. Prints the arms
+# without one.
+bench_first_block_check() {
+	local kv arm f missing=""
+	for kv in $STRESS_CASE_SHAS; do
+		arm=${kv%%=*}
+		f="$STRESS_LOG_DIR/${arm}__${STRESS_ARCH}__1.bench"
+		grep -q '^Benchmark[^[:space:]]*[[:space:]]\+[0-9]\+[[:space:]]' "$f" 2>/dev/null || missing="${missing:+$missing }$arm"
+	done
+	printf '%s' "$missing"
+}
+
 # running PID: PID is a live process (a zombie is not). Always the real
 # /proc: a test's STRESS_PROCFS holds no processes.
 running() {
@@ -412,7 +472,8 @@ main() {
 	snapshot "before the first shard"
 
 	cpuset="" perf_state="off" quiet="" pre_refuse=""
-	if [ "$STRESS_MODE" = "timing" ]; then
+	local -A bench_pkg=()
+	if [ "$STRESS_MODE" = "timing" ] || [ "$STRESS_MODE" = "bench" ]; then
 		: "${STRESS_CPUS:?}" "${STRESS_PMU:?}"
 		command -v taskset >/dev/null || pre_refuse="taskset is not installed"
 		if cpuset=$(pick_cpus "$STRESS_CPUS" 2>"$TMPDIR/pick.err"); then
@@ -434,7 +495,9 @@ main() {
 			pre_refuse="${pre_refuse:+$pre_refuse; }pmu required but perf is $perf_state"
 		fi
 		if [ -z "$pre_refuse" ]; then
-			prebuild_arms
+			if [ "$STRESS_MODE" = "bench" ]; then prebuild_bench; else prebuild_arms; fi
+		fi
+		if [ -z "$pre_refuse" ]; then
 			quiet_wait
 			note "quiet check: $quiet"
 			snapshot "after the quiet check"
@@ -460,6 +523,27 @@ main() {
 		c=${BASH_REMATCH[1]} shard=${BASH_REMATCH[2]} shuffle=${BASH_REMATCH[3]}
 		echo "=== [$i/${#seq[@]}] case $c shard $shard (-shuffle=$shuffle)"
 		rc=0
+		if [ "$STRESS_MODE" = "bench" ]; then
+			local bdir="celeris-$c/${bench_pkg[$c]:-$STRESS_PACKAGES}"
+			STRESS_CASE=$c STRESS_SHARD=$shard STRESS_OBS_SEQ=$i \
+				STRESS_CELERIS_SHA=${sha_of[$c]:?no commit for case $c} \
+				STRESS_BENCH_BIN="$TMPDIR/bench/$c.test" STRESS_BENCH_DIR="$(pwd)/$bdir" \
+				STRESS_LOG="$STRESS_LOG_DIR/${c}__${STRESS_ARCH}__${shard}.bench" \
+				in_session bash "$here/bench-obs.sh" || rc=$?
+			[ "$rc" = 0 ] || refused=$((refused + 1))
+			note "$(date -u +%H:%M:%SZ) [$i/${#seq[@]}] $c block $shard: $(tail -n 1 "$STRESS_LOG_DIR/${c}__${STRESS_ARCH}__${shard}.bench" 2>/dev/null || echo no log)"
+			if [ "$i" = "$(wc -w <<<"$STRESS_CASE_SHAS")" ] && [ -z "$pre_refuse" ]; then
+				local none
+				none=$(bench_first_block_check)
+				if [ -n "$none" ]; then
+					note "no benchmark result in the first block for arm(s): $none (the -bench regexp '$STRESS_RUN' matched nothing there, or the binary failed); stopping"
+					echo "::error::no benchmark result for arm(s) $none on $STRESS_HOST: the -bench regexp matched nothing in that tree, or its binary failed; see the .bench logs and the host facts"
+					stop_watchdog
+					exit 1
+				fi
+			fi
+			continue
+		fi
 		STRESS_CASE=$c STRESS_SHARD=$shard STRESS_SHUFFLE=$shuffle STRESS_OBS_SEQ=$i \
 			STRESS_CELERIS_SHA=${sha_of[$c]:?no commit for case $c} STRESS_CELERIS_REF=${ref_of[$c]-} \
 			STRESS_CELERIS_DIR="celeris-$c" STRESS_LOG="$STRESS_LOG_DIR/${c}__${STRESS_ARCH}__${shard}.log" \

@@ -193,6 +193,9 @@ func cmdPlan(stdout io.Writer, getenv func(string) string) int {
 	celerisRef, refs := plan.CelerisRef, "stress="+plan.CelerisRef
 	if plan.IsTiming() {
 		mode = "timing"
+		if plan.IsBench() {
+			mode = "bench"
+		}
 		celerisRef = plan.Arms[0].Ref
 		var r []string
 		for _, a := range plan.Arms {
@@ -222,8 +225,8 @@ func cmdPlan(stdout io.Writer, getenv func(string) string) int {
 			len(plan.Sequence(runID)), m, hostJobFormula(plan), clusterBootstrapMinutes+m+clusterTeardownMinutes,
 			clusterBootstrapMinutes, m, clusterTeardownMinutes)
 		if plan.IsTiming() {
-			say(stdout, "timing: %d arm(s), %d block(s), order %s; each observation pinned to %d CPU(s), pmu %s\n",
-				len(plan.Arms), plan.Cases[0].Shards, strings.Join(plan.Sequence(runID), " "), plan.Cases[0].CPUs, plan.Cases[0].PMU)
+			say(stdout, "%s: %d arm(s), %d block(s), order %s; each observation pinned to %d CPU(s), pmu %s\n",
+				mode, len(plan.Arms), plan.Cases[0].Shards, strings.Join(plan.Sequence(runID), " "), plan.Cases[0].CPUs, plan.Cases[0].PMU)
 		}
 	}
 

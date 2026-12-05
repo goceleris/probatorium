@@ -63,7 +63,8 @@ type Case struct {
 	Expect  Expect   `json:"expect"`
 	// Target is "cluster" for the bare-metal cluster and empty for the
 	// GitHub-hosted runners, so a github plan's JSON is what it always was.
-	// Mode is "timing" or empty (stress). CPUs and PMU are timing options.
+	// Mode is "timing", "bench" or empty (stress). CPUs and PMU are the options
+	// of timing and bench.
 	// All four are configuration: compare refuses two arms that differ in them.
 	Target string `json:"target,omitempty"`
 	Mode   string `json:"mode,omitempty"`
@@ -220,7 +221,9 @@ var (
 	parallelRe   = regexp.MustCompile(`^-parallel=[1-9][0-9]{0,2}$`)
 	tagsRe       = regexp.MustCompile(`^-tags=[A-Za-z0-9_.,]{1,128}$`)
 	shuffleRe    = regexp.MustCompile(`^-shuffle=(off|[0-9]{1,18})$`)
-	timeoutRe    = regexp.MustCompile(`^([0-9]{1,4}h)?([0-9]{1,4}m)?([0-9]{1,5}s)?$`)
+	// mode bench only: go test -benchtime, a duration or an iteration count.
+	benchtimeRe = regexp.MustCompile(`^-benchtime=([1-9][0-9]{0,5}x|[1-9][0-9]{0,4}(ms|s|m))$`)
+	timeoutRe   = regexp.MustCompile(`^([0-9]{1,4}h)?([0-9]{1,4}m)?([0-9]{1,5}s)?$`)
 	// An environment setting in extra: NAME=VALUE, the name upper case (so
 	// it can never be read as a flag), the value from a character set no
 	// shell or go test flag parser gives a meaning to.
@@ -333,19 +336,22 @@ func planDispatch(in Inputs) (Plan, error) {
 	switch mode {
 	case "", "stress":
 		mode = "stress"
-	case "timing":
+	case "timing", "bench":
 		if target == "github" {
-			bad("mode timing needs target cluster: a timing needs an exclusive host with fixed CPUs, which a GitHub-hosted runner is not")
+			bad("mode %s needs target cluster: a measurement needs an exclusive host with fixed CPUs, which a GitHub-hosted runner is not", mode)
 		}
 	default:
-		bad("mode %q: want stress or timing", in.Mode)
+		bad("mode %q: want stress, timing or bench", in.Mode)
 	}
-	timing := mode == "timing"
+	bench := mode == "bench"
+	// A bench is a timing of go test benchmarks: the same arms, the same
+	// counterbalanced blocks, the same pinned and quiet host.
+	timing := mode == "timing" || bench
 
 	var arms []Arm
 	ref := strings.TrimSpace(in.CelerisRef)
 	if timing {
-		arms = parseArms(ref, bad)
+		arms = parseArms(ref, bench, bad)
 	} else {
 		if err := checkRef("celeris_ref", ref); err != nil {
 			errs = append(errs, err)
@@ -374,12 +380,15 @@ func planDispatch(in Inputs) (Plan, error) {
 		bad("packages: a pattern is listed twice")
 	}
 	if timing && len(pkgs) != 1 {
-		bad("packages: a timing runs exactly one package, so each observation is one test binary (got %d)", len(pkgs))
+		bad("packages: a %s runs exactly one package, so each observation is one test binary (got %d)", mode, len(pkgs))
 	}
 
 	run := strings.TrimSpace(in.Run)
 	if err := checkRegex("run", run); err != nil {
 		errs = append(errs, err)
+	}
+	if bench && run == "" {
+		bad("run: mode bench needs the -bench regexp in run (e.g. '^BenchmarkSendEvent$'); an empty one would run every benchmark of the package")
 	}
 
 	count, err := boundedInt("count", in.Count, 1, maxCount)
@@ -396,8 +405,8 @@ func planDispatch(in Inputs) (Plan, error) {
 	}
 	if timing && err == nil && len(arms) >= 2 {
 		if period := len(williams(len(arms))); shards%period != 0 {
-			bad("shards %d: a timing of %d arms runs its blocks in a counterbalanced order that repeats every %d blocks; want a multiple of %d",
-				shards, len(arms), period, period)
+			bad("shards %d: a %s of %d arms runs its blocks in a counterbalanced order that repeats every %d blocks; want a multiple of %d",
+				shards, mode, len(arms), period, period)
 		}
 	}
 
@@ -437,6 +446,23 @@ func planDispatch(in Inputs) (Plan, error) {
 
 	flags, env, shuffle, extraErrs := parseExtra(in.Extra)
 	errs = append(errs, extraErrs...)
+	for _, f := range flags {
+		switch {
+		case strings.HasPrefix(f, "-benchtime=") && !bench:
+			bad("extra: %s applies only to mode bench", f)
+		case bench && !strings.HasPrefix(f, "-benchtime=") && !strings.HasPrefix(f, "-tags="):
+			bad("extra: %s is not used by mode bench (allowed there: -benchtime=DUR|Nx, -tags=LIST, NAME=VALUE)", f)
+		}
+	}
+	if bench && shuffle != "" {
+		bad("extra: -shuffle does not apply to mode bench (no test runs)")
+	}
+	if bench && mem != defaultMemlock(target) {
+		bad("memlock %q: mode bench runs with the host's own limit (memlock default)", in.Memlock)
+	}
+	if bench && race {
+		bad("race: mode bench measures a build without the race detector")
+	}
 
 	var (
 		cpus int
@@ -473,7 +499,7 @@ func planDispatch(in Inputs) (Plan, error) {
 	}
 	p := Plan{Event: "workflow_dispatch", CelerisRef: ref, Cases: []Case{c}}
 	if timing {
-		c.Mode, c.CPUs, c.PMU = "timing", cpus, pmu
+		c.Mode, c.CPUs, c.PMU = mode, cpus, pmu
 		p.Cases, p.Arms = nil, arms
 		var refs []string
 		for _, a := range arms {
@@ -532,11 +558,18 @@ func checkClusterRef(name, ref string) error {
 }
 
 // parseArms reads a timing's celeris_ref: 2 to maxArms NAME=REF tokens,
-// names distinct. Two arms may name the same ref (an A/A control).
-func parseArms(s string, bad func(string, ...any)) []Arm {
-	toks := strings.Fields(s)
-	if len(toks) < 2 || len(toks) > maxArms {
-		bad("celeris_ref %q: a timing names 2 to %d arms as NAME=REF, e.g. A=9f4d89b171db7838dbcc3ece2107191bc15b25f8 B=fix/branch", s, maxArms)
+// names distinct (a bench may name one arm: a single tree, no comparison).
+// Two arms may name the same ref (an A/A control). The tokens are separated
+// by spaces or commas: a queue item of the cluster dispatcher cannot carry a
+// space in a value, and no ref has a comma (refRe).
+func parseArms(s string, bench bool, bad func(string, ...any)) []Arm {
+	toks := strings.Fields(strings.ReplaceAll(s, ",", " "))
+	min := 2
+	if bench {
+		min = 1
+	}
+	if len(toks) < min || len(toks) > maxArms {
+		bad("celeris_ref %q: a %s names %d to %d arms as NAME=REF (space or comma separated), e.g. A=9f4d89b171db7838dbcc3ece2107191bc15b25f8,B=fix/branch", s, map[bool]string{false: "timing", true: "bench"}[bench], min, maxArms)
 		return nil
 	}
 	var arms []Arm
@@ -701,7 +734,7 @@ func parseExtra(extra string) (flags, env []string, shuffle string, errs []error
 			errs = append(errs, fmt.Errorf("extra: %s has its own input (or is always set); use that", name))
 		case tok == "-short", tok == "-failfast":
 			flags = append(flags, tok)
-		case cpuRe.MatchString(tok), parallelRe.MatchString(tok), tagsRe.MatchString(tok):
+		case cpuRe.MatchString(tok), parallelRe.MatchString(tok), tagsRe.MatchString(tok), benchtimeRe.MatchString(tok):
 			flags = append(flags, tok)
 		case strings.HasPrefix(tok, "-skip="):
 			re := strings.TrimPrefix(tok, "-skip=")
@@ -721,7 +754,7 @@ func parseExtra(extra string) (flags, env []string, shuffle string, errs []error
 				env = append(env, tok)
 			}
 		default:
-			errs = append(errs, fmt.Errorf("extra: %q is not allowed (allowed: -short -failfast -cpu=N[,N] -parallel=N -skip=REGEXP -tags=LIST -shuffle=off|N, "+
+			errs = append(errs, fmt.Errorf("extra: %q is not allowed (allowed: -short -failfast -cpu=N[,N] -parallel=N -skip=REGEXP -tags=LIST -shuffle=off|N, and in mode bench -benchtime=DUR|Nx, "+
 				"and NAME=VALUE for a variable celeris's tests read: CELERIS_*, GOTEST_BACKPRESSURE, WS484_CONNS, ...)", tok))
 		}
 	}
@@ -789,8 +822,14 @@ func jobMinutes(c Case) int {
 // IsCluster reports whether the plan runs on the bare-metal cluster.
 func (p Plan) IsCluster() bool { return len(p.Cases) > 0 && p.Cases[0].Target == "cluster" }
 
-// IsTiming reports whether the plan is a timing (one case per arm).
+// IsTiming reports whether the plan has arms (one case per arm): a timing or a
+// bench.
 func (p Plan) IsTiming() bool { return len(p.Arms) > 0 }
+
+// IsBench reports whether the plan is a bench: the arms' go test benchmarks,
+// run as prebuilt test binaries (tools/stresstally/bench-obs.sh), never
+// judged by summarize.
+func (p Plan) IsBench() bool { return p.IsTiming() && p.Cases[0].Mode == "bench" }
 
 // Sequence is what one cluster host runs, in order, as CASE:SHARD:SHUFFLE
 // tokens: every shard of a stress plan; every observation of a timing plan,
@@ -836,7 +875,9 @@ func (p Plan) HostEntries(runID int64) []HostEntry {
 		names = append(names, x.Name)
 	}
 	mode := "stress"
-	if p.IsTiming() {
+	if p.IsBench() {
+		mode = "bench"
+	} else if p.IsTiming() {
 		mode = "timing"
 	}
 	seq := strings.Join(p.Sequence(runID), " ")

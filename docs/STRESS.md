@@ -10,8 +10,10 @@ flake, the runner is the truth.
 With `target: cluster` the same shards run on the bare-metal cluster instead:
 msa2-server (x86) and msr1 (arm64), native io_uring, no 8 MiB memlock cap, in
 the `matrix-tier-cluster` concurrency group like every tier; and
-`mode: timing` there runs pre-registered A/B timings. See
-[The cluster target](#the-cluster-target) and [Timing mode](#timing-mode).
+`mode: timing` there runs pre-registered A/B timings, and `mode: bench` the
+interleaved `go test -bench` of two or more commits, reported with benchstat.
+See [The cluster target](#the-cluster-target), [Timing mode](#timing-mode) and
+[Bench mode](#bench-mode).
 The default, `target: github`, never touches the cluster.
 
 ## What a run does
@@ -109,19 +111,19 @@ from the summary: `extra=-shuffle=<seed>`.
 
 | input | allowed | default |
 |---|---|---|
-| `celeris_ref` | branch, tag, full 40-hex commit sha, or `refs/pull/N/head` (github only); `mode: timing`: 2 to 4 arms, `NAME=REF NAME=REF ...` | `main` |
+| `celeris_ref` | branch, tag, full 40-hex commit sha, or `refs/pull/N/head` (github only); `mode: timing`: 2 to 4 arms, `NAME=REF NAME=REF ...`; `mode: bench`: 1 to 4 arms, `NAME=REF,NAME=REF,...` (commas or spaces) | `main` |
 | `packages` | up to 16 patterns under the celeris module: `.` (the root package), `./dir`, `./dir/...`, `./...` | `./internal/engine/iouring` |
-| `run` | a Go regexp, printable ASCII without spaces, up to 2048 characters; empty runs every test | empty |
+| `run` | a Go regexp, printable ASCII without spaces, up to 2048 characters; empty runs every test; `mode: bench`: the `-bench` regexp, required | empty |
 | `count` | 1 to 1000: `-count`, the iterations inside each process | 10 |
-| `shards` | 1 to 20 per arch: one job, and one process per package, each (cluster: 1 to 200, run in turn; timing: blocks) | 5 |
+| `shards` | 1 to 20 per arch: one job, and one process per package, each (cluster: 1 to 200, run in turn; timing and bench: blocks) | 5 |
 | `arches` | `both`, `x86`, `arm64` | `both` |
 | `memlock` | `default` (the target's shape: `8m` on github, celeris CI's unit job; `unlimited` on the cluster), `8m`, `128m`, `unlimited` | `default` |
 | `race` | `true`, `false` | `false` |
 | `timeout` | a go test `-timeout` from `1s` to `5h30m`; see below | `30m` |
-| `extra` | space-separated, each token one of: `-short`, `-failfast`, `-cpu=N[,N]`, `-parallel=N`, `-skip=REGEXP`, `-tags=LIST`, `-shuffle=off\|N`, or `NAME=VALUE` for a variable celeris's tests read (below) | empty |
+| `extra` | space-separated, each token one of: `-short`, `-failfast`, `-cpu=N[,N]`, `-parallel=N`, `-skip=REGEXP`, `-tags=LIST`, `-shuffle=off\|N`, or `NAME=VALUE` for a variable celeris's tests read (below); `mode: bench` takes only `-benchtime=DUR\|Nx`, `-tags=LIST` and `NAME=VALUE` | empty |
 | `target` | `github`, `cluster` | `github` |
-| `mode` | `stress`, `timing` (cluster only) | `stress` |
-| `timing` | `mode: timing` only: `cpus=N` (1 to 16) and `pmu=required\|optional` | empty (`cpus=4 pmu=optional`) |
+| `mode` | `stress`, `timing` (cluster only), `bench` (cluster only) | `stress` |
+| `timing` | `mode: timing` and `mode: bench`: `cpus=N` (1 to 16) and `pmu=required\|optional` (bench does not count) | empty (`cpus=4 pmu=optional`) |
 
 Anything else is refused by name before any shard starts. `-run`, `-count`,
 `-timeout`, `-race` and `-v` have their own inputs (or are always set) and are
@@ -425,6 +427,85 @@ gh workflow run celeris-stress.yml --repo goceleris/probatorium --ref stress/run
 This is an A/A run (one commit in both arms): both arms PASS, eight
 observations per arch in the order A B B A A B B A, and one binary sha256
 across all of them.
+
+## Bench mode
+
+`mode: bench` (cluster only) is `go test -bench` of one package at one to four
+celeris commits, taken the way a timing is taken: the same arms, the same
+counterbalanced blocks, the same quiet host and pinned CPUs. It is the
+before/after of a pull request's cost claim (benchstat on the cluster, not on a
+laptop). Use `celeris_ref` for the arms (`A=<base>,B=<candidate>`), `packages`
+for the one package, `run` for the `-bench` regexp, `shards` for the number of
+blocks (one sample of every benchmark per block, per arm), `count` for the
+`-count` of each observation (leave it at 1: a sample per process, interleaved),
+`extra` for `-benchtime=DUR|Nx` (default go's 1s) and `timing=cpus=N`.
+
+- **One process per observation, from a prebuilt binary.** Every arm's test
+  binary is built once (`go test -c -trimpath`, the toolchain of the first arm's
+  `go.mod`, the same for every arm) before the quiet check and kept. An
+  observation is one run of one arm's binary, `-test.run '^$' -test.bench RE
+  -test.benchmem -test.count N`, pinned (`taskset`) to the CPU set a timing
+  would use (the fastest core class, never cpu0's core), in the arm's own
+  package directory, by `tools/stresstally/bench-obs.sh`. Two arms of one commit
+  build the same bytes.
+- **Interleaved.** A block runs every arm once, in the Williams order of a
+  timing (two arms: AB, BA, ...; three: a period of 6; four: a period of 4), so
+  `shards` is a multiple of that period.
+- **A floor: name the baseline twice.** `celeris_ref='A=<base>,B=<head>,C=<base>'`
+  makes C an A/A arm: its delta against A is what this host does to identical
+  code, and a B-versus-A difference not larger than it is inconclusive.
+  Three arms: `shards` 18 or 24, not 20.
+- **A tree with no result is refused early.** After the first block an arm
+  with no benchmark line (the regexp matches nothing at that commit) stops the
+  host job with an error naming it, instead of after every block. A benchmark
+  that exists only in some arms is listed in the report and not compared;
+  benchmarks that exist only in the candidate are measured in their own run
+  with ONE arm (`celeris_ref=B=<head>`).
+- **Nothing is judged, the run is green when the measurement completed.**
+  `summarize` does not run. The summary job runs
+  `tools/stresstally/benchreport.sh` on a hosted runner: per arch, one benchstat
+  input per arm (every observation, in block order), the arms' commits, test
+  binary hashes (the same commit must give one hash; two commits with one hash
+  mean the change is not in this test binary) and the highest load seen, and
+  `benchstat A=A.txt B=B.txt C=C.txt` (the first arm is the baseline) of
+  golang.org/x/perf at the pseudo-version celeris's `.github/tools/go.mod` pins
+  for `bench-ab.sh` (`v0.0.0-20261009192801-be2c69fb417e`; built with go 1.27.3
+  and 1.27.4). It goes to the step summary and the `stress-summary` artifact
+  (`<arch>/benchstat.txt`, `<arch>/<ARM>.txt`, `report.md`); the raw outputs are
+  in `stress-log-cluster-<arch>` (`<ARM>__<arch>__<block>.bench`), the host
+  record in `stress-host-<arch>`. A failed observation, an arm with several
+  binaries or without results is a line in the report, never a red run: the
+  dispatcher stops its queue on a red run, and a benchstat table is not a
+  cluster fault.
+- **Time.** A block of three arms is three processes, each the sum of the
+  matching benchmarks' times (about 1.4 s each at `-benchtime=1s`): twelve
+  benchmarks are about 17 s. The host job is the cluster fixed cost (checkout,
+  toolchain, a cold module and build cache: 2 to 4 min; the bootstrap 2 min,
+  12 to 15 cold; the quiet wait 1 to 3; the three prebuilds; the teardown 3)
+  plus blocks x arms x that time: 18 blocks of three arms is about 15 min, so
+  about 25 to 30 min of cluster per dispatch, both hosts in parallel; halve
+  the blocks' part with `-benchtime=500ms`. The plan's bound (printed in the
+  plan log) is the job's `timeout-minutes`: fixed + quiet wait + 3 per arm +
+  blocks x arms x (`timeout` + 1). `timeout` is the `-test.timeout` of each
+  observation: set it to about three times one observation (`1m` for a dozen
+  benchmarks at 1 s, bound 142 min for 18 blocks of three arms; the default
+  `30m` would bound 54 observations at about 28 hours and the plan refuses it).
+- **Not here.** `-race`, `memlock` other than `default`, `-short`, `-cpu`,
+  `-shuffle` and every other test flag are refused for a bench; one dispatch is
+  one package (a PR that touches two packages' benchmarks is two dispatches).
+
+```sh
+# A and C = the commit the candidate branched from, WITH the benchmark file if
+# the base lacks it (a commit on a goceleris/celeris branch: the plan refuses a
+# commit no branch or tag contains); B = the pull request's branch or head sha.
+# Dispatch from a stress/ branch of probatorium, as every cluster run.
+gh workflow run celeris-stress.yml --repo goceleris/probatorium --ref stress/runs \
+  -f target=cluster -f mode=bench \
+  -f celeris_ref='A=9f4d89b171db7838dbcc3ece2107191bc15b25f8,B=sse-broker-replay,C=9f4d89b171db7838dbcc3ece2107191bc15b25f8' \
+  -f packages=./middleware/sse \
+  -f run='^(BenchmarkBrokerPublishNoStore|BenchmarkSSEBrokerPublishTo(100|1000)Subs|BenchmarkSendBurstQueued732|BenchmarkSendDropFullQueue|BenchmarkSendEvent|BenchmarkEventFormat)$' \
+  -f count=1 -f shards=18 -f arches=both -f timeout=1m -f extra=-benchtime=1s -f timing=cpus=4
+```
 
 ## Examples
 
