@@ -477,6 +477,13 @@ blocks (one sample of every benchmark per block, per arm), `count` for the
   binaries or without results is a line in the report, never a red run: the
   dispatcher stops its queue on a red run, and a benchstat table is not a
   cluster fault.
+- **No process left behind.** The host job's last step before the Go-state
+  wipe (`tools/stresstally/leftovers.sh`, bench only) lists every process whose
+  working directory or executable is under the job's work dir, its temp dir or
+  `/tmp/cstress` (test binaries, `go test`, compile and link children, taskset
+  children), SIGKILLs it (the teardown's `cleanup.yml` does not name test
+  binaries) and FAILS the job. This step's own shell, its ancestors and its own
+  commands are never listed.
 - **Time.** A block of three arms is three processes, each the sum of the
   matching benchmarks' times (about 1.4 s each at `-benchtime=1s`): twelve
   benchmarks are about 17 s. The host job is the cluster fixed cost (checkout,

@@ -2,8 +2,10 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -202,5 +204,112 @@ func TestBenchObsFlagsAndEnv(t *testing.T) {
 	env["STRESS_LOG"], env["STRESS_FLAGS"] = filepath.Join(dir, "o2.bench"), "-short"
 	if out, code := runBash(t, dir, env, `bash "$1"`, script(t, "bench-obs.sh")); code != 1 || !strings.Contains(out, "not a bench flag") {
 		t.Errorf("-short: exit %d, want a refusal\n%s", code, out)
+	}
+}
+
+// leftovers.sh, the bench host job's last check: a process whose cwd or exe is
+// under the job's roots is listed, killed and fails the step; this step's own
+// shell and commands, and processes elsewhere, are not.
+func TestLeftoversFindsProcessesOfTheJobOnly(t *testing.T) {
+	linuxOnly(t)
+	root := t.TempDir()
+	ws := filepath.Join(root, "work", "ws")
+	rt := filepath.Join(root, "work", "tmp")
+	gt := filepath.Join(root, "gotmp")
+	other := filepath.Join(root, "elsewhere")
+	for _, d := range []string{ws, rt, gt, other, filepath.Join(ws, "celeris-A", "sub")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := func(extra map[string]string) map[string]string {
+		m := map[string]string{"GITHUB_WORKSPACE": ws, "RUNNER_TEMP": rt, "STRESS_GO_TMPDIR": gt, "LEFTOVERS_WAIT_SECONDS": "1"}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+
+	// Nothing of the job alive, and a process elsewhere is never listed. The
+	// step's own shell (cwd = the workspace) is not a leftover either.
+	bystander := exec.Command("sleep", "300")
+	bystander.Dir = other
+	if err := bystander.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = bystander.Process.Kill(); _ = bystander.Wait() })
+	out, code := runBash(t, ws, env(nil), `bash "$1"`, script(t, "leftovers.sh"))
+	if code != 0 || !strings.Contains(out, "no process of this job is alive") {
+		t.Fatalf("clean case: exit %d\n%s", code, out)
+	}
+
+	// One by working directory (a go test child) and one by executable (a test
+	// binary run from another directory), each in a session of its own.
+	cwdProc := exec.Command("setsid", "sleep", "300")
+	cwdProc.Dir = filepath.Join(ws, "celeris-A", "sub")
+	if err := cwdProc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(gt, "bench", "A.test")
+	sleepPath, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(sleepPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeExec(t, bin, string(b))
+	exeProc := exec.Command(bin, "300")
+	exeProc.Dir = other
+	if err := exeProc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cwdProc.Process.Kill()
+		_ = cwdProc.Wait()
+		_ = exeProc.Process.Kill()
+		_ = exeProc.Wait()
+	})
+	out, code = runBash(t, ws, env(map[string]string{"LEFTOVERS_KILL": "0"}), `bash "$1"`, script(t, "leftovers.sh"))
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s", code, out)
+	}
+	for _, want := range []string{"::error::leftovers:", strconv.Itoa(cwdProc.Process.Pid) + " ", strconv.Itoa(exeProc.Process.Pid) + " ", "A.test"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the listing lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, strconv.Itoa(bystander.Process.Pid)+" ") {
+		t.Errorf("a process outside the job's roots was listed:\n%s", out)
+	}
+	if !alive(cwdProc.Process.Pid) || !alive(exeProc.Process.Pid) {
+		t.Error("LEFTOVERS_KILL=0 must not kill")
+	}
+
+	// Default: listed, killed, still a failure.
+	out, code = runBash(t, ws, env(nil), `bash "$1"`, script(t, "leftovers.sh"))
+	if code != 1 || !strings.Contains(out, "SIGKILL sent to "+strconv.Itoa(cwdProc.Process.Pid)) {
+		t.Fatalf("kill case: exit %d\n%s", code, out)
+	}
+	_, _ = cwdProc.Process.Wait()
+	_, _ = exeProc.Process.Wait()
+	if alive(cwdProc.Process.Pid) || alive(exeProc.Process.Pid) {
+		t.Error("the leftovers are still alive after the kill")
+	}
+	if out, code = runBash(t, ws, env(nil), `bash "$1"`, script(t, "leftovers.sh")); code != 0 {
+		t.Errorf("after the kill: exit %d\n%s", code, out)
+	}
+	if !alive(bystander.Process.Pid) {
+		t.Error("the bystander was killed")
+	}
+}
+
+// A root that would match everything is refused.
+func TestLeftoversRefusesWideRoots(t *testing.T) {
+	linuxOnly(t)
+	out, code := runBash(t, t.TempDir(), map[string]string{"GITHUB_WORKSPACE": "/tmp", "RUNNER_TEMP": "/tmp/x/y"}, `bash "$1"`, script(t, "leftovers.sh"))
+	if code != 2 || !strings.Contains(out, "refusing the root") {
+		t.Errorf("exit %d\n%s", code, out)
 	}
 }
