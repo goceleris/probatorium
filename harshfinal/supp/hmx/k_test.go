@@ -68,10 +68,14 @@ var kConnLoss func(error) bool
 
 // DIAGNOSTIC (5 Dec 2026, branch only): one client->server read of a proxied connection.
 type kchunk struct {
-	t    time.Time
-	n    int
-	incr int
+	t      time.Time
+	n      int
+	incr   int
+	d1, d2 int // commands ending in ' 1\r\n' and ' 2\r\n' (memcached text: INCR with delta 1 / 2)
 }
+
+// diagNextKey marks the context of the NEXT call of the diagnostic: its INCR adds 2 where the first call's adds 1 (DIAGNOSTIC, branch only).
+type diagNextKey struct{}
 
 var diagOn = os.Getenv("HM_DIAG") == "1"
 
@@ -478,7 +482,7 @@ func (p *kproxy) serve() {
 						kc.reqLog = append(kc.reqLog, buf[:n]...)
 					}
 					if diagOn {
-						kc.chunks = append(kc.chunks, kchunk{time.Now(), n, bytes.Count(bytes.ToLower(buf[:n]), []byte("incr"))})
+						kc.chunks = append(kc.chunks, kchunk{time.Now(), n, bytes.Count(bytes.ToLower(buf[:n]), []byte("incr")), bytes.Count(buf[:n], []byte(" 1\r\n")), bytes.Count(buf[:n], []byte(" 2\r\n"))})
 					}
 					kc.mu.Unlock()
 					if _, werr := s.Write(buf[:n]); werr != nil {
@@ -611,7 +615,7 @@ func (p *kproxy) diagDump(marker string, it, g int, startAt, firstRet time.Time,
 		fresh := !kc.born.Before(startAt)
 		var cs []string
 		for _, c := range kc.chunks {
-			cs = append(cs, fmt.Sprintf("%.2f:%dB:incr%d", ms(c.t), c.n, c.incr))
+			cs = append(cs, fmt.Sprintf("%.2f:%dB:incr%d:d1=%d:d2=%d", ms(c.t), c.n, c.incr, c.d1, c.d2))
 		}
 		kc.mu.Unlock()
 		if has || fresh {
@@ -1014,6 +1018,9 @@ func runK(t *testing.T, label string, px *kproxy, cases []kcase, iters int, warm
 						go func() {
 							ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 							defer cancel()
+							if diagOn {
+								ctx = context.WithValue(ctx, diagNextKey{}, true)
+							}
 							defer func() { recover() }()
 							done <- kc.call(ctx, g, it)
 						}()
@@ -1197,7 +1204,13 @@ func TestKRedis(t *testing.T) {
 		cases = append(cases, kcase{name: "incr", retriable: true, tag: func(g, it int) string { return key(g) + "n" },
 			prep: func(g, it int) error { return ctl.Set(bg, key(g)+"n", "100", 0) },
 			call: func(ctx context.Context, g, it int) kres {
-				v, err := cl.Incr(ctx, key(g)+"n")
+				var v int64
+				var err error
+				if ctx.Value(diagNextKey{}) != nil {
+					v, err = cl.IncrBy(ctx, key(g)+"n", 2)
+				} else {
+					v, err = cl.Incr(ctx, key(g)+"n")
+				}
 				if err != nil {
 					return kres{err: err}
 				}
@@ -1466,7 +1479,11 @@ func TestKMC(t *testing.T) {
 		cases = append(cases, kcase{name: "incr", retriable: true, tag: func(g, it int) string { return key(g) + "n" },
 			prep: func(g, it int) error { return ctl.Set(bg, key(g)+"n", "100", 0) },
 			call: func(ctx context.Context, g, it int) kres {
-				v, err := cl.Incr(ctx, key(g)+"n", 1)
+				delta := uint64(1)
+				if ctx.Value(diagNextKey{}) != nil {
+					delta = 2
+				}
+				v, err := cl.Incr(ctx, key(g)+"n", delta)
 				if err != nil {
 					return kres{err: err}
 				}
