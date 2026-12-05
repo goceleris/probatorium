@@ -197,7 +197,7 @@ phases_final() {
     bash "$FH/run_final.sh" 2 "$R" && bash "$FH/run_final.sh" 3 "$R" && bash "$FH/run_final.sh" 4 "$R"
 }
 # The smoke runs the frozen runner on its own lists. The lane files, flags and worker counts are those of run_final.sh (tests/ compares them).
-phases_smoke() {  # DIAGNOSTIC BRANCH ONLY: one cell (diag/lists/laneKA.txt) on the instrumented amended binary, one worker
+phases_smoke() {  # DIAGNOSTIC BRANCH ONLY: the eight incr cells (diag/lists laneKAR and laneKA) on the instrumented amended binary, two workers
   local fresh="--fresh"
   if [ "${1:-}" = resume ]; then fresh=""; echo "SMOKE resumed $(date -u +%FT%TZ)" >>"$MARK"
   else
@@ -206,7 +206,7 @@ phases_smoke() {  # DIAGNOSTIC BRANCH ONLY: one cell (diag/lists/laneKA.txt) on 
     echo "SMOKE (diagnostic) phase 1 started $(date -u +%FT%TZ) results $R lists $L binaries bin-amended* manifest sha256 $(hm_sha256 "$HF/MANIFEST-CLUSTER.sha256" | cut -d' ' -f1)" >"$MARK"
   fi
   # shellcheck disable=SC2086  # $fresh is --fresh or nothing
-  python3 "$FH/prefinal_run.py" amended "$L" "$R" laneKA.txt --workers 1 $fresh
+  python3 "$FH/prefinal_run.py" amended "$L" "$R" laneKAR.txt laneKA.txt --workers 2 $fresh
 }
 # The supplementary run: the lane files of supp/lists (the frozen names KAR, KA, KAH), the binary set bin-amended, two workers, one phase.
 phases_supp() {

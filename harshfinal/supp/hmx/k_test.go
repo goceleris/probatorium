@@ -71,6 +71,7 @@ type kchunk struct {
 	t      time.Time
 	n      int
 	incr   int
+	by     int // occurrences of 'incrby' (Redis INCRBY: the diagnostic's next call)
 	d1, d2 int // commands ending in ' 1\r\n' and ' 2\r\n' (memcached text: INCR with delta 1 / 2)
 }
 
@@ -482,7 +483,7 @@ func (p *kproxy) serve() {
 						kc.reqLog = append(kc.reqLog, buf[:n]...)
 					}
 					if diagOn {
-						kc.chunks = append(kc.chunks, kchunk{time.Now(), n, bytes.Count(bytes.ToLower(buf[:n]), []byte("incr")), bytes.Count(buf[:n], []byte(" 1\r\n")), bytes.Count(buf[:n], []byte(" 2\r\n"))})
+						kc.chunks = append(kc.chunks, kchunk{t: time.Now(), n: n, incr: bytes.Count(bytes.ToLower(buf[:n]), []byte("incr")), by: bytes.Count(bytes.ToLower(buf[:n]), []byte("incrby")), d1: bytes.Count(buf[:n], []byte(" 1\r\n")), d2: bytes.Count(buf[:n], []byte(" 2\r\n"))})
 					}
 					kc.mu.Unlock()
 					if _, werr := s.Write(buf[:n]); werr != nil {
@@ -615,7 +616,7 @@ func (p *kproxy) diagDump(marker string, it, g int, startAt, firstRet time.Time,
 		fresh := !kc.born.Before(startAt)
 		var cs []string
 		for _, c := range kc.chunks {
-			cs = append(cs, fmt.Sprintf("%.2f:%dB:incr%d:d1=%d:d2=%d", ms(c.t), c.n, c.incr, c.d1, c.d2))
+			cs = append(cs, fmt.Sprintf("%.2f:%dB:incr%d:d1=%d:d2=%d:by=%d", ms(c.t), c.n, c.incr, c.d1, c.d2, c.by))
 		}
 		kc.mu.Unlock()
 		if has || fresh {
