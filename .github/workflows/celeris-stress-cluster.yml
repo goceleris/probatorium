@@ -203,6 +203,17 @@ jobs:
           path: ${{ runner.temp }}/stress/host/
           if-no-files-found: warn
           retention-days: 30
+      # Mode bench: the job's own last look at the host. Any process the job
+      # started that is still alive (a test binary, go test, a taskset child:
+      # found by its working directory or executable under the job's work dir,
+      # its temp dir or /tmp/cstress) is listed, SIGKILLed and FAILS the job,
+      # because cleanup.yml in the teardown does not name test binaries. It runs
+      # before the Go-state wipe below, which deletes the directories it looks
+      # under (tools/stresstally/leftovers.sh).
+      - name: No process of this job is left alive (bench)
+        if: ${{ always() && matrix.mode == 'bench' }}
+        shell: bash
+        run: bash probatorium/tools/stresstally/leftovers.sh
       # Last, whatever happened before: delete the job's Go state (module
       # cache, build cache, /tmp/cstress), so teardown's runner-dir wipe and
       # the next bootstrap's, which run as the runner's user without chmod,
