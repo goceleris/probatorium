@@ -18,7 +18,12 @@ name: Celeris Stress
 # is pending there (tools/stresstally guard). Only a dispatch reaches the
 # cluster; the pull_request self-test never does. mode timing (cluster only)
 # runs pre-registered A/B timings: arms named in celeris_ref, one process per
-# observation, the arm order counterbalanced by the plan.
+# observation, the arm order counterbalanced by the plan. mode bench (cluster
+# only) is the same for go test benchmarks: the arms' test binaries are built
+# once, each observation is one process of one arm's binary with -bench, pinned
+# and quiet, and the summary job turns the raw outputs into benchstat tables
+# (tools/stresstally/benchreport.sh); nothing is judged, so a run whose
+# measurement completed is green whatever the tables show.
 #
 #   plan     validates every input (tools/stresstally plan) and resolves the
 #            celeris ref to ONE commit, so every shard tests the same code
@@ -90,7 +95,7 @@ on:
   workflow_dispatch:
     inputs:
       celeris_ref:
-        description: "celeris branch, tag, full commit sha or refs/pull/N/head (github only); mode timing: 2-4 arms as NAME=REF NAME=REF"
+        description: "celeris branch, tag, full commit sha or refs/pull/N/head (github only); mode timing: 2-4 arms as NAME=REF NAME=REF; mode bench: 1-4 arms as NAME=REF,NAME=REF (commas or spaces)"
         type: string
         default: main
       packages:
@@ -98,15 +103,15 @@ on:
         type: string
         default: ./internal/engine/iouring
       run:
-        description: "go test -run regexp (empty runs every test in the packages)"
+        description: "go test -run regexp (empty runs every test in the packages); mode bench: the -bench regexp (required)"
         type: string
         default: ""
       count:
-        description: "go test -count per shard (1-1000): iterations inside ONE process per package"
+        description: "go test -count per shard (1-1000): iterations inside ONE process per package; mode bench: -count of each observation (1: one sample per process, interleaved)"
         type: string
         default: "10"
       shards:
-        description: "Shards per arch (1-20); one job and one process per package each, each with its own -shuffle seed"
+        description: "Shards per arch (1-20); one job and one process per package each, each with its own -shuffle seed; modes timing and bench: blocks (every arm once per block), a multiple of 2 for two arms, 6 for three, 4 for four"
         type: string
         default: "5"
       arches:
@@ -128,7 +133,7 @@ on:
         type: string
         default: 30m
       extra:
-        description: "Allow-listed only: -short -failfast -cpu=N[,N] -parallel=N -skip=RE -tags=LIST -shuffle=off|N, and NAME=V for a variable celeris tests read (CELERIS_*, GOTEST_BACKPRESSURE, WS484_CONNS, ...)"
+        description: "Allow-listed only: -short -failfast -cpu=N[,N] -parallel=N -skip=RE -tags=LIST -shuffle=off|N, and NAME=V for a variable celeris tests read (CELERIS_*, GOTEST_BACKPRESSURE, WS484_CONNS, ...); mode bench: only -benchtime=DUR|Nx, -tags=LIST and NAME=V"
         type: string
         default: ""
       target:
@@ -137,12 +142,12 @@ on:
         options: [github, cluster]
         default: github
       mode:
-        description: "stress: repetitions and their fail rates. timing (cluster only): pre-registered A/B timing of the arms named in celeris_ref"
+        description: "stress: repetitions and their fail rates. timing (cluster only): pre-registered A/B timing of the arms named in celeris_ref. bench (cluster only): interleaved go test -bench of the arms, benchstat tables"
         type: choice
-        options: [stress, timing]
+        options: [stress, timing, bench]
         default: stress
       timing:
-        description: "mode timing only: cpus=N (CPUs each observation is pinned to, default 4) pmu=required|optional (default optional)"
+        description: "modes timing and bench: cpus=N (CPUs each observation is pinned to, default 4) pmu=required|optional (default optional; bench does not count)"
         type: string
         default: ""
   pull_request:
@@ -461,6 +466,7 @@ jobs:
       # A shard with no log is MISSING, not skipped: the plan says which
       # shards must be there.
       - name: Tally and judge every case
+        if: ${{ needs.plan.outputs.mode != 'bench' }}
         shell: bash
         env:
           STRESS_PLAN: ${{ needs.plan.outputs.plan }}
@@ -477,6 +483,20 @@ jobs:
             cat "$OUT/summary.md" >>"$GITHUB_STEP_SUMMARY"
           fi
           exit "$rc"
+      # mode bench: nothing is judged. benchstat of every arm's observations per
+      # arch, with the floor (an arm of the baseline's own commit) and the
+      # test binaries' identity, from the host jobs' raw outputs.
+      - name: benchstat report (mode bench)
+        if: ${{ needs.plan.outputs.mode == 'bench' }}
+        shell: bash
+        env:
+          STRESS_PLAN: ${{ needs.plan.outputs.plan }}
+          LOGS: ${{ runner.temp }}/logs
+          OUT: ${{ runner.temp }}/summary
+        run: |
+          set -euo pipefail
+          bash tools/stresstally/benchreport.sh "$LOGS" "$OUT"
+          cat "$OUT/report.md" >>"$GITHUB_STEP_SUMMARY"
       - name: Upload the summary
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -111,7 +111,7 @@ func TestClusterPlanRefuses(t *testing.T) {
 		"too many shards":     {func(in *Inputs) { in.Shards = "201" }, "shards"},
 		"over the limit":      {func(in *Inputs) { in.Shards, in.Timeout = "100", "5m" }, "480"},
 		"bad target":          {func(in *Inputs) { in.Target = "msr1" }, "target"},
-		"bad mode":            {func(in *Inputs) { in.Mode = "bench" }, "mode"},
+		"bad mode":            {func(in *Inputs) { in.Mode = "benchmark" }, "mode"},
 		"timing options":      {func(in *Inputs) { in.Timing = "cpus=4" }, "only to mode timing"},
 		"timing one arm":      {func(in *Inputs) { *in = timingInputs(); in.CelerisRef = "A=" + testSHA }, "2 to 4 arms"},
 		"timing five arms":    {func(in *Inputs) { *in = timingInputs(); in.CelerisRef += " C=a D=b E=c" }, "2 to 4 arms"},
