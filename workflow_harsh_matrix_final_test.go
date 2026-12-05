@@ -66,7 +66,7 @@ func TestHarshMatrixFinalOnlyRunsWhenDispatched(t *testing.T) {
 	if want := []string{"celeris_sha", "host", "mode", "manifest_sha256", "reason"}; !slices.Equal(names, want) {
 		t.Errorf("inputs = %v, want %v", names, want)
 	}
-	if !strings.Contains(caller, "options: [probe, smoke, final, rerun, supplementary]") || !strings.Contains(caller, "options: [msa2-server, msr1, both]") {
+	if !strings.Contains(caller, "options: [probe, smoke, final, rerun, supplementary, topup, ctlrerun]") || !strings.Contains(caller, "options: [msa2-server, msr1, both]") {
 		t.Error("the mode or host options changed")
 	}
 }
@@ -103,9 +103,9 @@ func TestHarshMatrixFinalEntersTheGroupOnlyBehindTheGuard(t *testing.T) {
 	if strings.Contains(caller, "self-hosted") || strings.Contains(caller, "cluster-runner-up") {
 		t.Error("the caller reaches a cluster host outside its cluster job")
 	}
-	// the final, the rerun and the supplementary run come from the default branch only
+	// the final, the rerun, the supplementary run, the top-up and the control re-run come from the default branch only
 	plan := jobSection(t, caller, "plan")
-	if !strings.Contains(plan, `if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ] || [ "$IN_MODE" = supplementary ]; then`) || !strings.Contains(plan, `"$REF" != "refs/heads/$DEFAULT_BRANCH"`) {
+	if !strings.Contains(plan, `if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ] || [ "$IN_MODE" = supplementary ] || [ "$IN_MODE" = topup ] || [ "$IN_MODE" = ctlrerun ]; then`) || !strings.Contains(plan, `"$REF" != "refs/heads/$DEFAULT_BRANCH"`) {
 		t.Error("the plan does not restrict final and rerun to the default branch")
 	}
 	// the control commits the plan proves are those build.sh builds
@@ -179,7 +179,7 @@ func TestHarshMatrixFinalSecretsStayOffTheHosts(t *testing.T) {
 func TestHarshMatrixFinalHostJobStaysWithinItsLimitsAndAlwaysUploads(t *testing.T) {
 	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
 	plan := jobSection(t, caller, "plan")
-	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1500 run_timeout=1420", "rerun) host_timeout=600 run_timeout=540", "supplementary) host_timeout=120 run_timeout=100"} {
+	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1500 run_timeout=1420", "rerun) host_timeout=600 run_timeout=540", "supplementary) host_timeout=120 run_timeout=100", "topup) host_timeout=440 run_timeout=360", "ctlrerun) host_timeout=120 run_timeout=75"} {
 		if !strings.Contains(plan, want) {
 			t.Errorf("the plan lacks the limits %q", want)
 		}
@@ -359,6 +359,42 @@ func TestHarshMatrixFinalSupplementary(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("harshfinal/build.sh lacks %q: the supplementary run must build its own binary set", want)
 		}
+	}
+}
+
+// The top-up and the control re-run (harshfinal/topup, modes topup and ctlrerun): the lists are the declared files, each line one frozen lane line, the expander and the
+// round-by-round assembler have their selftests, the control re-run is refused for any host but msa2-server, and the build step runs for both modes.
+func TestHarshMatrixFinalTopup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash")
+	}
+	for _, args := range [][]string{{"-I", "harshfinal/topup/expand.py", "--selftest"}, {"-I", "harshfinal/topup/assemble.py", "--selftest"}} {
+		cmd := exec.Command("python3", args...)
+		cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("python3 %v failed: %v\n%s", args, err, out)
+		}
+	}
+	for list, want := range map[string]string{
+		"harshfinal/topup/lists/msr1.runs.tsv":        "6f44125262fd5658bb496d0edc728d36178f50d8e1d67a421b48a70a7f1f3a94",
+		"harshfinal/topup/lists/msa2-server.runs.tsv": "e3c1b84212ebc42fd0bb03f93884d753818400a12aa814ab82420e61e7ec5793",
+	} {
+		b, err := os.ReadFile(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(b)
+		if got := hex.EncodeToString(sum[:]); got != want {
+			t.Errorf("%s has sha256 %s, the declaration says %s", list, got, want)
+		}
+	}
+	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
+	plan := jobSection(t, caller, "plan")
+	if !strings.Contains(plan, `[ "$IN_MODE" = ctlrerun ] && [ "$IN_HOST" != msa2-server ]`) {
+		t.Error("the plan does not refuse a control re-run for a host but msa2-server")
+	}
+	if !strings.Contains(jobSection(t, called, "host"), "inputs.mode == 'topup' || inputs.mode == 'ctlrerun'") {
+		t.Error("the host job does not build the test binaries for the top-up and the control re-run")
 	}
 }
 

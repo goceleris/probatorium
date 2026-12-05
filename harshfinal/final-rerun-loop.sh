@@ -10,7 +10,8 @@
 # R/RERUN-STILL-OPEN.txt names the cells (they stay INCONCLUSIVE; the script never turns one into a FAIL or a CLEAN).
 # Copy of the loop written for the laptop; what changed: the paths (F, the tools, the lists, the master file come from this checkout and the run), the load limit
 # (LOAD_LIMIT, the host's CPU count, passed to every assembler call with --load-limit: the frozen assembler's default is 7), and the deadline.
-# Environment: HM_S (required), LOAD_LIMIT (required), LISTS (default F/lanes), MASTER (default <R>.MASTER.md), FINAL_TREE, HM_LOOP_DEADLINE.
+# Environment: HM_S (required), LOAD_LIMIT (required), LISTS (default F/lanes), MASTER (default <R>.MASTER.md), FINAL_TREE, HM_LOOP_DEADLINE,
+# HM_ASSEMBLER (default: the frozen assembler; modes topup and ctlrerun give topup/assemble.py, which has the same command line and reads repetition cells round by round).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 R=${1:?results dir}; MAXR=${2:-8}; PAUSE=${3:-900}
@@ -45,7 +46,9 @@ PY
 }
 assemble() {  # out-file [extra args]
   local out=$1; shift
-  python3 "$FH/prefinal_results.py" "$R" "$LISTS" "$MASTER" --tree "$TREE" --load-limit "$LOAD_LIMIT" "$@" >"$out" 2>&1
+  local asm=(python3 "$FH/prefinal_results.py")
+  [ -z "${HM_ASSEMBLER:-}" ] || read -r -a asm <<<"$HM_ASSEMBLER"
+  "${asm[@]}" "$R" "$LISTS" "$MASTER" --tree "$TREE" --load-limit "$LOAD_LIMIT" "$@" >"$out" 2>&1
 }
 n=1
 while [ "$n" -le "$MAXR" ]; do

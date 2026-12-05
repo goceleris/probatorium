@@ -12,11 +12,12 @@ if command -v shellcheck >/dev/null 2>&1; then
 else
   echo "  SKIP shellcheck is not installed here (CI and the author's run use it)"
 fi
-for f in "$HF"/*.py "$HF"/smoke/select.py "$HF"/supp/check.py; do python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$f" 2>/dev/null || fail "python syntax $f"; done
+for f in "$HF"/*.py "$HF"/smoke/select.py "$HF"/supp/check.py "$HF"/topup/*.py; do python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$f" 2>/dev/null || fail "python syntax $f"; done
 ok "python3 syntax of the new .py files"
 python3 "$HF/manifest.py" --selftest >/dev/null 2>&1 && ok "manifest.py selftest" || fail "manifest.py selftest"
 python3 "$HF/merge-rerun.py" --selftest >/dev/null 2>&1 && ok "merge-rerun.py selftest" || fail "merge-rerun.py selftest"
 python3 "$HF/smoke/select.py" --check >/dev/null 2>&1 && ok "select.py --check" || fail "select.py --check"
+python3 "$HF/topup/expand.py" --selftest >/dev/null 2>&1 && ok "topup/expand.py selftest" || fail "topup/expand.py selftest"
 python3 "$HF/supp/check.py" all >/dev/null 2>&1 && ok "supp/check.py all (the declared hunks, the twelve cells)" || fail "supp/check.py all"
 python3 "$FH/prefinal_results.py" --selftest >/dev/null 2>&1 && ok "prefinal_results.py --selftest (frozen file, run unmodified)" || fail "prefinal_results.py --selftest"
 for f in "$FH"/*.py "$F"/tools/*.py; do python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$f" 2>/dev/null || fail "python syntax of frozen $f"; done
