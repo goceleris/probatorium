@@ -1,10 +1,12 @@
 #!/bin/bash
-# usage: run.sh smoke|final|rerun      (host job; env from paths.sh: HM_S HM_OUT HM_R HM_RUN_DIR HM_FACTS, and HM_SHA)
+# usage: run.sh smoke|final|rerun|supplementary      (host job; env from paths.sh: HM_S HM_OUT HM_R HM_RUN_DIR HM_FACTS, and HM_SHA)
 # Runs the test suite through the frozen runner, with the host's own load arguments (the frozen thresholds are command-line arguments, so no frozen file is edited):
 #   CPUS = nproc at run time;  prefinal_results.py --load-limit CPUS;  prefinal_watch.py --high CPUS --low 0.8*CPUS --alert CPUS.
 #   A hang is excused only by a load reading above CPUS. ONE-WORKER engages at load above CPUS for ten consecutive minutes while the Postgres lane runs.
 # final  run_final.sh 1, 2, 3, 4 on the frozen lane lists (phase 2 is ONE worker), then the re-run loop (up to 8 rounds).
 # smoke  the same four phases (the same lane files, flags and workers as run_final.sh) on the smoke lists, then one re-run round.
+# supplementary  the twelve close-after cells that carry the incr kind (supp/lists), on the binary set bin-amended, on two workers, one assembly of the master table;
+#        no re-run loop (the supplementary run only decides the pending incr rows; see harshfinal/README.md).
 # rerun  only the re-run loop on the results directory of the newest final run of this commit (fixtures are fresh, the binaries are checked against BINARIES.sha256).
 # The shim directory is first on PATH HERE ONLY (the frozen scripts read `uptime`). Nothing is ever removed: files are left or moved.
 # The watcher runs with --no-master: its own master rebuild would call the assembler without --load-limit (the frozen default is 7). This script rebuilds the master
@@ -13,7 +15,7 @@ set -uo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 mode=${1:-}
-case "$mode" in smoke | final | rerun) ;; *) hm_die "usage: run.sh smoke|final|rerun" ;; esac
+case "$mode" in smoke | final | rerun | supplementary) ;; *) hm_die "usage: run.sh smoke|final|rerun|supplementary" ;; esac
 hm_need_hms
 : "${HM_OUT:?HM_OUT}" "${HM_FACTS:?HM_FACTS}" "${HM_R:?HM_R}" "${HM_RUN_DIR:?HM_RUN_DIR}" "${HM_SHA:?HM_SHA}"
 export PATH="$HF/bin:$PATH"
@@ -30,6 +32,7 @@ MIN_VOID_GIB=${HM_VOID_FREE_GIB:-40}
 BUDGET_MIN=${HM_RUN_BUDGET_MIN:-0}
 L=$F/lanes
 [ "$mode" = smoke ] && L=$HF/smoke/lists
+[ "$mode" = supplementary ] && L=$HF/supp/lists
 [ "$BUDGET_MIN" -gt 0 ] && export HM_LOOP_DEADLINE=$(($(date +%s) + BUDGET_MIN * 60))
 TREE_TEXT="X $HM_SHA tree $(git -C "$HM_S/final" rev-parse 'HEAD^{tree}' 2>/dev/null || echo unknown)"
 export FINAL_TREE=$TREE_TEXT LOAD_LIMIT=$LIMIT LISTS=$L MASTER
@@ -170,8 +173,24 @@ phases_smoke() {
     run laneCTLKA.txt laneCTLD.txt --workers 2 &&
     run laneKAH.txt --workers 2
 }
+# The supplementary run: the lane files of supp/lists (the frozen names KAR, KA, KAH), the binary set bin-amended, two workers, one phase.
+phases_supp() {
+  local fresh="--fresh"
+  if [ "${1:-}" = resume ]; then fresh=""; echo "SUPPLEMENTARY resumed $(date -u +%FT%TZ)" >>"$MARK"
+  else
+    [ -e "$MARK" ] && { echo "supplementary run refused: $MARK exists"; return 1; }
+    [ -d "$R" ] && [ -n "$(ls -A "$R")" ] && { echo "supplementary run refused: $R is not empty"; return 1; }
+    echo "SUPPLEMENTARY phase 1 started $(date -u +%FT%TZ) results $R lists $L binaries bin-amended* manifest sha256 $(hm_sha256 "$HF/MANIFEST-CLUSTER.sha256" | cut -d' ' -f1)" >"$MARK"
+  fi
+  # shellcheck disable=SC2086  # $fresh is --fresh or nothing
+  python3 "$FH/prefinal_run.py" amended "$L" "$R" laneKAR.txt laneKA.txt laneKAH.txt --workers 2 $fresh
+}
 run_phases() {  # fresh | resume
-  if [ "$mode" = final ]; then phases_final "$1" & else phases_smoke "$1" & fi
+  case "$mode" in
+    final) phases_final "$1" & ;;
+    supplementary) phases_supp "$1" & ;;
+    *) phases_smoke "$1" & ;;
+  esac
   runner=$!; pids+=("$runner")
   wait "$runner"; prc=$?
   hm_log "the phases ended with exit $prc"
@@ -271,7 +290,7 @@ else
 fi
 rounds=8; pause=${HM_LOOP_PAUSE:-900}
 [ "$mode" = smoke ] && { rounds=1; pause=0; }
-if [ -z "${HM_NO_LOOP:-}" ] && [ -e "$MARK" ] && [ ! -e "$HM_OUT/STOP-REQUESTED" ] && [ ! -e "$HM_OUT/RUNNER-FAILED.txt" ]; then
+if [ -z "${HM_NO_LOOP:-}" ] && [ "$mode" != supplementary ] && [ -e "$MARK" ] && [ ! -e "$HM_OUT/STOP-REQUESTED" ] && [ ! -e "$HM_OUT/RUNNER-FAILED.txt" ]; then
   # from here the loop is the only one that builds the master table (and rewrites RERUN-ALONE.txt)
   touch "$HM_OUT/LOOP-RUNNING"
   while [ -d "$HM_OUT/assemble.lock" ]; do sleep 2; done

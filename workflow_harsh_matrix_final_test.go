@@ -66,7 +66,7 @@ func TestHarshMatrixFinalOnlyRunsWhenDispatched(t *testing.T) {
 	if want := []string{"celeris_sha", "host", "mode", "manifest_sha256", "reason"}; !slices.Equal(names, want) {
 		t.Errorf("inputs = %v, want %v", names, want)
 	}
-	if !strings.Contains(caller, "options: [probe, smoke, final, rerun]") || !strings.Contains(caller, "options: [msa2-server, msr1, both]") {
+	if !strings.Contains(caller, "options: [probe, smoke, final, rerun, supplementary]") || !strings.Contains(caller, "options: [msa2-server, msr1, both]") {
 		t.Error("the mode or host options changed")
 	}
 }
@@ -103,9 +103,9 @@ func TestHarshMatrixFinalEntersTheGroupOnlyBehindTheGuard(t *testing.T) {
 	if strings.Contains(caller, "self-hosted") || strings.Contains(caller, "cluster-runner-up") {
 		t.Error("the caller reaches a cluster host outside its cluster job")
 	}
-	// the final and the rerun come from the default branch only
+	// the final, the rerun and the supplementary run come from the default branch only
 	plan := jobSection(t, caller, "plan")
-	if !strings.Contains(plan, `if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ]; then`) || !strings.Contains(plan, `"$REF" != "refs/heads/$DEFAULT_BRANCH"`) {
+	if !strings.Contains(plan, `if [ "$IN_MODE" = final ] || [ "$IN_MODE" = rerun ] || [ "$IN_MODE" = supplementary ]; then`) || !strings.Contains(plan, `"$REF" != "refs/heads/$DEFAULT_BRANCH"`) {
 		t.Error("the plan does not restrict final and rerun to the default branch")
 	}
 	// the control commits the plan proves are those build.sh builds
@@ -179,7 +179,7 @@ func TestHarshMatrixFinalSecretsStayOffTheHosts(t *testing.T) {
 func TestHarshMatrixFinalHostJobStaysWithinItsLimitsAndAlwaysUploads(t *testing.T) {
 	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
 	plan := jobSection(t, caller, "plan")
-	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1500 run_timeout=1420", "rerun) host_timeout=600 run_timeout=540"} {
+	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1500 run_timeout=1420", "rerun) host_timeout=600 run_timeout=540", "supplementary) host_timeout=120 run_timeout=100"} {
 		if !strings.Contains(plan, want) {
 			t.Errorf("the plan lacks the limits %q", want)
 		}
@@ -327,6 +327,38 @@ func TestHarshMatrixFinalManifestVerifies(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "manifest check OK") {
 		t.Errorf("unexpected output:\n%s", out)
+	}
+}
+
+// The supplementary run (harshfinal/supp, mode=supplementary): the amended copy of k_test.go differs from the frozen one only in the declared hunks, the twelve
+// cells are frozen lines byte for byte, and the amended rule can fail (its unit test, which also fails when the rule is replaced by the frozen condition).
+func TestHarshMatrixFinalSupplementary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash")
+	}
+	if out, err := exec.Command("python3", "-I", "harshfinal/supp/check.py", "all").CombinedOutput(); err != nil {
+		t.Fatalf("harshfinal/supp/check.py all failed: %v\n%s", err, out)
+	} else {
+		t.Logf("%s", out)
+	}
+	// harshfinal is a module of its own: the rule and its unit test are one package there, and go test compiles them without celeris
+	cmd := exec.Command("go", "test", "-count=1", "./supp/rule/")
+	cmd.Dir = "harshfinal"
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test ./supp/rule/ in harshfinal failed: %v\n%s", err, out)
+	}
+	called := hmFinalSrc(t, hmFinalCluster)
+	if !strings.Contains(jobSection(t, called, "host"), "inputs.mode == 'smoke' || inputs.mode == 'final' || inputs.mode == 'supplementary'") {
+		t.Error("the host job does not build the test binaries for mode supplementary")
+	}
+	b, err := os.ReadFile("harshfinal/build.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"bin-amended/hm.test", `"$FH/build_final.sh" amended`, "supp/assemble.sh"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("harshfinal/build.sh lacks %q: the supplementary run must build its own binary set", want)
+		}
 	}
 }
 

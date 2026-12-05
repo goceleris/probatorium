@@ -19,11 +19,12 @@ ok "every pinned sha is copied from an existing workflow"
 grep -q 'cancel-in-progress: false' "$W1" && ok "cancel-in-progress: false" || fail "cancel-in-progress"
 for i in celeris_sha host mode manifest_sha256 reason; do grep -q "^      $i:" "$W1" || fail "input $i missing"; done
 ok "inputs: celeris_sha host mode manifest_sha256 reason"
-grep -q 'options: \[probe, smoke, final, rerun\]' "$W1" && ok "modes: probe smoke final rerun" || fail "modes"
+grep -q 'options: \[probe, smoke, final, rerun, supplementary\]' "$W1" && ok "modes: probe smoke final rerun supplementary" || fail "modes"
 awk '/^  teardown:/{f=1} f&&/if: always\(\)/{found=1} END{exit !found}' "$W2" && ok "teardown runs if: always()" || fail "teardown always"
 awk '/- name: Upload the results area/{f=1} f&&/if: \$\{\{ always\(\)/{found=1} END{exit !found}' "$W2" && ok "the results upload runs if: always()" || fail "upload always"
 grep -q 'retention-days: 30' "$W2" && ok "artifact retention 30 days" || fail "retention"
-grep -q 'timeout-minutes: ${{ inputs.host_timeout }}' "$W2" && grep -q 'final) host_timeout=1500' "$W1" && grep -q 'probe) host_timeout=90' "$W1" && grep -q 'smoke) host_timeout=240' "$W1" && ok "job limits: final 1500, probe 90, smoke 240 minutes" || fail "timeouts"
+grep -q 'timeout-minutes: ${{ inputs.host_timeout }}' "$W2" && grep -q 'final) host_timeout=1500' "$W1" && grep -q 'probe) host_timeout=90' "$W1" && grep -q 'smoke) host_timeout=240' "$W1" && grep -q 'supplementary) host_timeout=120 run_timeout=100' "$W1" && ok "job limits: final 1500, probe 90, smoke 240, supplementary 120 minutes" || fail "timeouts"
+grep -q 'IN_MODE" = supplementary' "$W1" && grep -q "inputs.mode == 'supplementary'" "$W2" && ok "supplementary: main only, and the build step runs for it" || fail "supplementary mode wiring"
 grep -q 'self-hosted, celeris-cluster' "$W2" && ok "host label [self-hosted, celeris-cluster, <host>]" || fail "labels"
 # actionlint, as lint.yml runs it (go tool with the CI tools module), else a binary on PATH
 if [ -x "$(command -v actionlint)" ]; then
