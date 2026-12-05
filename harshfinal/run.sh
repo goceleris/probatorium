@@ -36,7 +36,7 @@ WATCH=${HM_FIXTURE_WATCH_SECONDS:-60}
 MIN_VOID_GIB=${HM_VOID_FREE_GIB:-40}
 BUDGET_MIN=${HM_RUN_BUDGET_MIN:-0}
 L=$F/lanes
-[ "$mode" = smoke ] && L=$HF/smoke/lists
+[ "$mode" = smoke ] && L=$HF/diag/lists  # DIAGNOSTIC BRANCH ONLY (decides nothing): smoke runs the one diagnostic cell
 [ "$mode" = supplementary ] && L=$HF/supp/lists
 TOP=""
 ASM=(python3 "$FH/prefinal_results.py")
@@ -197,20 +197,16 @@ phases_final() {
     bash "$FH/run_final.sh" 2 "$R" && bash "$FH/run_final.sh" 3 "$R" && bash "$FH/run_final.sh" 4 "$R"
 }
 # The smoke runs the frozen runner on its own lists. The lane files, flags and worker counts are those of run_final.sh (tests/ compares them).
-phases_smoke() {
+phases_smoke() {  # DIAGNOSTIC BRANCH ONLY: one cell (diag/lists/laneKA.txt) on the instrumented amended binary, one worker
   local fresh="--fresh"
   if [ "${1:-}" = resume ]; then fresh=""; echo "SMOKE resumed $(date -u +%FT%TZ)" >>"$MARK"
   else
     [ -e "$MARK" ] && { echo "smoke refused: $MARK exists"; return 1; }
     [ -d "$R" ] && [ -n "$(ls -A "$R")" ] && { echo "smoke refused: $R is not empty"; return 1; }
-    echo "SMOKE phase 1 started $(date -u +%FT%TZ) results $R lists $L binaries bin-final* manifest sha256 $(hm_sha256 "$HF/MANIFEST-CLUSTER.sha256" | cut -d' ' -f1)" >"$MARK"
+    echo "SMOKE (diagnostic) phase 1 started $(date -u +%FT%TZ) results $R lists $L binaries bin-amended* manifest sha256 $(hm_sha256 "$HF/MANIFEST-CLUSTER.sha256" | cut -d' ' -f1)" >"$MARK"
   fi
-  run() { python3 "$FH/prefinal_run.py" final "$L" "$R" "$@"; }
   # shellcheck disable=SC2086  # $fresh is --fresh or nothing
-  run laneA.txt laneB.txt laneC.txt laneD.txt laneDR.txt laneDS.txt laneK1.txt laneK1R.txt laneK2.txt laneKA.txt laneKAR.txt laneKSTM.txt laneMC5M.txt laneSTM.txt --workers 2 $fresh --skip -pb- &&
-    run laneC.txt laneSTM.txt --workers 1 --only -pb- &&
-    run laneCTLKA.txt laneCTLD.txt --workers 2 &&
-    run laneKAH.txt --workers 2
+  python3 "$FH/prefinal_run.py" amended "$L" "$R" laneKA.txt --workers 1 $fresh
 }
 # The supplementary run: the lane files of supp/lists (the frozen names KAR, KA, KAH), the binary set bin-amended, two workers, one phase.
 phases_supp() {
@@ -359,7 +355,7 @@ else
 fi
 rounds=8; pause=${HM_LOOP_PAUSE:-900}
 [ "$mode" = smoke ] && { rounds=1; pause=0; }
-if [ -z "${HM_NO_LOOP:-}" ] && [ "$mode" != supplementary ] && [ -e "$MARK" ] && [ ! -e "$HM_OUT/STOP-REQUESTED" ] && [ ! -e "$HM_OUT/RUNNER-FAILED.txt" ]; then
+if [ -z "${HM_NO_LOOP:-}" ] && [ "$mode" != supplementary ] && [ "$mode" != smoke ] && [ -e "$MARK" ] && [ ! -e "$HM_OUT/STOP-REQUESTED" ] && [ ! -e "$HM_OUT/RUNNER-FAILED.txt" ]; then
   # from here the loop is the only one that builds the master table (and rewrites RERUN-ALONE.txt)
   touch "$HM_OUT/LOOP-RUNNING"
   while [ -d "$HM_OUT/assemble.lock" ]; do sleep 2; done

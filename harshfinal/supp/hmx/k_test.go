@@ -66,6 +66,15 @@ var kAfterRecorded = os.Getenv("HM_KAFTER_MODE") == "recorded"
 var kAfterImm = os.Getenv("HM_KAFTER_IMMEDIATE") == "1"
 var kConnLoss func(error) bool
 
+// DIAGNOSTIC (5 Dec 2026, branch only): one client->server read of a proxied connection.
+type kchunk struct {
+	t    time.Time
+	n    int
+	incr int
+}
+
+var diagOn = os.Getenv("HM_DIAG") == "1"
+
 type kconn struct {
 	c, s net.Conn
 	mu   sync.Mutex
@@ -75,6 +84,7 @@ type kconn struct {
 	fwd  atomic.Int64 // server->client bytes the proxy forwarded to the client since armHold (incl. released at kill)
 	heldN atomic.Int64 // server->client bytes the proxy held back
 	reqLog []byte      // client->server bytes since armHold (capped), to find which connection carried a call
+	chunks []kchunk    // DIAGNOSTIC: every client->server read since the arm: time, bytes, count of 'incr' in it
 	id   int
 	born time.Time
 	limit atomic.Int64 // when > 0: forward at most this many server->client bytes (since armLimits), then cut
@@ -132,6 +142,7 @@ func (p *kproxy) armImmediate(driver string, rst bool) {
 		kc.heldN.Store(0)
 		kc.mu.Lock()
 		kc.reqLog = kc.reqLog[:0]
+		kc.chunks = kc.chunks[:0]
 		kc.acc = kc.acc[:0]
 		kc.mu.Unlock()
 		kc.immRST.Store(rst)
@@ -168,6 +179,7 @@ func (p *kproxy) armHold() {
 		kc.heldN.Store(0)
 		kc.mu.Lock()
 		kc.reqLog = kc.reqLog[:0]
+		kc.chunks = kc.chunks[:0]
 		kc.mu.Unlock()
 		p.all = append(p.all, kc)
 	}
@@ -465,6 +477,9 @@ func (p *kproxy) serve() {
 					if len(kc.reqLog) < 64<<10 {
 						kc.reqLog = append(kc.reqLog, buf[:n]...)
 					}
+					if diagOn {
+						kc.chunks = append(kc.chunks, kchunk{time.Now(), n, bytes.Count(bytes.ToLower(buf[:n]), []byte("incr"))})
+					}
 					kc.mu.Unlock()
 					if _, werr := s.Write(buf[:n]); werr != nil {
 						break
@@ -579,6 +594,40 @@ func (p *kproxy) trace(marker string) (desc string, nconns int, anyFwd bool) {
 		}
 	}
 	return strings.Join(parts, " + "), nconns, anyFwd
+}
+
+// diagDump (DIAGNOSTIC, branch only, decides nothing): for one incr next call prints the first call's result and return time, the next call's result, and
+// every proxied connection that carried the marker or was accepted since the iteration started: accept time, and each read (time, bytes, incr count), all in
+// milliseconds since the release of the first calls.
+func (p *kproxy) diagDump(marker string, it, g int, startAt, firstRet time.Time, first, next kres, key string, before, after int, pass bool) {
+	ms := func(t time.Time) float64 { return float64(t.Sub(startAt).Microseconds()) / 1000 }
+	p.mu.Lock()
+	all := append([]*kconn(nil), p.all...)
+	p.mu.Unlock()
+	var parts []string
+	for _, kc := range all {
+		kc.mu.Lock()
+		has := strings.Contains(string(kc.reqLog), marker)
+		fresh := !kc.born.Before(startAt)
+		var cs []string
+		for _, c := range kc.chunks {
+			cs = append(cs, fmt.Sprintf("%.2f:%dB:incr%d", ms(c.t), c.n, c.incr))
+		}
+		kc.mu.Unlock()
+		if has || fresh {
+			parts = append(parts, fmt.Sprintf("conn#%d{marker=%v born=%.2f fwd=%dB reads=[%s]}", kc.id, has, ms(kc.born), kc.fwd.Load(), strings.Join(cs, " ")))
+		}
+	}
+	fe := "nil"
+	if first.err != nil {
+		fe = fmt.Sprintf("%q", first.err.Error())
+	}
+	ne := "nil"
+	if next.err != nil {
+		ne = fmt.Sprintf("%q", next.err.Error())
+	}
+	fmt.Printf("HMDIAG it=%d g=%d pass=%v first_err=%s first_val=%v first_ret_ms=%.2f next_err=%s next_val=%v key=%q before=%d after=%d conns: %s\n",
+		it, g, pass, fe, first.val, ms(firstRet), ne, next.val, key, before, after, strings.Join(parts, " "))
 }
 
 // kill closes every proxied connection. relMode: 0 release nothing, 1 release a random part of the held bytes,
@@ -782,6 +831,8 @@ func runK(t *testing.T, label string, px *kproxy, cases []kcase, iters int, warm
 				px.armHold()
 			}
 			start := make(chan struct{})
+			var startAt time.Time
+			firstRet := make([]time.Time, 8)
 			res := make([]kres, 8)
 			took := make([]time.Duration, 8)
 			var done sync.WaitGroup
@@ -800,12 +851,14 @@ func runK(t *testing.T, label string, px *kproxy, cases []kcase, iters int, warm
 					defer cancel()
 					t0 := time.Now()
 					res[g] = kc.call(ctx, g, it)
+					firstRet[g] = time.Now()
 					if ka := killedAt.Load(); ka != 0 {
 						took[g] = time.Duration(time.Now().UnixNano() - ka)
 					}
 					_ = t0
 				}(g)
 			}
+			startAt = time.Now()
 			close(start)
 			if kAfter && kAfterImm {
 				killedAt.Store(time.Now().UnixNano()) // nothing to kill: the proxy closes each connection when its reply is complete
@@ -979,6 +1032,9 @@ func runK(t *testing.T, label string, px *kproxy, cases []kcase, iters int, warm
 								}
 								kind, why := incrNextVerdict(r2.err, fmt.Sprint(r2.val), key, nafter > seenBefore[g])
 								detail := fmt.Sprintf("returned %v, key holds %q, request on %d conn(s) before, %d after: %s", r2.val, key, seenBefore[g], nafter, tr)
+								if diagOn {
+									px.diagDump(kc.tag(g, it), it, g, startAt, firstRet[g], res[g], r2, key, seenBefore[g], nafter, kind == incrNextPass)
+								}
 								if r2.bad != "" || (r2.ok && kc.retriable && kind == incrNextFail) {
 									st.wrong.Add(1)
 									st.sample(fmt.Sprintf("[%s it=%d g=%d next-call] stale or wrong result on the call after a close-after-completion: %s%s; %s", kc.name, it, g, r2.bad, detail, why))

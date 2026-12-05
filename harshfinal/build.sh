@@ -23,7 +23,7 @@ CTL_CA=12985d6372f9fadb1c12940f30f5a21970855a36
 CTL_D=a1154a6c998235d41d791be69731ab05e540e05c
 BINS=(bin-final/hm.test bin-final/hm-race.test bin-final-d/hm.test bin-final-d/hm-race.test bin-final-ctl-ca/hm.test bin-final-ctl-ca/hm-race.test bin-final-ctl-d/hm.test bin-final-ctl-d/hm-race.test)
 SUPP=""
-if [ "${HM_MODE:-}" = supplementary ]; then
+if [ "${HM_MODE:-}" = supplementary ] || [ "${HM_MODE:-}" = smoke ]; then  # DIAGNOSTIC BRANCH ONLY: smoke builds the amended (instrumented) set
   SUPP=1
   BINS=(bin-amended/hm.test bin-amended/hm-race.test bin-amended-d/hm.test bin-amended-d/hm-race.test)
 fi
