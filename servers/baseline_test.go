@@ -315,7 +315,7 @@ func TestBaselineRoutesMatchTheMainModule(t *testing.T) {
 		// inside a gc-option block: server.go has two (the env parse, the Config
 		// field), debugvars.go one (the /debug/vars keys), the rest none.
 		mainSrc := readFile(t, "celeris", f)
-		wantBlocks := map[string]int{"server.go": 2, "debugvars.go": 1}[f]
+		wantBlocks := map[string]int{"server.go": 3, "debugvars.go": 1}[f] // MCP99 lane (throwaway): server.go carries a third block, the start of the per-loop count log (loopconns.go)
 		if nb, ne := strings.Count(mainSrc, gcBegin), strings.Count(mainSrc, gcEnd); nb != wantBlocks || ne != wantBlocks {
 			t.Errorf("servers/celeris/%s has %d %q and %d %q markers, want %d of each", f, nb, gcBegin, ne, gcEnd, wantBlocks)
 		}

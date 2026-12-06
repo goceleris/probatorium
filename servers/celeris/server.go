@@ -164,6 +164,10 @@ func main() {
 	// adapter processes don't leak goroutines.
 	lifetime, cancelLifetime := context.WithCancel(context.Background())
 	defer cancelLifetime()
+	// gc-option:begin
+	// MCP99 lane (loopconns.go, off unless PROBATORIUM_CELERIS_LOOPCONNS=1): the per-loop connection counts of each measurement window, read from /proc, no engine change.
+	startLoopConns(lifetime, srv, *bind)
+	// gc-option:end
 
 	// Phase-2 routes: driver-backed (/db, /cache, /mc, /session), the four
 	// middleware chains (/chain/<stack>/{json,upload}), and the streaming
