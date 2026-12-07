@@ -78,6 +78,10 @@ var clientLoadTable = map[string]ClientLoad{
 	"ws-hub-broadcast-1024": LoadHeavy, // 961k | 324k frames/s read
 	"sse-fanout-1024":       LoadHeavy, // 997k | 872k events/s read
 
+	// YMIX lane rows (throwaway branch): two workloads at once, one of them ws-echo (heavy): heavy.
+	"ymix-ws-echo+get-simple":     LoadHeavy,
+	"ymix-ws-echo+driver-pg-read": LoadHeavy,
+
 	// not scheduled on the cluster today (no TLS terminator, -tls-terminator
 	// empty), so never measured: heavy until a run says otherwise.
 	"tls-get-json":          LoadHeavy,
