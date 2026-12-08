@@ -58,11 +58,15 @@ func parseInterrupts(r io.Reader) (ncpu int, rows []irqRow, err error) {
 		return 0, nil, fmt.Errorf("no CPU header in %q", sc.Text())
 	}
 	for sc.Scan() {
-		f := strings.Fields(sc.Text())
-		if len(f) == 0 || !strings.HasSuffix(f[0], ":") {
+		// The id ends at the first ':'. The kernel does not always put a space after it: on arm64 the IPI rows print
+		// "IPI1:%10u", so a 10-digit count on CPU0 is glued to the id ("IPI1:4273118906 3435887240 ..." on msr1).
+		id, rest, ok := strings.Cut(sc.Text(), ":")
+		id = strings.TrimSpace(id)
+		if !ok || id == "" || strings.ContainsAny(id, " \t") {
 			continue
 		}
-		row := irqRow{id: strings.TrimSuffix(f[0], ":")}
+		f := append([]string{id + ":"}, strings.Fields(rest)...)
+		row := irqRow{id: id}
 		i := 1
 		for ; i < len(f) && i <= ncpu; i++ {
 			v, perr := strconv.ParseUint(f[i], 10, 64)
