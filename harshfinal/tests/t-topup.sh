@@ -19,6 +19,13 @@ python3 "$TU/assemble.py" --selftest >"$T/asm-self.out" 2>&1 && ok "assemble.py 
 python3 "$TU/expand.py" topup "$TU/lists/msa2-server.runs.tsv" "$T/x-amd" >"$T/x-amd.out" 2>&1 && ok "38 repetitions expand from the amd64 list (27 runs)" || fail "expand amd64: $(cat "$T/x-amd.out")"
 [ "$(grep -c . "$T"/x-amd/EXPANDED.tsv)" = 38 ] || fail "amd64 expansion count"
 python3 "$TU/expand.py" topup "$TU/lists/msr1.runs.tsv" "$T/x-arm" >/dev/null 2>&1 && [ "$(grep -c . "$T"/x-arm/EXPANDED.tsv)" = 24 ] && ok "24 repetitions expand from the arm64 list (17 runs)" || fail "arm64 expansion"
+for nl in started-server:96:dd86904dbf4f659e4e9d6417a264d1aa4890e726b475940997e7b2a3ca6d4611 routed-requests:74:a59103632b0240a838a43d8129da0e2460dd8906b2a6256148c7d72ae0a0dde9; do
+  IFS=: read -r n c h <<<"$nl"
+  [ "$(cd "$TU" && sha lists/$n.runs.tsv | cut -d' ' -f1)" = "$h" ] && ok "lists/$n.runs.tsv is the file of the pull request (sha256 ${h:0:4}...${h: -4})" || fail "$n list hash"
+  python3 "$TU/expand.py" topup "$TU/lists/$n.runs.tsv" "$T/x-$n" >/dev/null 2>&1 && [ "$(grep -c . "$T/x-$n/EXPANDED.tsv")" = "$c" ] && ok "$n.runs.tsv expands to $c repetitions, one per run, every line one frozen lane line" || fail "$n expansion"
+done
+awk -F'\t' 'NR == 1 { print; next } { split($5, a, " "); if (a[3] !~ /^TestK/) print }' "$TU/lists/started-server.runs.tsv" | cmp -s - "$TU/lists/routed-requests.runs.tsv" && ok "routed-requests.runs.tsv is started-server.runs.tsv without its K-lane runs (no HTTP request)" || fail "routed list is not the started-server list without K runs"
+! cut -f1 "$TU/lists/started-server.runs.tsv" "$TU/lists/routed-requests.runs.tsv" | grep -q '^ctl-' && ok "no control run in the named lists" || fail "a control run in a named list"
 python3 "$TU/expand.py" ctlrerun "$T/x-ctl" >/dev/null 2>&1 && [ "$(grep -c . "$T"/x-ctl/laneCTLKA.txt)" = 5 ] && ok "ctlrerun expands the five ctl-ca lines of laneCTLKA.txt" || fail "ctlrerun expansion"
 python3 - "$TU" "$F/lanes" "$T/x-amd" "$T/x-arm" "$T/x-ctl" <<'PY' && ok "every list line is ONE frozen lane line byte for byte; each repetition line is that line with only the name changed; counts and names are as the list says; the lane files keep the FINAL's names" || fail "list/frozen line check (python above)"
 import sys, os, glob
@@ -55,7 +62,7 @@ awk '/^        id: plan$/ { f = 1 } f && /^        run: \|$/ { g = 1; next } g {
 msha=$(cd "$REPO" && sha harshfinal/MANIFEST-CLUSTER.sha256 | cut -d' ' -f1)
 plan() {  # mode host ref -> exit status; the outputs in $T/plan.out
   : >"$T/plan.out"
-  (cd "$REPO" && env IN_SHA=$SHA IN_HOST="$2" IN_MODE="$1" IN_MANIFEST=$msha IN_REASON="a test" REF="$3" DEFAULT_BRANCH=main GITHUB_OUTPUT="$T/plan.out" GITHUB_STEP_SUMMARY="$T/plan.sum" bash "$T/plan.sh" >"$T/plan.log" 2>&1)
+  (cd "$REPO" && env IN_SHA=$SHA IN_HOST="$2" IN_MODE="$1" IN_MANIFEST=$msha IN_REASON="a test" IN_TOPUP_LIST="${4:-}" TMPDIR="$T" REF="$3" DEFAULT_BRANCH=main GITHUB_OUTPUT="$T/plan.out" GITHUB_STEP_SUMMARY="$T/plan.sum" bash "$T/plan.sh" >"$T/plan.log" 2>&1)
 }
 plan topup both refs/heads/main && ok "plan: topup for both hosts from main is accepted" || { fail "plan topup both"; tail -3 "$T/plan.log"; }
 grep -q '^host_timeout=440$' "$T/plan.out" && grep -q '^run_timeout=360$' "$T/plan.out" && ok "plan: topup gets a host limit of 440 minutes and a run limit of 360 (the amd64 cells are about 184 minutes of box time at two workers)" || fail "topup limits: $(cat "$T/plan.out")"
@@ -67,6 +74,16 @@ for m in topup ctlrerun; do
   plan $m msa2-server refs/heads/feat/x && fail "plan accepted $m from a branch" || { grep -q 'dispatched from main only' "$T/plan.log" && ok "plan: $m from a branch is refused"; } || fail "$m from a branch refused for another reason"
 done
 plan topup msr1 refs/heads/main && ok "plan: topup for msr1 alone is accepted" || fail "plan topup msr1"
+grep -q '^topup_list=$' "$T/plan.out" && grep -q '^host_timeout=440$' "$T/plan.out" && ok "plan: without topup_list the output names no list and the limits stay 440 / 360 (each host runs its own list)" || fail "empty topup_list: $(cat "$T/plan.out")"
+for n in started-server routed-requests; do
+  plan topup both refs/heads/main $n.runs.tsv && grep -q "^topup_list=$n.runs.tsv$" "$T/plan.out" && grep -q '^host_timeout=800$' "$T/plan.out" && grep -q '^run_timeout=720$' "$T/plan.out" && ok "plan: topup_list=$n.runs.tsv is accepted for both hosts, passed on, with the limits 800 / 720 minutes" || { fail "plan topup_list $n: $(cat "$T/plan.out")"; tail -3 "$T/plan.log"; }
+done
+plan final both refs/heads/main started-server.runs.tsv && fail "plan accepted topup_list with mode final" || { grep -q 'topup_list is for mode topup only' "$T/plan.log" && ok "plan: topup_list with another mode is refused"; } || fail "topup_list with final refused for another reason: $(tail -2 "$T/plan.log")"
+for bad in ../lists/msr1.runs.tsv lists/msr1.runs.tsv msr1.tsv .runs.tsv 'started-server.runs.tsv x' MSR1.runs.tsv; do
+  plan topup both refs/heads/main "$bad" && fail "plan accepted topup_list=$bad" || { grep -q 'topup_list must be the file name of a list' "$T/plan.log" || fail "topup_list=$bad refused for another reason: $(tail -1 "$T/plan.log")"; }
+done
+ok "plan: a topup_list that is not a plain file name ending in .runs.tsv (a path, .., another suffix, capitals, a space) is refused"
+plan topup both refs/heads/main missing.runs.tsv && fail "plan accepted a missing list" || { grep -q 'there is no list harshfinal/topup/lists/missing.runs.tsv' "$T/plan.log" && ok "plan: a topup_list that does not exist is refused"; } || fail "missing list refused for another reason: $(tail -1 "$T/plan.log")"
 plan supplement both refs/heads/main && fail "plan accepted an unknown mode" || ok "plan: an unknown mode is still refused"
 grep -q 'options: \[probe, smoke, final, rerun, supplementary, topup, ctlrerun\]' "$W1" && ok "the dispatch options carry topup and ctlrerun" || fail "dispatch options"
 
@@ -86,7 +103,7 @@ topup_run() {  # tag mode host arch [harshfinal dir] -> $W/{rc,R,OUT,RD}
     export HM_SHA=$SHA HM_HOST=$host HM_ARCH=$arch GITHUB_STEP_SUMMARY=$W/summary HM_TAG=$tag
     mkdir -p "$HM_S/bin-final"
     PATH="$W/nodocker:$PATH" bash "$hf/run.sh" "$mode" >"$W/run.out" 2>&1; echo $? >"$W/rc"
-    echo "$HM_R" >"$W/R"; echo "$HM_OUT" >"$W/OUT"; echo "$HM_RUN_DIR" >"$W/RD"; echo "$HM_BASE" >"$W/BASE"
+    echo "${HM_TOPUP_LIST:-}" >"$W/TL"; echo "$HM_R" >"$W/R"; echo "$HM_OUT" >"$W/OUT"; echo "$HM_RUN_DIR" >"$W/RD"; echo "$HM_BASE" >"$W/BASE"
   )
 }
 for host in msa2-server msr1; do
@@ -142,6 +159,12 @@ grep -q 'CTLRERUN phase 1 started' "$R.FINAL-RUN.txt" && ok "ctlrerun: the run m
 # refusals
 topup_run cr2 ctlrerun msr1 arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'ctlrerun runs on msa2-server (amd64) only' "$W/run.out" && [ ! -e "$(cat "$W/R")" ] && ok "run.sh ctlrerun refuses host msr1 before any cell" || fail "ctlrerun msr1 not refused: $(tail -2 "$W/run.out")"
 topup_run cr3 ctlrerun msa2-server arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'ctlrerun runs on msa2-server (amd64) only' "$W/run.out" && ok "run.sh ctlrerun refuses an arm64 host named msa2-server" || fail "ctlrerun arch not refused"
+HM_TOPUP_LIST=started-server.runs.tsv topup_run tn topup msa2-server amd64
+OUT=$(cat "$W/OUT")
+[ "$(cat "$W/TL")" = started-server.runs.tsv ] && [ "$(grep -c . "$OUT/TOPUP-EXPANDED.tsv" 2>/dev/null)" = 96 ] && cmp -s "$OUT/TOPUP-LIST.tsv" "$TU/lists/started-server.runs.tsv" && grep -q '  harshfinal/topup/lists/started-server.runs.tsv$' "$OUT/TOPUP-LIST.sha256" && ok "run.sh topup with HM_TOPUP_LIST=started-server.runs.tsv: the named list ran on msa2-server (96 repetitions), and it and its hash are in the output" || fail "named list: $(tail -3 "$W/run.out")"
+[ "$(cat "$W/rc")" = 0 ] && [ "$(grep -l -x 'rc=0' "$(cat "$W/R")"/*.log 2>/dev/null | wc -l | tr -d ' ')" = 96 ] && ok "run.sh topup with the named list exits 0 after 96 repetition cells" || fail "named list run: exit $(cat "$W/rc")"
+HM_TOPUP_LIST=../lists/msr1.runs.tsv topup_run tn2 topup msr1 arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'HM_TOPUP_LIST must be the file name of a list' "$W/run.out" && [ ! -e "$(cat "$W/R")" ] && ok "run.sh topup refuses an HM_TOPUP_LIST that is a path, before any cell" || fail "path not refused: $(tail -2 "$W/run.out")"
+HM_TOPUP_LIST=missing.runs.tsv topup_run tn3 topup msr1 arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'there is no list' "$W/run.out" && ok "run.sh topup refuses an HM_TOPUP_LIST that does not exist" || fail "missing named list not refused: $(tail -2 "$W/run.out")"
 topup_run tb topup bogus amd64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'has no list for host bogus' "$W/run.out" && [ ! -e "$(cat "$W/R")" ] && ok "run.sh topup refuses a host without a list" || fail "topup bogus host: $(tail -2 "$W/run.out")"
 # a list that is not the manifest's: a copy of harshfinal with one repetition added
 mkdir -p "$T/hfcopy"; cp -R "$HF" "$T/hfcopy/harshfinal"

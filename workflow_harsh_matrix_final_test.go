@@ -54,7 +54,7 @@ func TestHarshMatrixFinalOnlyRunsWhenDispatched(t *testing.T) {
 			t.Error("a schedule or a pull request trigger")
 		}
 	}
-	// the dispatch inputs are exactly the five of the plan
+	// the dispatch inputs are exactly the five of the plan and the top-up's optional list
 	blk := regexp.MustCompile(`(?ms)^    inputs:\n(.*?)^permissions:`).FindStringSubmatch(caller)
 	if blk == nil {
 		t.Fatal("no inputs block")
@@ -63,7 +63,7 @@ func TestHarshMatrixFinalOnlyRunsWhenDispatched(t *testing.T) {
 	for _, m := range regexp.MustCompile(`(?m)^      ([a-z_0-9]+):\n`).FindAllStringSubmatch(blk[1], -1) {
 		names = append(names, m[1])
 	}
-	if want := []string{"celeris_sha", "host", "mode", "manifest_sha256", "reason"}; !slices.Equal(names, want) {
+	if want := []string{"celeris_sha", "host", "mode", "manifest_sha256", "reason", "topup_list"}; !slices.Equal(names, want) {
 		t.Errorf("inputs = %v, want %v", names, want)
 	}
 	if !strings.Contains(caller, "options: [probe, smoke, final, rerun, supplementary, topup, ctlrerun]") || !strings.Contains(caller, "options: [msa2-server, msr1, both]") {
@@ -179,7 +179,8 @@ func TestHarshMatrixFinalSecretsStayOffTheHosts(t *testing.T) {
 func TestHarshMatrixFinalHostJobStaysWithinItsLimitsAndAlwaysUploads(t *testing.T) {
 	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
 	plan := jobSection(t, caller, "plan")
-	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1500 run_timeout=1420", "rerun) host_timeout=600 run_timeout=540", "supplementary) host_timeout=120 run_timeout=100", "topup) host_timeout=440 run_timeout=360", "ctlrerun) host_timeout=120 run_timeout=75"} {
+	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1500 run_timeout=1420", "rerun) host_timeout=600 run_timeout=540", "supplementary) host_timeout=120 run_timeout=100", "topup) host_timeout=440 run_timeout=360", "ctlrerun) host_timeout=120 run_timeout=75",
+		`if [ "$IN_MODE" = topup ] && [ -n "$IN_TOPUP_LIST" ]; then host_timeout=800 run_timeout=720; fi`} {
 		if !strings.Contains(plan, want) {
 			t.Errorf("the plan lacks the limits %q", want)
 		}
@@ -363,7 +364,8 @@ func TestHarshMatrixFinalSupplementary(t *testing.T) {
 }
 
 // The top-up and the control re-run (harshfinal/topup, modes topup and ctlrerun): the lists are the declared files, each line one frozen lane line, the expander and the
-// round-by-round assembler have their selftests, the control re-run is refused for any host but msa2-server, and the build step runs for both modes.
+// round-by-round assembler have their selftests, the control re-run is refused for any host but msa2-server, and the build step runs for both modes; the two named
+// lists of the dispatch input topup_list are the files of the pull request, and the input is checked by the plan and handed to run.sh.
 func TestHarshMatrixFinalTopup(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bash")
@@ -388,10 +390,72 @@ func TestHarshMatrixFinalTopup(t *testing.T) {
 			t.Errorf("%s has sha256 %s, the declaration says %s", list, got, want)
 		}
 	}
+	// the two named lists (dispatch input topup_list): their hashes, their sizes (every line one frozen lane line, by the expander), and the 74 routed runs are
+	// exactly the lines of the 96 started-server runs that are not K-lane tests
+	named := map[string]struct {
+		sum  string
+		runs int
+	}{
+		"harshfinal/topup/lists/started-server.runs.tsv":  {"dd86904dbf4f659e4e9d6417a264d1aa4890e726b475940997e7b2a3ca6d4611", 96},
+		"harshfinal/topup/lists/routed-requests.runs.tsv": {"a59103632b0240a838a43d8129da0e2460dd8906b2a6256148c7d72ae0a0dde9", 74},
+	}
+	for list, want := range named {
+		b, err := os.ReadFile(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(b)
+		if got := hex.EncodeToString(sum[:]); got != want.sum {
+			t.Errorf("%s has sha256 %s, want %s", list, got, want.sum)
+		}
+		out := filepath.Join(t.TempDir(), "lanes")
+		cmd := exec.Command("python3", "-I", "harshfinal/topup/expand.py", "topup", list, out)
+		if o, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("expand.py topup %s: %v\n%s", list, err, o)
+		}
+		exp, err := os.ReadFile(filepath.Join(out, "EXPANDED.tsv"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(string(exp), "\n"); got != want.runs {
+			t.Errorf("%s expands to %d repetitions, want %d (one per run)", list, got, want.runs)
+		}
+	}
+	started, _ := os.ReadFile("harshfinal/topup/lists/started-server.runs.tsv")
+	routed, _ := os.ReadFile("harshfinal/topup/lists/routed-requests.runs.tsv")
+	var keep []string
+	for i, l := range strings.Split(strings.TrimSuffix(string(started), "\n"), "\n") {
+		if c := strings.Split(l, "\t"); i == 0 || (len(c) == 6 && !strings.HasPrefix(strings.Fields(c[4])[2], "TestK")) {
+			keep = append(keep, l)
+		}
+	}
+	if strings.Join(keep, "\n")+"\n" != string(routed) {
+		t.Error("routed-requests.runs.tsv is not the started-server list without its K-lane runs")
+	}
 	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
 	plan := jobSection(t, caller, "plan")
 	if !strings.Contains(plan, `[ "$IN_MODE" = ctlrerun ] && [ "$IN_HOST" != msa2-server ]`) {
 		t.Error("the plan does not refuse a control re-run for a host but msa2-server")
+	}
+	for _, want := range []string{
+		"IN_TOPUP_LIST: ${{ inputs.topup_list }}",
+		`[ "$IN_MODE" = topup ] || { echo "::error::topup_list is for mode topup only`,
+		`[[ "$IN_TOPUP_LIST" =~ ^[a-z0-9][a-z0-9-]*\.runs\.tsv$ ]]`,
+		`python3 -I harshfinal/topup/expand.py topup "$tl"`,
+		`echo "topup_list=$IN_TOPUP_LIST"`,
+	} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("the plan lacks %q", want)
+		}
+	}
+	if !strings.Contains(jobSection(t, caller, "cluster"), "topup_list: ${{ needs.plan.outputs.topup_list }}") {
+		t.Error("the caller does not pass the plan's topup_list to the cluster half")
+	}
+	if !strings.Contains(jobSection(t, called, "host"), "HM_TOPUP_LIST: ${{ inputs.topup_list }}") {
+		t.Error("the host job does not hand topup_list to run.sh as HM_TOPUP_LIST")
+	}
+	if rs, err := os.ReadFile("harshfinal/run.sh"); err != nil || !strings.Contains(string(rs), `local name=${HM_TOPUP_LIST:-$HM_HOST.runs.tsv}`) {
+		t.Error("run.sh does not take its top-up list from HM_TOPUP_LIST")
 	}
 	if !strings.Contains(jobSection(t, called, "host"), "inputs.mode == 'topup' || inputs.mode == 'ctlrerun'") {
 		t.Error("the host job does not build the test binaries for the top-up and the control re-run")

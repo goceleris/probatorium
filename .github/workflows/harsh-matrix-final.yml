@@ -14,6 +14,10 @@ name: Harsh Matrix Final
 #   mode=supplementary  the twelve close-after cells that carry the incr kind, with the amended next-call check of harshfinal/supp (about 0.5 h of cells; the job limit is 2 h).
 #   mode=topup  the repeated runs of the cells listed in harshfinal/topup/lists/<host>.runs.tsv, the FINAL's frozen command lines, as the cells <run>-t<k> of a new results directory
 #               (arm64 about 1.0 h, amd64 about 3.1 h of cells; the job limit is 7.3 h, set for amd64, host=both runs both hosts in one dispatch).
+#               With topup_list=<file> the same mode runs the named list of harshfinal/topup/lists instead, on every planned host (started-server.runs.tsv:
+#               the 96 runs that start a celeris server, about 8.4 h measured; routed-requests.runs.tsv: the 74 of them whose calls are HTTP requests through the
+#               router). The job limit is then 13.3 h (run step 12 h).
+#   -f topup_list=<file name>  only with mode=topup: a file of harshfinal/topup/lists (see above); empty = the host's own <host>.runs.tsv.
 #   mode=ctlrerun  the one re-run of the five ctl-ca cells of the FINAL, host=msa2-server only (about 25 minutes; the job limit is 2 h).
 #
 # Job graph:  plan -> cluster-guard -> cluster (bootstrap -> host -> teardown) -> summary
@@ -42,7 +46,7 @@ on:
         options: [msa2-server, msr1, both]
         required: true
       mode:
-        description: "probe: host facts only. smoke: a few cells of every lane. final: the whole test suite and the re-runs. rerun: only the re-run rounds of the newest final run of this commit. supplementary: the twelve close-after cells that carry the incr kind, with the amended next-call check (harshfinal/supp). topup: the repeated runs of the cells of harshfinal/topup/lists, as the cells <run>-t<k> of a new results directory. ctlrerun: the one re-run of the five ctl-ca cells (host msa2-server only)."
+        description: "probe: host facts only. smoke: a few cells of every lane. final: the whole test suite and the re-runs. rerun: only the re-run rounds of the newest final run of this commit. supplementary: the twelve close-after cells that carry the incr kind, with the amended next-call check (harshfinal/supp). topup: the repeated runs of the cells of a list in harshfinal/topup/lists (the host's own, or topup_list), as the cells <run>-t<k> of a new results directory. ctlrerun: the one re-run of the five ctl-ca cells (host msa2-server only)."
         type: choice
         options: [probe, smoke, final, rerun, supplementary, topup, ctlrerun]
         required: true
@@ -54,6 +58,11 @@ on:
         description: "Why (one line, up to 200 characters). Recorded in the step summary."
         type: string
         required: true
+      topup_list:
+        description: "mode topup only: the file name of a list in harshfinal/topup/lists (for example started-server.runs.tsv), run on every planned host. Empty: each host runs its own <host>.runs.tsv."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -68,6 +77,7 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       host_timeout: ${{ steps.plan.outputs.host_timeout }}
       run_timeout: ${{ steps.plan.outputs.run_timeout }}
+      topup_list: ${{ steps.plan.outputs.topup_list }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,6 +95,7 @@ jobs:
           IN_MODE: ${{ inputs.mode }}
           IN_MANIFEST: ${{ inputs.manifest_sha256 }}
           IN_REASON: ${{ inputs.reason }}
+          IN_TOPUP_LIST: ${{ inputs.topup_list }}
           REF: ${{ github.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -127,6 +138,17 @@ jobs:
               [ -s "harshfinal/topup/FINAL-BINARIES-$a.sha256" ] || { echo "::error::mode $IN_MODE needs harshfinal/topup/FINAL-BINARIES-$a.sha256"; exit 1; }
             done
           fi
+          # topup_list: a file name (no path) of a list in harshfinal/topup/lists, for mode topup only; the file exists there (a plain file, listed in the manifest
+          # checked above), has the fixed header, and every line expands (topup/expand.py: frozen lane lines byte for byte). run.sh checks it again on the host.
+          if [ -n "$IN_TOPUP_LIST" ]; then
+            [ "$IN_MODE" = topup ] || { echo "::error::topup_list is for mode topup only (got mode $IN_MODE)"; exit 1; }
+            [[ "$IN_TOPUP_LIST" =~ ^[a-z0-9][a-z0-9-]*\.runs\.tsv$ ]] || { echo "::error::topup_list must be the file name of a list in harshfinal/topup/lists (lowercase letters, digits and dashes, ending in .runs.tsv), got: $IN_TOPUP_LIST"; exit 1; }
+            tl=harshfinal/topup/lists/$IN_TOPUP_LIST
+            { [ -f "$tl" ] && [ ! -L "$tl" ]; } || { echo "::error::topup_list: there is no list $tl"; exit 1; }
+            [ "$(head -n 1 "$tl")" = "$(printf 'run\tbuild\textra_reps\tbox_s\tcommand_from_one_file\tcovered_rows')" ] || { echo "::error::topup_list: $tl does not start with the fixed header line"; exit 1; }
+            tx=$(mktemp -d)
+            python3 -I harshfinal/topup/expand.py topup "$tl" "$tx/lanes" || { echo "::error::topup_list: $tl does not expand (topup/expand.py)"; exit 1; }
+          fi
           # the job limits (minutes): the run step ends well before the job, so the upload still has time
           case "$IN_MODE" in
             probe) host_timeout=90 run_timeout=60 ;;
@@ -137,17 +159,23 @@ jobs:
             topup) host_timeout=440 run_timeout=360 ;;
             ctlrerun) host_timeout=120 run_timeout=75 ;;
           esac
+          # a named top-up list: the limits of the longer of the two lists (started-server.runs.tsv, 96 runs). Its runs took 9.12 cell-hours of 24.79 on msa2-server
+          # in the FINAL (run 47277496272), i.e. 8.4 h of that run's 22 h 54 min (msr1: 8.3 h). Run step 720 minutes = 506 measured plus a margin of about 40 percent;
+          # the job 80 minutes more, as for the other long modes (checkout, images, databases, build, upload).
+          if [ "$IN_MODE" = topup ] && [ -n "$IN_TOPUP_LIST" ]; then host_timeout=800 run_timeout=720; fi
           {
             echo "matrix=$matrix"
             echo "mode=$IN_MODE"
             echo "host_timeout=$host_timeout"
             echo "run_timeout=$run_timeout"
+            echo "topup_list=$IN_TOPUP_LIST"
           } >>"$GITHUB_OUTPUT"
           {
             echo "### Harsh final run: $IN_MODE on $IN_HOST"
             echo "- reason: $IN_REASON"
             echo "- celeris \`$IN_SHA\`, manifest \`$IN_MANIFEST\`"
             echo "- host job limit $host_timeout minutes, run step $run_timeout minutes"
+            [ "$IN_MODE" != topup ] || echo "- top-up list: ${IN_TOPUP_LIST:-the list of each host, <host>.runs.tsv}"
           } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
       # Every commit the cluster runs is proven reachable from a goceleris/celeris branch or tag (as celeris-stress does): the commit under test and the
       # two control commits the control builds use (12985d6, a1154a6; harshfinal/build.sh). One step each, so a failure names the commit. A probe builds
@@ -239,6 +267,7 @@ jobs:
       manifest_sha256: ${{ inputs.manifest_sha256 }}
       host_timeout: ${{ fromJSON(needs.plan.outputs.host_timeout) }}
       run_timeout: ${{ fromJSON(needs.plan.outputs.run_timeout) }}
+      topup_list: ${{ needs.plan.outputs.topup_list }}
       guard_checked_at: ${{ needs.cluster-guard.outputs.checked_at }}
     secrets:
       TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
