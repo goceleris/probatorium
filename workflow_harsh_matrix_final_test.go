@@ -180,7 +180,7 @@ func TestHarshMatrixFinalHostJobStaysWithinItsLimitsAndAlwaysUploads(t *testing.
 	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
 	plan := jobSection(t, caller, "plan")
 	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1500 run_timeout=1420", "rerun) host_timeout=600 run_timeout=540", "supplementary) host_timeout=120 run_timeout=100", "topup) host_timeout=440 run_timeout=360", "ctlrerun) host_timeout=120 run_timeout=75",
-		`if [ "$IN_MODE" = topup ] && [ -n "$IN_TOPUP_LIST" ]; then host_timeout=800 run_timeout=720; fi`} {
+		`if [ "$IN_MODE" = topup ] && [ -n "$IN_TOPUP_LIST" ]; then host_timeout=830 run_timeout=750; fi`} {
 		if !strings.Contains(plan, want) {
 			t.Errorf("the plan lacks the limits %q", want)
 		}
@@ -390,14 +390,14 @@ func TestHarshMatrixFinalTopup(t *testing.T) {
 			t.Errorf("%s has sha256 %s, the declaration says %s", list, got, want)
 		}
 	}
-	// the two named lists (dispatch input topup_list): their hashes, their sizes (every line one frozen lane line, by the expander), and the 74 routed runs are
-	// exactly the lines of the 96 started-server runs that are not K-lane tests
+	// the two named lists (dispatch input topup_list): their hashes, their sizes (every line one frozen lane line, by the expander), each carries the control runs
+	// its close-after and D-shape runs are read against (expand.py controls), and the routed list is exactly the started-server list without its K-lane tests
 	named := map[string]struct {
 		sum  string
 		runs int
 	}{
-		"harshfinal/topup/lists/started-server.runs.tsv":  {"dd86904dbf4f659e4e9d6417a264d1aa4890e726b475940997e7b2a3ca6d4611", 96},
-		"harshfinal/topup/lists/routed-requests.runs.tsv": {"a59103632b0240a838a43d8129da0e2460dd8906b2a6256148c7d72ae0a0dde9", 74},
+		"harshfinal/topup/lists/started-server.runs.tsv":  {"05953a27a4597f35c7507632bfc60bba4123e90a58431f2b220498e4ec77b21b", 105},
+		"harshfinal/topup/lists/routed-requests.runs.tsv": {"a143451a258650b1a620643dcbb8b12c23621477739782aea18a66a7a36ebdfd", 78},
 	}
 	for list, want := range named {
 		b, err := os.ReadFile(list)
@@ -419,6 +419,30 @@ func TestHarshMatrixFinalTopup(t *testing.T) {
 		}
 		if got := strings.Count(string(exp), "\n"); got != want.runs {
 			t.Errorf("%s expands to %d repetitions, want %d (one per run)", list, got, want.runs)
+		}
+		if o, err := exec.Command("python3", "-I", "harshfinal/topup/expand.py", "controls", list).CombinedOutput(); err != nil {
+			t.Errorf("%s does not carry its control runs: %v\n%s", list, err, o)
+		}
+		// the guard: the same list without any one of its control runs is refused
+		b = []byte(strings.TrimSuffix(string(b), "\n"))
+		lines := strings.Split(string(b), "\n")
+		nctl := 0
+		for i, l := range lines {
+			if !strings.HasPrefix(l, "ctl-") {
+				continue
+			}
+			nctl++
+			cut := filepath.Join(t.TempDir(), "cut.runs.tsv")
+			if err := os.WriteFile(cut, []byte(strings.Join(slices.Concat(lines[:i:i], lines[i+1:]), "\n")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			o, err := exec.Command("python3", "-I", "harshfinal/topup/expand.py", "controls", cut).CombinedOutput()
+			if err == nil || !strings.Contains(string(o), strings.Fields(l)[0]) {
+				t.Errorf("%s without %s was not refused by the control guard: %v\n%s", list, strings.Fields(l)[0], err, o)
+			}
+		}
+		if nctl == 0 {
+			t.Errorf("%s carries no control run", list)
 		}
 	}
 	started, _ := os.ReadFile("harshfinal/topup/lists/started-server.runs.tsv")
@@ -442,6 +466,7 @@ func TestHarshMatrixFinalTopup(t *testing.T) {
 		`[ "$IN_MODE" = topup ] || { echo "::error::topup_list is for mode topup only`,
 		`[[ "$IN_TOPUP_LIST" =~ ^[a-z0-9][a-z0-9-]*\.runs\.tsv$ ]]`,
 		`python3 -I harshfinal/topup/expand.py topup "$tl"`,
+		`python3 -I harshfinal/topup/expand.py controls "$tl"`,
 		`echo "topup_list=$IN_TOPUP_LIST"`,
 	} {
 		if !strings.Contains(plan, want) {
@@ -454,8 +479,8 @@ func TestHarshMatrixFinalTopup(t *testing.T) {
 	if !strings.Contains(jobSection(t, called, "host"), "HM_TOPUP_LIST: ${{ inputs.topup_list }}") {
 		t.Error("the host job does not hand topup_list to run.sh as HM_TOPUP_LIST")
 	}
-	if rs, err := os.ReadFile("harshfinal/run.sh"); err != nil || !strings.Contains(string(rs), `local name=${HM_TOPUP_LIST:-$HM_HOST.runs.tsv}`) {
-		t.Error("run.sh does not take its top-up list from HM_TOPUP_LIST")
+	if rs, err := os.ReadFile("harshfinal/run.sh"); err != nil || !strings.Contains(string(rs), `local name=${HM_TOPUP_LIST:-$HM_HOST.runs.tsv}`) || !strings.Contains(string(rs), `python3 "$HF/topup/expand.py" controls "$list"`) {
+		t.Error("run.sh does not take its top-up list from HM_TOPUP_LIST, or does not check its control runs")
 	}
 	if !strings.Contains(jobSection(t, called, "host"), "inputs.mode == 'topup' || inputs.mode == 'ctlrerun'") {
 		t.Error("the host job does not build the test binaries for the top-up and the control re-run")

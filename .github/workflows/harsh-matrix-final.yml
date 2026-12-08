@@ -15,8 +15,8 @@ name: Harsh Matrix Final
 #   mode=topup  the repeated runs of the cells listed in harshfinal/topup/lists/<host>.runs.tsv, the FINAL's frozen command lines, as the cells <run>-t<k> of a new results directory
 #               (arm64 about 1.0 h, amd64 about 3.1 h of cells; the job limit is 7.3 h, set for amd64, host=both runs both hosts in one dispatch).
 #               With topup_list=<file> the same mode runs the named list of harshfinal/topup/lists instead, on every planned host (started-server.runs.tsv:
-#               the 96 runs that start a celeris server, about 8.4 h measured; routed-requests.runs.tsv: the 74 of them whose calls are HTTP requests through the
-#               router). The job limit is then 13.3 h (run step 12 h).
+#               the 96 runs that start a celeris server and their 9 control runs, about 8.8 h measured; routed-requests.runs.tsv: the 74 of them whose calls are
+#               HTTP requests through the router and their 4 control runs). The job limit is then 13.8 h (run step 12.5 h).
 #   -f topup_list=<file name>  only with mode=topup: a file of harshfinal/topup/lists (see above); empty = the host's own <host>.runs.tsv.
 #   mode=ctlrerun  the one re-run of the five ctl-ca cells of the FINAL, host=msa2-server only (about 25 minutes; the job limit is 2 h).
 #
@@ -139,7 +139,9 @@ jobs:
             done
           fi
           # topup_list: a file name (no path) of a list in harshfinal/topup/lists, for mode topup only; the file exists there (a plain file, listed in the manifest
-          # checked above), has the fixed header, and every line expands (topup/expand.py: frozen lane lines byte for byte). run.sh checks it again on the host.
+          # checked above), has the fixed header, every line expands (topup/expand.py: frozen lane lines byte for byte), and a list with close-after or D-shape runs
+          # (lanes KA, KAR, KAH, DS, DR) carries every run of the control lane they are read against (CTLKA, CTLD; the pairs as the frozen definition states them).
+          # run.sh checks it again on the host.
           if [ -n "$IN_TOPUP_LIST" ]; then
             [ "$IN_MODE" = topup ] || { echo "::error::topup_list is for mode topup only (got mode $IN_MODE)"; exit 1; }
             [[ "$IN_TOPUP_LIST" =~ ^[a-z0-9][a-z0-9-]*\.runs\.tsv$ ]] || { echo "::error::topup_list must be the file name of a list in harshfinal/topup/lists (lowercase letters, digits and dashes, ending in .runs.tsv), got: $IN_TOPUP_LIST"; exit 1; }
@@ -148,6 +150,7 @@ jobs:
             [ "$(head -n 1 "$tl")" = "$(printf 'run\tbuild\textra_reps\tbox_s\tcommand_from_one_file\tcovered_rows')" ] || { echo "::error::topup_list: $tl does not start with the fixed header line"; exit 1; }
             tx=$(mktemp -d)
             python3 -I harshfinal/topup/expand.py topup "$tl" "$tx/lanes" || { echo "::error::topup_list: $tl does not expand (topup/expand.py)"; exit 1; }
+            python3 -I harshfinal/topup/expand.py controls "$tl" || { echo "::error::topup_list: $tl holds close-after or D-shape runs without their control runs"; exit 1; }
           fi
           # the job limits (minutes): the run step ends well before the job, so the upload still has time
           case "$IN_MODE" in
@@ -159,10 +162,10 @@ jobs:
             topup) host_timeout=440 run_timeout=360 ;;
             ctlrerun) host_timeout=120 run_timeout=75 ;;
           esac
-          # a named top-up list: the limits of the longer of the two lists (started-server.runs.tsv, 96 runs). Its runs took 9.12 cell-hours of 24.79 on msa2-server
-          # in the FINAL (run 47277496272), i.e. 8.4 h of that run's 22 h 54 min (msr1: 8.3 h). Run step 720 minutes = 506 measured plus a margin of about 40 percent;
-          # the job 80 minutes more, as for the other long modes (checkout, images, databases, build, upload).
-          if [ "$IN_MODE" = topup ] && [ -n "$IN_TOPUP_LIST" ]; then host_timeout=800 run_timeout=720; fi
+          # a named top-up list: the limits of the longer of the two lists (started-server.runs.tsv, 105 runs with its 9 control runs). Its runs took 9.54 cell-hours
+          # of 24.79 on msa2-server in the FINAL (run 47277496272), i.e. 8.8 h (529 minutes) of that run's 22 h 54 min (msr1: 519 minutes). Run step 750 minutes =
+          # 529 measured plus a margin of about 40 percent; the job 80 minutes more, as for the other long modes (checkout, images, databases, build, upload).
+          if [ "$IN_MODE" = topup ] && [ -n "$IN_TOPUP_LIST" ]; then host_timeout=830 run_timeout=750; fi
           {
             echo "matrix=$matrix"
             echo "mode=$IN_MODE"

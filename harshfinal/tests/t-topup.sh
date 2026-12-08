@@ -19,13 +19,26 @@ python3 "$TU/assemble.py" --selftest >"$T/asm-self.out" 2>&1 && ok "assemble.py 
 python3 "$TU/expand.py" topup "$TU/lists/msa2-server.runs.tsv" "$T/x-amd" >"$T/x-amd.out" 2>&1 && ok "38 repetitions expand from the amd64 list (27 runs)" || fail "expand amd64: $(cat "$T/x-amd.out")"
 [ "$(grep -c . "$T"/x-amd/EXPANDED.tsv)" = 38 ] || fail "amd64 expansion count"
 python3 "$TU/expand.py" topup "$TU/lists/msr1.runs.tsv" "$T/x-arm" >/dev/null 2>&1 && [ "$(grep -c . "$T"/x-arm/EXPANDED.tsv)" = 24 ] && ok "24 repetitions expand from the arm64 list (17 runs)" || fail "arm64 expansion"
-for nl in started-server:96:dd86904dbf4f659e4e9d6417a264d1aa4890e726b475940997e7b2a3ca6d4611 routed-requests:74:a59103632b0240a838a43d8129da0e2460dd8906b2a6256148c7d72ae0a0dde9; do
+for nl in started-server:105:05953a27a4597f35c7507632bfc60bba4123e90a58431f2b220498e4ec77b21b routed-requests:78:a143451a258650b1a620643dcbb8b12c23621477739782aea18a66a7a36ebdfd; do
   IFS=: read -r n c h <<<"$nl"
   [ "$(cd "$TU" && sha lists/$n.runs.tsv | cut -d' ' -f1)" = "$h" ] && ok "lists/$n.runs.tsv is the file of the pull request (sha256 ${h:0:4}...${h: -4})" || fail "$n list hash"
   python3 "$TU/expand.py" topup "$TU/lists/$n.runs.tsv" "$T/x-$n" >/dev/null 2>&1 && [ "$(grep -c . "$T/x-$n/EXPANDED.tsv")" = "$c" ] && ok "$n.runs.tsv expands to $c repetitions, one per run, every line one frozen lane line" || fail "$n expansion"
 done
-awk -F'\t' 'NR == 1 { print; next } { split($5, a, " "); if (a[3] !~ /^TestK/) print }' "$TU/lists/started-server.runs.tsv" | cmp -s - "$TU/lists/routed-requests.runs.tsv" && ok "routed-requests.runs.tsv is started-server.runs.tsv without its K-lane runs (no HTTP request)" || fail "routed list is not the started-server list without K runs"
-! cut -f1 "$TU/lists/started-server.runs.tsv" "$TU/lists/routed-requests.runs.tsv" | grep -q '^ctl-' && ok "no control run in the named lists" || fail "a control run in a named list"
+awk -F'\t' 'NR == 1 { print; next } { split($5, a, " "); if (a[3] !~ /^TestK/) print }' "$TU/lists/started-server.runs.tsv" | cmp -s - "$TU/lists/routed-requests.runs.tsv" && ok "routed-requests.runs.tsv is started-server.runs.tsv without its K-lane runs (no HTTP request; the ctl-ca controls are K-lane runs too)" || fail "routed list is not the started-server list without K runs"
+# the control guard (expand.py controls): both named lists carry their controls (started-server: CTLKA 5 and CTLD 4; routed-requests: CTLD 4), each list without any one
+# control run is refused and names it, and a 5 December host list with D rows and no control is what the guard would refuse (it is not a named list: never checked)
+python3 "$TU/expand.py" controls "$TU/lists/started-server.runs.tsv" >/dev/null && python3 "$TU/expand.py" controls "$TU/lists/routed-requests.runs.tsv" >/dev/null && ok "expand.py controls: both named lists carry the control runs of their close-after and D-shape runs" || fail "named lists fail the control guard"
+[ "$(cut -f1 "$TU/lists/started-server.runs.tsv" | grep -c '^ctl-ca-')" = 5 ] && [ "$(cut -f1 "$TU/lists/started-server.runs.tsv" | grep -c '^ctl-d')" = 4 ] && [ "$(cut -f1 "$TU/lists/routed-requests.runs.tsv" | grep -c '^ctl-')" = 4 ] && ok "started-server carries the 5 CTLKA and 4 CTLD runs, routed-requests the 4 CTLD runs (it has no close-after run)" || fail "control counts"
+gok=1
+for n in started-server routed-requests; do
+  for c in $(cut -f1 "$TU/lists/$n.runs.tsv" | grep '^ctl-'); do
+    grep -v "^$c	" "$TU/lists/$n.runs.tsv" >"$T/cut-$n.tsv"
+    python3 "$TU/expand.py" controls "$T/cut-$n.tsv" >"$T/cut.out" 2>&1 && { gok=0; fail "$n without $c passed the guard"; }
+    grep -q "$c (laneCTL" "$T/cut.out" || { gok=0; fail "$n without $c: the refusal does not name it"; }
+  done
+done
+[ $gok = 1 ] && ok "expand.py controls refuses each named list without any one of its control runs, and names the run" || true
+! python3 "$TU/expand.py" controls "$TU/lists/msa2-server.runs.tsv" >/dev/null 2>&1 && ok "the guard would refuse the 5 December amd64 list (D rows, no control): host lists are not named lists and are not checked by it" || fail "the guard accepts D rows without CTLD"
 python3 "$TU/expand.py" ctlrerun "$T/x-ctl" >/dev/null 2>&1 && [ "$(grep -c . "$T"/x-ctl/laneCTLKA.txt)" = 5 ] && ok "ctlrerun expands the five ctl-ca lines of laneCTLKA.txt" || fail "ctlrerun expansion"
 python3 - "$TU" "$F/lanes" "$T/x-amd" "$T/x-arm" "$T/x-ctl" <<'PY' && ok "every list line is ONE frozen lane line byte for byte; each repetition line is that line with only the name changed; counts and names are as the list says; the lane files keep the FINAL's names" || fail "list/frozen line check (python above)"
 import sys, os, glob
@@ -76,7 +89,7 @@ done
 plan topup msr1 refs/heads/main && ok "plan: topup for msr1 alone is accepted" || fail "plan topup msr1"
 grep -q '^topup_list=$' "$T/plan.out" && grep -q '^host_timeout=440$' "$T/plan.out" && ok "plan: without topup_list the output names no list and the limits stay 440 / 360 (each host runs its own list)" || fail "empty topup_list: $(cat "$T/plan.out")"
 for n in started-server routed-requests; do
-  plan topup both refs/heads/main $n.runs.tsv && grep -q "^topup_list=$n.runs.tsv$" "$T/plan.out" && grep -q '^host_timeout=800$' "$T/plan.out" && grep -q '^run_timeout=720$' "$T/plan.out" && ok "plan: topup_list=$n.runs.tsv is accepted for both hosts, passed on, with the limits 800 / 720 minutes" || { fail "plan topup_list $n: $(cat "$T/plan.out")"; tail -3 "$T/plan.log"; }
+  plan topup both refs/heads/main $n.runs.tsv && grep -q "^topup_list=$n.runs.tsv$" "$T/plan.out" && grep -q '^host_timeout=830$' "$T/plan.out" && grep -q '^run_timeout=750$' "$T/plan.out" && ok "plan: topup_list=$n.runs.tsv is accepted for both hosts, passed on, with the limits 830 / 750 minutes" || { fail "plan topup_list $n: $(cat "$T/plan.out")"; tail -3 "$T/plan.log"; }
 done
 plan final both refs/heads/main started-server.runs.tsv && fail "plan accepted topup_list with mode final" || { grep -q 'topup_list is for mode topup only' "$T/plan.log" && ok "plan: topup_list with another mode is refused"; } || fail "topup_list with final refused for another reason: $(tail -2 "$T/plan.log")"
 for bad in ../lists/msr1.runs.tsv lists/msr1.runs.tsv msr1.tsv .runs.tsv 'started-server.runs.tsv x' MSR1.runs.tsv; do
@@ -159,10 +172,17 @@ grep -q 'CTLRERUN phase 1 started' "$R.FINAL-RUN.txt" && ok "ctlrerun: the run m
 # refusals
 topup_run cr2 ctlrerun msr1 arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'ctlrerun runs on msa2-server (amd64) only' "$W/run.out" && [ ! -e "$(cat "$W/R")" ] && ok "run.sh ctlrerun refuses host msr1 before any cell" || fail "ctlrerun msr1 not refused: $(tail -2 "$W/run.out")"
 topup_run cr3 ctlrerun msa2-server arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'ctlrerun runs on msa2-server (amd64) only' "$W/run.out" && ok "run.sh ctlrerun refuses an arm64 host named msa2-server" || fail "ctlrerun arch not refused"
+# a list without one control run, in a copy of the repository whose manifest lists it: the plan and run.sh refuse it (the guard, not the manifest)
+RC=$T/repocopy; mkdir -p "$RC/.github"; cp -R "$HF" "$RC/harshfinal"; cp -R "$REPO/.github/workflows" "$RC/.github/workflows"
+grep -v '^ctl-ca-kimm-after-pg-sql-bare	' "$TU/lists/started-server.runs.tsv" >"$RC/harshfinal/topup/lists/nocontrol.runs.tsv"
+python3 "$RC/harshfinal/manifest.py" generate --root "$RC" >/dev/null
+rmsha=$(cd "$RC" && sha harshfinal/MANIFEST-CLUSTER.sha256 | cut -d' ' -f1)
+(cd "$RC" && env IN_SHA=$SHA IN_HOST=both IN_MODE=topup IN_MANIFEST=$rmsha IN_REASON="a test" IN_TOPUP_LIST=nocontrol.runs.tsv TMPDIR="$T" REF=refs/heads/main DEFAULT_BRANCH=main GITHUB_OUTPUT="$T/plan-nc.out" GITHUB_STEP_SUMMARY="$T/plan-nc.sum" bash "$T/plan.sh" >"$T/plan-nc.log" 2>&1) && fail "plan accepted a list without one control run" || { grep -q 'holds close-after or D-shape runs without their control runs' "$T/plan-nc.log" && grep -q 'ctl-ca-kimm-after-pg-sql-bare (laneCTLKA.txt' "$T/plan-nc.log" && ok "plan: a topup_list without one of its control runs (ctl-ca-kimm-after-pg-sql-bare) is refused, by name, with the manifest in order"; } || fail "no-control list refused for another reason: $(tail -2 "$T/plan-nc.log")"
+HM_TOPUP_LIST=nocontrol.runs.tsv topup_run tnc topup msa2-server amd64 "$RC/harshfinal"; [ "$(cat "$W/rc")" != 0 ] && grep -q 'without their control runs' "$W/run.out" && [ ! -e "$(cat "$W/R")" ] && ok "run.sh topup refuses a named list without one of its control runs, before any cell" || fail "run.sh no-control list: $(tail -2 "$W/run.out")"
 HM_TOPUP_LIST=started-server.runs.tsv topup_run tn topup msa2-server amd64
 OUT=$(cat "$W/OUT")
-[ "$(cat "$W/TL")" = started-server.runs.tsv ] && [ "$(grep -c . "$OUT/TOPUP-EXPANDED.tsv" 2>/dev/null)" = 96 ] && cmp -s "$OUT/TOPUP-LIST.tsv" "$TU/lists/started-server.runs.tsv" && grep -q '  harshfinal/topup/lists/started-server.runs.tsv$' "$OUT/TOPUP-LIST.sha256" && ok "run.sh topup with HM_TOPUP_LIST=started-server.runs.tsv: the named list ran on msa2-server (96 repetitions), and it and its hash are in the output" || fail "named list: $(tail -3 "$W/run.out")"
-[ "$(cat "$W/rc")" = 0 ] && [ "$(grep -l -x 'rc=0' "$(cat "$W/R")"/*.log 2>/dev/null | wc -l | tr -d ' ')" = 96 ] && ok "run.sh topup with the named list exits 0 after 96 repetition cells" || fail "named list run: exit $(cat "$W/rc")"
+[ "$(cat "$W/TL")" = started-server.runs.tsv ] && [ "$(grep -c . "$OUT/TOPUP-EXPANDED.tsv" 2>/dev/null)" = 105 ] && cmp -s "$OUT/TOPUP-LIST.tsv" "$TU/lists/started-server.runs.tsv" && grep -q '  harshfinal/topup/lists/started-server.runs.tsv$' "$OUT/TOPUP-LIST.sha256" && ok "run.sh topup with HM_TOPUP_LIST=started-server.runs.tsv: the named list ran on msa2-server (105 repetitions, the 9 control runs among them), and it and its hash are in the output" || fail "named list: $(tail -3 "$W/run.out")"
+[ "$(cat "$W/rc")" = 0 ] && [ "$(grep -l -x 'rc=0' "$(cat "$W/R")"/*.log 2>/dev/null | wc -l | tr -d ' ')" = 105 ] && ok "run.sh topup with the named list exits 0 after 105 repetition cells" || fail "named list run: exit $(cat "$W/rc")"
 HM_TOPUP_LIST=../lists/msr1.runs.tsv topup_run tn2 topup msr1 arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'HM_TOPUP_LIST must be the file name of a list' "$W/run.out" && [ ! -e "$(cat "$W/R")" ] && ok "run.sh topup refuses an HM_TOPUP_LIST that is a path, before any cell" || fail "path not refused: $(tail -2 "$W/run.out")"
 HM_TOPUP_LIST=missing.runs.tsv topup_run tn3 topup msr1 arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'there is no list' "$W/run.out" && ok "run.sh topup refuses an HM_TOPUP_LIST that does not exist" || fail "missing named list not refused: $(tail -2 "$W/run.out")"
 topup_run tb topup bogus amd64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'has no list for host bogus' "$W/run.out" && [ ! -e "$(cat "$W/R")" ] && ok "run.sh topup refuses a host without a list" || fail "topup bogus host: $(tail -2 "$W/run.out")"

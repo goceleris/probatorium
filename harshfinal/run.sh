@@ -66,6 +66,9 @@ topup_prepare() {
     want=$(awk -v p="harshfinal/topup/lists/$name" '$2 == p { print $1 }' "$HF/MANIFEST-CLUSTER.sha256")
     have=$(hm_sha256 "$list" | cut -d' ' -f1)
     { [ -n "$want" ] && [ "$want" = "$have" ]; } || hm_die "the list $list (sha256 $have) is not the one MANIFEST-CLUSTER.sha256 lists (${want:-no line})"
+    if [ -n "${HM_TOPUP_LIST:-}" ]; then
+      python3 "$HF/topup/expand.py" controls "$list" || hm_die "mode topup: $list holds close-after or D-shape runs without their control runs"
+    fi
     python3 "$HF/topup/expand.py" topup "$list" "$L" || hm_die "topup/expand.py topup failed"
     cp "$list" "$HM_OUT/TOPUP-LIST.tsv"
     echo "$have  harshfinal/topup/lists/$name" >"$HM_OUT/TOPUP-LIST.sha256"
