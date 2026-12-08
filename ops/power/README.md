@@ -236,7 +236,10 @@ meant to vanish on reboot. Re-run whenever `ops/power/*` changes.
 
 ## Testing it
 
-Pull the UPS mains plug for ~10 s with the cluster idle. `STATUS` should flip
-to `ONBATT` and back to `ONLINE` (`ONLINE SLAVE` on the cluster hosts); the
-30 s `ONBATTERYDELAY` means nothing else triggers. Confirm with `apcaccess status` and
-`/var/log/cluster-power-event.log`.
+Pull the UPS mains plug for ~20 s with the cluster idle: longer than the
+slaves' 15 s poll (a shorter cut can fall between two polls and never be seen
+on the cluster hosts), shorter than the 30 s `ONBATTERYDELAY`, so nothing else
+triggers. `STATUS` should flip to `ONBATT` and back to `ONLINE` (`ONLINE SLAVE`
+on the cluster hosts). Confirm with `apcaccess status` during the cut, with
+`journalctl -u apcupsd` afterwards ("Power failure." then "Power is back."),
+and with `/var/log/cluster-power-event.log`.
