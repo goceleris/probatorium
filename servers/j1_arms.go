@@ -107,8 +107,7 @@ type J1Col struct {
 
 // The cells of each part.
 var (
-	J1Q1Table   = []string{"driver-mc-get", "driver-redis-get", "ws-echo", "get-simple", "get-json"} // + get-json-h2 on the t2 sibling
-	J1Q1XP4     = []string{"ws-echo", "driver-mc-get", "driver-redis-get"}
+	J1Q1Table   = []string{"get-simple", "get-json"} // round 3: the masked Q1 rows that J1INT and J1INTLR do not carry
 	J1Q2Table   = []string{"driver-pg-read", "get-simple-512c", "get-simple-1024c", "sse-fanout-128", "sse-fanout-1024", "ws-hub-broadcast-128", "ws-hub-broadcast-1024"}
 	J1Q2XP4     = []string{"driver-pg-read", "ws-hub-broadcast-128", "ws-hub-broadcast-1024"}
 	J1DBCells   = []string{"driver-pg-read", "driver-redis-get", "driver-mc-get"}
@@ -128,6 +127,14 @@ var J1TableRows = [3][]string{
 	{"x", "base", "xp4", "base2", "c2"},
 	{"c2", "base2", "x", "xp4", "base"},
 	{"base", "base2", "xp4", "x"},
+}
+
+// J1Q1Rows are J1Q1's arm orders per engine (round 3: no xp4; c2 not on adaptive): on epoll and io_uring every arm in a different
+// position, and over the three engines no arm follows the same arm twice (TestJ1Rotation).
+var J1Q1Rows = [3][]string{
+	{"x", "base", "base2", "c2"},
+	{"base", "c2", "x", "base2"},
+	{"base2", "base", "x"},
 }
 
 // J1TableOrder is the arm order of the masked table block of engine index ei.
@@ -177,14 +184,11 @@ func J1Plan() map[string][]J1Col {
 			Part: part, Arm: arm, Base: base, Env: env, Cells: cells})
 	}
 	masked := func(arm string) map[string]string { return j1Env(J1EnvMasked, arm) }
+	// ROUND 3: J1Q1 keeps only get-simple and get-json (masked). Its masked mc, redis, ws-echo and get-json-h2 columns and its XP4 columns
+	// came out: they only repeated the owner's loss rows, which J1INT (epoll) and J1INTLR (io_uring, adaptive) carry unmasked with X, BASE, XP4.
 	for ei, e := range J1Engines {
-		for _, arm := range J1TableOrder(ei) {
-			if arm == "xp4" {
-				add("q1", e, "xp", arm, masked(arm), J1Q1XP4)
-				continue
-			}
+		for _, arm := range J1Q1Rows[ei] {
 			add("q1", e, "t1", arm, masked(arm), J1Q1Table)
-			add("q1", e, "t2", arm, masked(arm), []string{"get-json-h2"})
 		}
 	}
 	for _, arm := range J1DBOrder {

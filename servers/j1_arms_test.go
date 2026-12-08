@@ -15,8 +15,8 @@ var j1EnvValueRE = regexp.MustCompile(`^[A-Za-z0-9_./:@+=-]*$`)
 
 // Round 2, in cell-columns (one scenario on one column).
 var (
-	j1WantCellCols = map[string]int{"q1": 75, "qb": 12, "q2": 94, "cf": 40, "in": 96, "il": 72}
-	j1WantCols     = map[string]int{"q1": 25, "qb": 4, "q2": 22, "cf": 8, "in": 78, "il": 36}
+	j1WantCellCols = map[string]int{"q1": 22, "qb": 12, "q2": 94, "cf": 40, "in": 96, "il": 72}
+	j1WantCols     = map[string]int{"q1": 11, "qb": 4, "q2": 22, "cf": 8, "in": 78, "il": 36}
 )
 
 func TestJ1Columns(t *testing.T) {
@@ -190,6 +190,29 @@ func TestJ1Rotation(t *testing.T) {
 	if !slices.Equal(dg, J1DGOrder) || strings.Count(strings.Join(dg, ","), "dbase") != 4 {
 		t.Fatalf("diag pair %v", dg)
 	}
+	// J1Q1 (round 3): the same two properties over its own rows
+	q1 := J1Q1Rows
+	for p := range q1[0] {
+		if q1[0][p] == q1[1][p] {
+			t.Fatalf("J1Q1: %s in position %d on both epoll and io_uring", q1[0][p], p+1)
+		}
+	}
+	f1 := map[[2]string]int{}
+	for _, r := range q1 {
+		for p := 1; p < len(r); p++ {
+			f1[[2]string{r[p-1], r[p]}]++
+		}
+	}
+	for pair, n := range f1 {
+		if n > 1 {
+			t.Fatalf("J1Q1: %s follows %s %d times", pair[1], pair[0], n)
+		}
+	}
+	for _, c := range J1Plan()["q1"] {
+		if c.Part != "t1" || c.Arm == "xp4" || !slices.Equal(c.Cells, J1Q1Table) {
+			t.Fatalf("J1Q1 column %s: part %s cells %v", c.Name, c.Part, c.Cells)
+		}
+	}
 	a, b := J1CONFOrder(0), J1CONFOrder(1)
 	for p := range a {
 		if a[p] == b[p] {
@@ -216,8 +239,8 @@ func TestJ1ModulePins(t *testing.T) {
 
 // J1QueueFiles names each queue's label, ref and target.
 var J1QueueFiles = map[string][3]string{
-	"q1": {"J1Q1arm64-r2", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
-	"qb": {"J1Q1Barm64-r2", "ab/job1gate-r2-ed45d14e-db25-20261208", "msr1"},
+	"q1": {"J1Q1arm64-r3", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
+	"qb": {"J1Q1Barm64-r3", "ab/job1gate-r2-ed45d14e-db25-20261208", "msr1"},
 	"q2": {"J1Q2arm64-r2", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
 	"cf": {"J1CONFamd64-r2", "ab/job1gate-r2-ed45d14e-20261208", "msa2-server"},
 	"in": {"J1INTarm64-r1", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
