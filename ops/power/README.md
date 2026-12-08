@@ -5,8 +5,12 @@ cluster from being cut mid-write.
 
 ## Hardware
 
-APC **Back-UPS BE1050G2** (1050 VA / **600 W nominal**). The data cable is
-RJ45-at-the-UPS to USB-at-the-host, plugged into **msa2-client**.
+APC **Back-UPS BE1050G2** (1050 VA / **600 W nominal**). It feeds the three
+cluster hosts, the cluster switch and the **MS-03** (the Proxmox server next to
+the cluster, `ms03`, 192.168.50.66). The data cable is RJ45-at-the-UPS to
+USB-at-the-host, plugged into the **MS-03** since 2026-12-08 (it was in
+msa2-client before). The MS-03's side lives in its own repository
+(`FumingPower3925/ms03-infra`, `docs/ups.md`).
 
 > The RJ45 socket on the UPS is **not Ethernet**. It carries APC's serial
 > signalling; plugging it into a switch or a NIC can damage the port.
@@ -42,12 +46,33 @@ outage and re-tune the thresholds below.
 
 | host | role | thresholds |
 |---|---|---|
-| msa2-client (192.168.50.195) | master, owns the USB cable, serves NIS on 3551 | `BATTERYLEVEL 20`, `MINUTES 4` |
-| msr1 | NIS slave | `BATTERYLEVEL 30`, `MINUTES 6` |
-| msa2-server | NIS slave | `BATTERYLEVEL 30`, `MINUTES 6` |
+| ms03 (192.168.50.66) | master, owns the USB cable, serves NIS on 3551 to the three cluster hosts only | `BATTERYLEVEL 15`, `MINUTES 3` |
+| msa2-client (192.168.50.195) | NIS slave of `192.168.50.66:3551` | `BATTERYLEVEL 50`, `MINUTES 5` |
+| msr1 (192.168.50.199) | NIS slave of `192.168.50.66:3551` | `BATTERYLEVEL 50`, `MINUTES 5` |
+| msa2-server (192.168.50.65) | NIS slave of `192.168.50.66:3551` | `BATTERYLEVEL 50`, `MINUTES 5` |
 
-Slaves shut down **first** by design — the host holding the cable must be last
-or it cannot tell the others to go. `ONBATTERYDELAY 30` rides through blips.
+These are the values on the hosts as of 2026-12-08 (`/etc/apcupsd/apcupsd.conf`
+is kept by hand on each host; the playbook does not write it). All three
+cluster hosts are slaves now and shut down **first** by design — the host
+holding the cable must be last or it cannot tell the others to go. The MS-03
+stops its own virtual machines earlier (at 60 % or 10 minutes, once a cut has
+lasted 90 s), which leaves more battery for a cell to drain, and switches its
+host off last.
+
+`ONBATTERYDELAY 30` delays the `onbattery` hook (and so the drain request)
+through blips. It does **not** delay `BATTERYLEVEL`/`MINUTES`: those act within
+seconds of the UPS going on battery. `POLLTIME 15` on the slaves makes them
+notice a cut within 15 s instead of the default 60.
+
+Three things the slaves depend on:
+
+- the MS-03 keeping the address `192.168.50.66`, and the cluster hosts keeping
+  theirs (the MS-03's firewall admits exactly `.65`, `.195` and `.199` to port
+  3551) — router reservations;
+- the cluster switch being on the UPS (it is): a slave that loses the master
+  while the UPS was last seen on mains never hears about the cut;
+- a slave that loses the master while the UPS was last seen **on battery**
+  shuts itself down after a few failed polls.
 
 Two apcupsd gotchas, both of which cost debugging time:
 
@@ -160,8 +185,10 @@ cluster host and continues it; a path resumes from that directory.
 
 ### Deciding when to resume
 
-`cluster-power-resume`, on a 5-minute timer, on the UPS master only (three
+`cluster-power-resume`, on a 5-minute timer, on **msa2-client only** (three
 hosts racing three dispatches for one run would be worse than not resuming).
+It only reads the UPS state through the local `apcaccess`, so it does not need
+the cable; it was "the UPS master" when the cable was still in that host.
 
 | interlock | default | why |
 |---|---|---|
@@ -210,6 +237,6 @@ meant to vanish on reboot. Re-run whenever `ops/power/*` changes.
 ## Testing it
 
 Pull the UPS mains plug for ~10 s with the cluster idle. `STATUS` should flip
-to `ONBATT` and back to `ONLINE`; the 30 s `ONBATTERYDELAY` means nothing
-else triggers. Confirm with `apcaccess status` and
+to `ONBATT` and back to `ONLINE` (`ONLINE SLAVE` on the cluster hosts); the
+30 s `ONBATTERYDELAY` means nothing else triggers. Confirm with `apcaccess status` and
 `/var/log/cluster-power-event.log`.
