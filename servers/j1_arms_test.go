@@ -15,8 +15,8 @@ var j1EnvValueRE = regexp.MustCompile(`^[A-Za-z0-9_./:@+=-]*$`)
 
 // Round 2, in cell-columns (one scenario on one column).
 var (
-	j1WantCellCols = map[string]int{"q1": 75, "qb": 12, "q2": 94, "cf": 40, "in": 96}
-	j1WantCols     = map[string]int{"q1": 25, "qb": 4, "q2": 22, "cf": 8, "in": 78}
+	j1WantCellCols = map[string]int{"q1": 75, "qb": 12, "q2": 94, "cf": 40, "in": 96, "il": 72}
+	j1WantCols     = map[string]int{"q1": 25, "qb": 4, "q2": 22, "cf": 8, "in": 78, "il": 36}
 )
 
 func TestJ1Columns(t *testing.T) {
@@ -57,7 +57,7 @@ func TestJ1Columns(t *testing.T) {
 				if env["PROBATORIUM_SUT_CPUS"] != "" || gmp != "" || w != "" || env[J1IRQEnv] != "" {
 					t.Fatalf("%s: msa2 column with %v", c.Name, env)
 				}
-			case "in": // unmasked msr1: no mask; Workers and GOMAXPROCS unset except xp4 16/12; the interrupt map on; no debug switch
+			case "in", "il": // unmasked msr1: no mask; Workers and GOMAXPROCS unset except xp4 16/12; the interrupt map on; no debug switch
 				wantG, wantW := "", ""
 				if c.Arm == "xp4" {
 					wantG, wantW = "16", "12"
@@ -81,7 +81,7 @@ func TestJ1Columns(t *testing.T) {
 			if c.Arm == "c2" && c.Engine == "adaptive" {
 				t.Fatalf("%s: C2 on adaptive", c.Name)
 			}
-			if c.Arm == "xp4" && q != "in" && c.Part != "xp" {
+			if c.Arm == "xp4" && q != "in" && q != "il" && c.Part != "xp" {
 				t.Fatalf("%s: xp4 outside its cells", c.Name)
 			}
 			if c.Part == "ir" && len(c.Cells) != 1 {
@@ -168,6 +168,18 @@ func TestJ1Rotation(t *testing.T) {
 		check(k.e+"/"+k.cell, s, 5)
 	}
 	check("loss rows", lr, 3)
+	il := map[string][]string{}
+	for _, c := range J1Plan()["il"] {
+		if c.Part == "lr" {
+			il[c.Engine] = append(il[c.Engine], c.Arm)
+		}
+	}
+	if len(il) != 2 {
+		t.Fatalf("J1INTLR engines %v", il)
+	}
+	for e, s := range il {
+		check("J1INTLR "+e, s, 3)
+	}
 	// (D): each diag arm four times, leading twice
 	dg := []string{}
 	for _, c := range J1Plan()["q2"] {
@@ -209,6 +221,7 @@ var J1QueueFiles = map[string][3]string{
 	"q2": {"J1Q2arm64-r2", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
 	"cf": {"J1CONFamd64-r2", "ab/job1gate-r2-ed45d14e-20261208", "msa2-server"},
 	"in": {"J1INTarm64-r1", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
+	"il": {"J1INTLRarm64-r1", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
 }
 
 // TestJ1QueueFiles parses the queue TSVs gen-j1-queues.py wrote (J1_QUEUE_DIR; skipped when unset) and checks each against J1Plan:
