@@ -124,10 +124,13 @@ func sutKnobStart(getenv func(string) string) {
 	}
 	log.Printf("%s at=start cpus_env=%q mask=%s threads=%d set=%d passes=%d gomaxprocs=%d numcpu=%d gomaxprocs_env=%q drivers_noengine=%q",
 		sutKnobLogPrefix, getenv(sutCPUsEnv), formatCPUs(set), threads, changed, passes, runtime.GOMAXPROCS(0), runtime.NumCPU(), gmpEnv, getenv(sutDriversNoEnv))
+
+	sutIRQLog("start") // Job 1 gate lane, round 2 (sutirq.go): the interrupt map, when PROBATORIUM_SUT_IRQMAP is set
 }
 
 // sutKnobCheck reads every thread's mask (never sets it) and logs one line. It reports the number of threads outside the set.
 func sutKnobCheck(at string) int {
+	sutIRQLog(at) // Job 1 gate lane, round 2 (sutirq.go): the interrupt map, when PROBATORIUM_SUT_IRQMAP is set
 	res, err := checkAffinityAllThreads(sutCPUSet)
 	if err != nil {
 		log.Printf("%s at=%s error=%q gomaxprocs=%d", sutKnobLogPrefix, at, err.Error(), runtime.GOMAXPROCS(0))

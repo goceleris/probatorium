@@ -13,13 +13,15 @@ import (
 // the SUT env charset of mage_bench_window.go (sutEnvValueRE), repeated here: a column env value with a comma would be refused at dispatch.
 var j1EnvValueRE = regexp.MustCompile(`^[A-Za-z0-9_./:@+=-]*$`)
 
-// The declaration's model, in cell-columns (one scenario on one column): Q1 84 (A) + 9 (XP4) + 36 (C); (B) 15; Q2 98 (A) + 9 (XP4);
-// the confirmation 40.
-var j1WantCellCols = map[string]int{"q1": 129, "qb": 15, "q2": 107, "cf": 40}
+// Round 2, in cell-columns (one scenario on one column).
+var (
+	j1WantCellCols = map[string]int{"q1": 75, "qb": 12, "q2": 94, "cf": 40, "in": 96}
+	j1WantCols     = map[string]int{"q1": 25, "qb": 4, "q2": 22, "cf": 8, "in": 78}
+)
 
 func TestJ1Columns(t *testing.T) {
 	plan := J1Plan()
-	for q, want := range j1WantCellCols {
+	for _, q := range J1Queues {
 		n := 0
 		var names []string
 		for _, c := range plan[q] {
@@ -31,8 +33,11 @@ func TestJ1Columns(t *testing.T) {
 			}
 			a := J1Arms[c.Arm]
 			gb := r.Bin.(GoBinary)
-			if r.Framework == "celeris" || r.FrameworkVersion != a.Pin || gb.ModuleDir != a.Dir || len(gb.BuildTags) != 0 {
+			if r.Framework == "celeris" || r.FrameworkVersion != a.Pin || gb.ModuleDir != a.Dir || !slices.Equal(gb.BuildTags, a.Tags) {
 				t.Fatalf("%s: framework %q version %q bin %+v", c.Name, r.Framework, r.FrameworkVersion, gb)
+			}
+			if (len(a.Tags) != 0) != (c.Part == "dg") {
+				t.Fatalf("%s: a diag build outside (D), or (D) without one", c.Name)
 			}
 			if r.Engine != Registry[c.Base].Engine || !strings.HasPrefix(r.Engine, c.Engine+"-") {
 				t.Fatalf("%s: engine %q, base %s", c.Name, r.Engine, c.Base)
@@ -45,33 +50,51 @@ func TestJ1Columns(t *testing.T) {
 					t.Fatalf("%s: env %s=%q outside the SUT env charset", c.Name, k, v)
 				}
 			}
-			_, mask := r.SUTEnv["PROBATORIUM_SUT_CPUS"]
-			_, gmp := r.SUTEnv["GOMAXPROCS"]
-			if q == "cf" {
-				// msa2: no mask, no GOMAXPROCS, no Workers
-				if mask || gmp || r.SUTEnv["PROBATORIUM_CELERIS_WORKERS"] != "" {
-					t.Fatalf("%s: msa2 column with %v", c.Name, r.SUTEnv)
+			env := r.SUTEnv
+			gmp, w := env["GOMAXPROCS"], env["PROBATORIUM_CELERIS_WORKERS"]
+			switch q {
+			case "cf": // msa2: no mask, no GOMAXPROCS, no Workers, no interrupt map
+				if env["PROBATORIUM_SUT_CPUS"] != "" || gmp != "" || w != "" || env[J1IRQEnv] != "" {
+					t.Fatalf("%s: msa2 column with %v", c.Name, env)
 				}
-				continue
+			case "in": // unmasked msr1: no mask; Workers and GOMAXPROCS unset except xp4 16/12; the interrupt map on; no debug switch
+				wantG, wantW := "", ""
+				if c.Arm == "xp4" {
+					wantG, wantW = "16", "12"
+				}
+				if env["PROBATORIUM_SUT_CPUS"] != "" || gmp != wantG || w != wantW || env[J1IRQEnv] != "1" || env[J1DebugStartEnv] != "" {
+					t.Fatalf("%s: unmasked column with %v", c.Name, env)
+				}
+				if !slices.Contains([]string{"x", "base", "base2", "twin", "xp4"}, c.Arm) {
+					t.Fatalf("%s: arm %s in J1INT", c.Name, c.Arm)
+				}
+			default: // masked msr1: 0-1,6-11 with GOMAXPROCS (the knob refuses a mask without it); no twin, no debug, no interrupt map
+				wantG := map[string]string{"x": "8", "dx": "8", "xp4": "12", "base": "12", "base2": "12", "c2": "12", "dbase": "12"}[c.Arm]
+				wantW := map[string]string{"x": "", "dx": "", "xp4": "8", "base": "8", "base2": "8", "c2": "8", "dbase": "8"}[c.Arm]
+				if env["PROBATORIUM_SUT_CPUS"] != "0-1+6-11" || gmp == "" || gmp != wantG || w != wantW || env[J1DebugStartEnv] != "" || env[J1IRQEnv] != "" {
+					t.Fatalf("%s: masked column with %v", c.Name, env)
+				}
+				if c.Arm == "twin" {
+					t.Fatalf("%s: twin in a masked queue", c.Name)
+				}
 			}
-			// msr1: every column masked to 0-1,6-11, with GOMAXPROCS (the knob refuses a mask without it); no debug switch
-			if !mask || !gmp || r.SUTEnv["PROBATORIUM_SUT_CPUS"] != "0-1+6-11" || r.SUTEnv[J1DebugStartEnv] != "" {
-				t.Fatalf("%s: msr1 column with %v", c.Name, r.SUTEnv)
+			if c.Arm == "c2" && c.Engine == "adaptive" {
+				t.Fatalf("%s: C2 on adaptive", c.Name)
 			}
-			want := map[string]string{"x": "8", "xp4": "12", "base": "12", "base2": "12", "c2": "12", "twin": "12"}[c.Arm]
-			wantW := map[string]string{"x": "", "xp4": "8", "base": "8", "base2": "8", "c2": "8", "twin": ""}[c.Arm]
-			if r.SUTEnv["GOMAXPROCS"] != want || r.SUTEnv["PROBATORIUM_CELERIS_WORKERS"] != wantW {
-				t.Fatalf("%s: GOMAXPROCS %q Workers %q, want %q %q", c.Name, r.SUTEnv["GOMAXPROCS"], r.SUTEnv["PROBATORIUM_CELERIS_WORKERS"], want, wantW)
+			if c.Arm == "xp4" && q != "in" && c.Part != "xp" {
+				t.Fatalf("%s: xp4 outside its cells", c.Name)
+			}
+			if c.Part == "ir" && len(c.Cells) != 1 {
+				t.Fatalf("%s: an interrupt-cell column with %d cells (one window per process)", c.Name, len(c.Cells))
 			}
 		}
-		if n != want {
-			t.Fatalf("queue %s: %d cell-columns, want %d", q, n, want)
+		if n != j1WantCellCols[q] || len(plan[q]) != j1WantCols[q] {
+			t.Fatalf("queue %s: %d cell-columns in %d columns, want %d in %d", q, n, len(plan[q]), j1WantCellCols[q], j1WantCols[q])
 		}
 		if !sort.StringsAreSorted(names) {
 			t.Fatalf("queue %s: names are not in run order: %v", q, names)
 		}
 	}
-	// the debug switch: exactly the first x and the first base column of the confirmation
 	var dbg []string
 	for _, c := range plan["cf"] {
 		if c.Env[J1DebugStartEnv] == "1" {
@@ -81,42 +104,22 @@ func TestJ1Columns(t *testing.T) {
 	if !slices.Equal(dbg, []string{"pj1cf-001-epoll-cf-x", "pj1cf-002-epoll-cf-base"}) {
 		t.Fatalf("debug columns %v", dbg)
 	}
-	// C2 never on adaptive; XP4 only on its six cells
-	for _, cs := range plan {
-		for _, c := range cs {
-			if c.Arm == "c2" && c.Engine == "adaptive" {
-				t.Fatalf("%s: C2 on adaptive", c.Name)
-			}
-			if (c.Arm == "xp4") != (c.Part == "xp") {
-				t.Fatalf("%s: arm %s part %s", c.Name, c.Arm, c.Part)
-			}
-		}
-	}
 }
 
 func TestJ1Rotation(t *testing.T) {
 	rows := [][]string{J1TableOrder(0), J1TableOrder(1), J1TableOrder(2)}
-	for i := 0; i < 2; i++ {
+	for i, want := range [][]string{{"base", "base2", "c2", "x", "xp4"}, {"base", "base2", "c2", "x", "xp4"}, {"base", "base2", "x", "xp4"}} {
 		got := slices.Clone(rows[i])
 		sort.Strings(got)
-		want := slices.Clone(J1Arms6[:])
-		sort.Strings(want)
 		if !slices.Equal(got, want) {
 			t.Fatalf("engine %d holds %v", i, rows[i])
 		}
 	}
-	got := slices.Clone(rows[2])
-	sort.Strings(got)
-	if !slices.Equal(got, []string{"base", "base2", "twin", "x", "xp4"}) {
-		t.Fatalf("adaptive holds %v", rows[2])
-	}
-	// epoll and io_uring: every arm in a different position
 	for p := range rows[0] {
 		if rows[0][p] == rows[1][p] {
 			t.Fatalf("%s in position %d on both epoll and io_uring", rows[0][p], p+1)
 		}
 	}
-	// first-order carry-over: over the three engines no arm follows the same arm twice
 	follows := map[[2]string]int{}
 	for _, r := range rows {
 		for p := 1; p < len(r); p++ {
@@ -128,34 +131,53 @@ func TestJ1Rotation(t *testing.T) {
 			t.Fatalf("%s follows %s %d times", pair[1], pair[0], n)
 		}
 	}
-	// the interrupt cell: per engine and cell, each window holds the three arms, and each position holds the three arms over the windows
+	// J1INT: per engine and cell, each window holds the five arms and each position three different arms over the windows; the loss
+	// rows likewise over their three arms
 	type key struct{ e, cell string }
 	seq := map[key][]string{}
-	for _, c := range J1Plan()["q1"] {
-		if c.Part == "ir" {
+	var lr []string
+	for _, c := range J1Plan()["in"] {
+		switch c.Part {
+		case "ir":
 			k := key{c.Engine, c.Cells[0]}
 			seq[k] = append(seq[k], c.Arm)
+		case "lr":
+			lr = append(lr, c.Arm)
 		}
 	}
-	if len(seq) != 4 {
-		t.Fatalf("interrupt blocks %v", seq)
+	if len(seq) != 4 || len(lr) != 9 {
+		t.Fatalf("interrupt blocks %v, loss rows %v", seq, lr)
+	}
+	check := func(what string, s []string, k int) {
+		for w := 0; w < 3; w++ {
+			set := map[string]bool{}
+			for _, a := range s[k*w : k*w+k] {
+				set[a] = true
+			}
+			if len(set) != k {
+				t.Fatalf("%s window %d: %v", what, w+1, s[k*w:k*w+k])
+			}
+		}
+		for p := 0; p < k; p++ {
+			if len(map[string]bool{s[p]: true, s[k+p]: true, s[2*k+p]: true}) != 3 {
+				t.Fatalf("%s position %d: %v", what, p+1, s)
+			}
+		}
 	}
 	for k, s := range seq {
-		if len(s) != 9 {
-			t.Fatalf("%v: %v", k, s)
-		}
-		for w := 0; w < 3; w++ {
-			if len(map[string]bool{s[3*w]: true, s[3*w+1]: true, s[3*w+2]: true}) != 3 {
-				t.Fatalf("%v window %d: %v", k, w+1, s[3*w:3*w+3])
-			}
-		}
-		for p := 0; p < 3; p++ {
-			if len(map[string]bool{s[p]: true, s[3+p]: true, s[6+p]: true}) != 3 {
-				t.Fatalf("%v position %d: %v", k, p+1, s)
-			}
+		check(k.e+"/"+k.cell, s, 5)
+	}
+	check("loss rows", lr, 3)
+	// (D): each diag arm four times, leading twice
+	dg := []string{}
+	for _, c := range J1Plan()["q2"] {
+		if c.Part == "dg" {
+			dg = append(dg, c.Arm)
 		}
 	}
-	// the confirmation: each engine holds the four arms, each arm in a different position on the two engines
+	if !slices.Equal(dg, J1DGOrder) || strings.Count(strings.Join(dg, ","), "dbase") != 4 {
+		t.Fatalf("diag pair %v", dg)
+	}
 	a, b := J1CONFOrder(0), J1CONFOrder(1)
 	for p := range a {
 		if a[p] == b[p] {
@@ -164,7 +186,7 @@ func TestJ1Rotation(t *testing.T) {
 	}
 }
 
-// TestJ1ModulePins checks each module's go.mod pin against J1Arms.
+// TestJ1ModulePins checks each module's go.mod pin and build tags against J1Arms.
 func TestJ1ModulePins(t *testing.T) {
 	for arm, a := range J1Arms {
 		b, err := os.ReadFile(filepath.Join("..", a.Dir, "go.mod"))
@@ -174,22 +196,31 @@ func TestJ1ModulePins(t *testing.T) {
 		if !strings.Contains(string(b), "\n\tgithub.com/goceleris/celeris "+a.Pin+"\n") {
 			t.Fatalf("%s: %s/go.mod does not pin %s", arm, a.Dir, a.Pin)
 		}
-		if got, err := ModuleBuildTags(filepath.Base(a.Dir)); err != nil || got != nil {
-			t.Fatalf("%s: tags %v %v, want none", a.Dir, got, err)
+		if got, err := ModuleBuildTags(filepath.Base(a.Dir)); err != nil || !slices.Equal(got, a.Tags) {
+			t.Fatalf("%s: tags %v %v, want %v", a.Dir, got, err, a.Tags)
 		}
 	}
 }
 
+// J1QueueFiles names each queue's label, ref and target.
+var J1QueueFiles = map[string][3]string{
+	"q1": {"J1Q1arm64-r2", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
+	"qb": {"J1Q1Barm64-r2", "ab/job1gate-r2-ed45d14e-db25-20261208", "msr1"},
+	"q2": {"J1Q2arm64-r2", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
+	"cf": {"J1CONFamd64-r2", "ab/job1gate-r2-ed45d14e-20261208", "msa2-server"},
+	"in": {"J1INTarm64-r1", "ab/job1gate-r2-ed45d14e-20261208", "msr1"},
+}
+
 // TestJ1QueueFiles parses the queue TSVs gen-j1-queues.py wrote (J1_QUEUE_DIR; skipped when unset) and checks each against J1Plan:
-// the same scenario/column pairs in the same order, the deploy list, the target and the db cpuset ref.
+// the same scenario/column pairs in the same order, the deploy list, the target and the ref.
 func TestJ1QueueFiles(t *testing.T) {
 	dir := os.Getenv("J1_QUEUE_DIR")
 	if dir == "" {
 		t.Skip("J1_QUEUE_DIR unset")
 	}
 	plan := J1Plan()
-	files := map[string]string{"q1": "J1Q1arm64-r1", "qb": "J1Q1Barm64-r1", "q2": "J1Q2arm64-r1", "cf": "J1CONFamd64-r1"}
-	for q, label := range files {
+	for _, q := range J1Queues {
+		label, ref, target := J1QueueFiles[q][0], J1QueueFiles[q][1], J1QueueFiles[q][2]
 		b, err := os.ReadFile(filepath.Join(dir, "PAIRED-queue-"+label+".tsv"))
 		if err != nil {
 			t.Fatal(err)
@@ -199,15 +230,8 @@ func TestJ1QueueFiles(t *testing.T) {
 			t.Fatalf("%s: %d lines, want 1", label, len(lines))
 		}
 		f := strings.Split(lines[0], "\t")
-		if len(f) != 4 || f[0] != label || f[2] != "benchmark-tier.yml" {
+		if len(f) != 4 || f[0] != label || f[1] != ref || f[2] != "benchmark-tier.yml" {
 			t.Fatalf("%s: fields %q", label, f[:min(3, len(f))])
-		}
-		wantRef := "ab/job1gate-ed45d14e-20261208"
-		if q == "qb" {
-			wantRef = "ab/job1gate-ed45d14e-db25-20261208"
-		}
-		if f[1] != wantRef {
-			t.Fatalf("%s: ref %s, want %s", label, f[1], wantRef)
 		}
 		kv := map[string]string{}
 		toks := strings.Fields(f[3])
@@ -220,10 +244,6 @@ func TestJ1QueueFiles(t *testing.T) {
 				t.Fatalf("%s: %s twice", label, k)
 			}
 			kv[k] = v
-		}
-		target := "msr1"
-		if q == "cf" {
-			target = "msa2-server"
 		}
 		if kv["target"] != target || kv["profile"] != "fast" || kv["publish"] != "false" || kv["baseline"] != "false" || kv["competitors"] != "all" {
 			t.Fatalf("%s: fields %v", label, kv)
