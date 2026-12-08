@@ -7,7 +7,8 @@
 # smoke  the same four phases (the same lane files, flags and workers as run_final.sh) on the smoke lists, then one re-run round.
 # supplementary  the twelve close-after cells that carry the incr kind (supp/lists), on the binary set bin-amended, on two workers, one assembly of the master table;
 #        no re-run loop (the supplementary run only decides the pending incr rows; see harshfinal/README.md).
-# topup  the repeated runs of the cells listed in topup/lists/<host>.runs.tsv (the FINAL's frozen command lines; the list is hashed in the manifest), extra_reps more times each,
+# topup  the repeated runs of the cells listed in topup/lists/<host>.runs.tsv, or in topup/lists/$HM_TOPUP_LIST when that is set (the dispatch input topup_list)
+#        (the FINAL's frozen command lines; the list is hashed in the manifest), extra_reps more times each,
 #        as the cells <run>-t<k> of ONE new results directory, on the binary set bin-final* built from the FINAL's commit, two workers (the -pb- runs alone on one), the
 #        frozen load watcher and ONE-WORKER rule, then the frozen re-run loop for a repetition that hung above the load limit. The FINAL's results are neither read nor written.
 # ctlrerun  the one re-run of the five ctl-ca cells of laneCTLKA (msa2-server only), as the cells ctl-ca-*-t1 of a new results directory; the same runner, watcher and loop.
@@ -51,14 +52,26 @@ topup_prepare() {
     python3 "$HF/topup/expand.py" ctlrerun "$L" || hm_die "topup/expand.py ctlrerun failed"
     hm_sha256 "$F/lanes/laneCTLKA.txt" >"$HM_OUT/TOPUP-LIST.sha256"
   else
-    local list=$HF/topup/lists/$HM_HOST.runs.tsv want have
-    [ -f "$list" ] || hm_die "mode topup has no list for host $HM_HOST ($list)"
-    want=$(awk -v p="harshfinal/topup/lists/$HM_HOST.runs.tsv" '$2 == p { print $1 }' "$HF/MANIFEST-CLUSTER.sha256")
+    # the list: HM_TOPUP_LIST (the dispatch input topup_list, a file name in topup/lists) when it is set, else the host's own <host>.runs.tsv
+    local name=${HM_TOPUP_LIST:-$HM_HOST.runs.tsv} list want have
+    if [ -n "${HM_TOPUP_LIST:-}" ]; then
+      [[ "$HM_TOPUP_LIST" =~ ^[a-z0-9][a-z0-9-]*\.runs\.tsv$ ]] || hm_die "HM_TOPUP_LIST must be the file name of a list in topup/lists, got: $HM_TOPUP_LIST"
+    fi
+    list=$HF/topup/lists/$name
+    if [ -n "${HM_TOPUP_LIST:-}" ]; then
+      { [ -f "$list" ] && [ ! -L "$list" ]; } || hm_die "mode topup: there is no list $list (HM_TOPUP_LIST)"
+    else
+      [ -f "$list" ] || hm_die "mode topup has no list for host $HM_HOST ($list)"
+    fi
+    want=$(awk -v p="harshfinal/topup/lists/$name" '$2 == p { print $1 }' "$HF/MANIFEST-CLUSTER.sha256")
     have=$(hm_sha256 "$list" | cut -d' ' -f1)
     { [ -n "$want" ] && [ "$want" = "$have" ]; } || hm_die "the list $list (sha256 $have) is not the one MANIFEST-CLUSTER.sha256 lists (${want:-no line})"
+    if [ -n "${HM_TOPUP_LIST:-}" ]; then
+      python3 "$HF/topup/expand.py" controls "$list" || hm_die "mode topup: $list holds close-after or D-shape runs without their control runs"
+    fi
     python3 "$HF/topup/expand.py" topup "$list" "$L" || hm_die "topup/expand.py topup failed"
     cp "$list" "$HM_OUT/TOPUP-LIST.tsv"
-    echo "$have  harshfinal/topup/lists/$HM_HOST.runs.tsv" >"$HM_OUT/TOPUP-LIST.sha256"
+    echo "$have  harshfinal/topup/lists/$name" >"$HM_OUT/TOPUP-LIST.sha256"
   fi
   cp "$L/EXPANDED.tsv" "$HM_OUT/TOPUP-EXPANDED.tsv"
 }
@@ -285,6 +298,11 @@ finish() {  # exit code
       fail_row "the last assembly of the master table failed: MASTER.md is stale (see ASSEMBLE-FAILED.txt)"
       rc=1
     fi
+  fi
+  # a top-up of the host lists (no topup_list): the one line about its close-after and D-shape rows goes on top of the master tables, after the
+  # assembler wrote them (topup/note.sh; the frozen assembler is not touched), so it also heads the job summary below
+  if [ "$mode" = topup ] && [ -z "${HM_TOPUP_LIST:-}" ] && [ -f "$MASTER" ]; then
+    bash "$HF/topup/note.sh" "$MASTER" || hm_log "topup/note.sh could not put its line on top of $MASTER"
   fi
   if [ -f "$MASTER" ]; then
     head -n 80 "$MASTER"
