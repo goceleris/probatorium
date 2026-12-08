@@ -236,7 +236,13 @@ meant to vanish on reboot. Re-run whenever `ops/power/*` changes.
 
 ## Testing it
 
-Pull the UPS mains plug for ~20 s with the cluster idle: longer than the
+First check the battery with `apcaccess status`: `BCHARGE` must be well above
+50 % and `TIMELEFT` well above 5 minutes. Below either, the cluster hosts shut
+down within seconds of the UPS going on battery, test or not (`BATTERYLEVEL`
+and `MINUTES` are not delayed, see above). Wait for the battery to recharge
+rather than test below them.
+
+Then pull the UPS mains plug for ~20 s with the cluster idle: longer than the
 slaves' 15 s poll (a shorter cut can fall between two polls and never be seen
 on the cluster hosts), shorter than the 30 s `ONBATTERYDELAY`, so nothing else
 triggers. `STATUS` should flip to `ONBATT` and back to `ONLINE` (`ONLINE SLAVE`
