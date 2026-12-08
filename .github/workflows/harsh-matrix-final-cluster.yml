@@ -46,6 +46,11 @@ on:
         description: The run step's limit in minutes (below the job's, so the upload still has time).
         type: number
         required: true
+      topup_list:
+        description: Mode topup only, checked by the caller's plan job; the file name of a list in harshfinal/topup/lists. Empty = each host's own <host>.runs.tsv.
+        type: string
+        required: false
+        default: ""
       guard_checked_at:
         description: When the caller's guard listed the open runs (UTC).
         type: string
@@ -142,6 +147,7 @@ jobs:
       HM_SHA: ${{ inputs.celeris_sha }}
       HM_HOST: ${{ matrix.host }}
       HM_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      HM_TOPUP_LIST: ${{ inputs.topup_list }}
       # probe records the host as found; the other modes refuse a disk with less than 60 GiB free
       HM_MIN_FREE_GIB: ${{ inputs.mode == 'probe' && '0' || '60' }}
       HM_TAG: ${{ github.run_id }}-${{ github.run_attempt }}

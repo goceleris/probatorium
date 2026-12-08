@@ -3,6 +3,9 @@
 
   expand.py topup    <list.tsv> <out dir>   one repetition line per extra repetition of every run of the list
   expand.py ctlrerun <out dir>              one repetition line for each of the five ctl-ca lines of the FINAL's lane file laneCTLKA.txt
+  expand.py controls <list.tsv>             exit 1 when the list holds a close-after or D-shape run (lanes KA, KAR, KAH, DS, DR) without every run of the
+                                            control lane it is read against (CTLKA, CTLD; the pairs are read from F/HARSH-MATRIX-DEFINITION.md), each with at
+                                            least as many repetitions as the most repeated dependent run (the check of a named list, dispatch input topup_list)
   expand.py --selftest
 
 A list line is: run, build, extra_reps, box_s, the frozen command line (taken from the FINAL's one-<run>.txt), covered_rows (tab separated; the header is fixed).
@@ -15,6 +18,8 @@ import os, re, sys, glob, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FROZEN_LANES = os.path.join(HERE, "..", "F", "lanes")
+FROZEN_DEFINITION = os.path.join(HERE, "..", "F", "HARSH-MATRIX-DEFINITION.md")
+CONTROL_RULE = re.compile(r"every close-after cell \(lanes ([A-Z]+(?:, [A-Z]+)*)\) and every D cell \(lanes ([A-Z]+(?:, [A-Z]+)*)\) is INCONCLUSIVE by name if its control \(lane ([A-Z]+), lane ([A-Z]+)\)")
 HEADER = ["run", "build", "extra_reps", "box_s", "command_from_one_file", "covered_rows"]
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -56,6 +61,39 @@ def read_list(path):
     if not rows:
         raise SystemExit("expand.py: %s lists no run" % path)
     return rows
+
+
+def control_lanes(definition=FROZEN_DEFINITION):
+    """{control lane file: (dependent lane files)}, read from the frozen definition (D5, 'INCONCLUSIVE BY NAME' item 3), not written here by hand."""
+    text = open(definition, encoding="utf-8").read()
+    m = CONTROL_RULE.search(text)
+    if not m:
+        raise SystemExit("expand.py: the frozen definition %s no longer states which control each close-after and D lane is read against" % definition)
+    lanes = lambda s: tuple("lane%s.txt" % x.strip() for x in s.split(","))
+    return {"lane%s.txt" % m.group(3): lanes(m.group(1)), "lane%s.txt" % m.group(4): lanes(m.group(2))}
+
+
+def controls_missing(list_path, lanes_dir=FROZEN_LANES, definition=FROZEN_DEFINITION):
+    """The control runs a list lacks: a list that holds a run of a dependent lane (KA, KAR, KAH: control CTLKA; DS, DR: control CTLD) must hold EVERY run of
+    that control lane, each with at least as many repetitions as the most repeated dependent run, so that every round is read as the harsh run reads."""
+    idx = frozen_index(lanes_dir)
+    lane_reps, cmd_reps = {}, {}
+    for run, build, reps, cmd in read_list(list_path):
+        where = idx.get(cmd)
+        if not where or len(where) != 1:
+            raise SystemExit("expand.py: the command line of %s is not exactly one line of the frozen lane files (found in %s)" % (run, where))
+        lane_reps[where[0]] = max(lane_reps.get(where[0], 0), reps)
+        cmd_reps[cmd] = reps
+    missing = []
+    for ctl, deps in sorted(control_lanes(definition).items()):
+        need = max([lane_reps.get(d, 0) for d in deps])
+        if not need:
+            continue
+        for l in open(os.path.join(lanes_dir, ctl), encoding="utf-8"):
+            l = l.rstrip("\n")
+            if l.strip() and cmd_reps.get(l, 0) < need:
+                missing.append("%s (%s, read with %s; needs %d repetition(s), has %d)" % (l.split(" ")[0], ctl, ", ".join(d for d in deps if lane_reps.get(d)), need, cmd_reps.get(l, 0)))
+    return missing
 
 
 def write_out(out, items):
@@ -129,6 +167,32 @@ def selftest():
         raise AssertionError("an edited command line was accepted")
     except SystemExit:
         pass
+    # the control guard: the pairs come from the definition; a dependent run without its control lane is named, with it the list passes
+    defn = os.path.join(d, "DEF.md")
+    open(defn, "w").write("3. D5: every close-after cell (lanes KA, KAR) and every D cell (lanes DS, DR) is INCONCLUSIVE by name if its control (lane CTLKA, lane CTLD) did not show the fault\n")
+    assert control_lanes(defn) == {"laneCTLKA.txt": ("laneKA.txt", "laneKAR.txt"), "laneCTLD.txt": ("laneDS.txt", "laneDR.txt")}
+    ka = "kimm-after-x norace TestKA HM_ITERS=1"
+    open(os.path.join(lanes, "laneKA.txt"), "w").write(ka + "\n")
+    ctl = [l.rstrip("\n") for l in open(os.path.join(lanes, "laneCTLKA.txt"))]
+    row = lambda l, reps: "\t".join([l.split(" ")[0], l.split(" ")[1], str(reps), "1", l, "r"])
+    open(lst, "w").write("\t".join(HEADER) + "\n" + row(ka, 2) + "\n" + "".join(row(l, 2) + "\n" for l in ctl[:4]))
+    m = controls_missing(lst, lanes, defn)
+    assert len(m) == 1 and m[0].startswith("ctl-ca-k4 (laneCTLKA.txt, read with laneKA.txt; needs 2"), m
+    open(lst, "a").write(row(ctl[4], 1) + "\n")
+    assert len(controls_missing(lst, lanes, defn)) == 1, "a control with fewer repetitions than its dependent run was accepted"
+    open(lst, "w").write("\t".join(HEADER) + "\n" + row(ka, 2) + "\n" + "".join(row(l, 2) + "\n" for l in ctl))
+    assert controls_missing(lst, lanes, defn) == []
+    open(lst, "w").write("\t".join(HEADER) + "\n" + "\t".join(["d300-x-norace", "norace", "1", "10", a, "r"]) + "\n")
+    open(os.path.join(lanes, "laneCTLD.txt"), "w").write("ctl-d1 norace TestD HM_X=1\nctl-d2 norace TestD HM_X=2\n")
+    m = controls_missing(lst, lanes, defn)
+    assert [x.split(" ")[0] for x in m] == ["ctl-d1", "ctl-d2"] and "read with laneDS.txt" in m[0], m
+    open(lst, "a").write("".join(row(l, 1) + "\n" for l in ("ctl-d1 norace TestD HM_X=1", "ctl-d2 norace TestD HM_X=2")))
+    assert controls_missing(lst, lanes, defn) == []
+    try:
+        controls_missing(lst, lanes, os.path.join(d, "missing.md"))
+        raise AssertionError("a missing definition was accepted")
+    except (SystemExit, OSError):
+        pass
     assert expand_ctlrerun(os.path.join(d, "o3"), lanes) == 5
     assert open(os.path.join(d, "o3", "laneCTLKA.txt")).read().splitlines()[0] == "ctl-ca-k0-t1 norace TestK HM_X=0"
     print("expand.py selftest ok")
@@ -140,6 +204,11 @@ if __name__ == "__main__":
         selftest()
     elif len(a) == 3 and a[0] == "topup":
         print("expand.py: %d repetition lines in %s" % (expand_topup(a[1], a[2]), a[2]))
+    elif len(a) == 2 and a[0] == "controls":
+        miss = controls_missing(a[1])
+        if miss:
+            raise SystemExit("expand.py: %s holds close-after or D-shape runs without the control runs they are read against: %s" % (a[1], "; ".join(miss)))
+        print("expand.py: %s carries the control runs of its close-after and D-shape runs" % a[1])
     elif len(a) == 2 and a[0] == "ctlrerun":
         print("expand.py: %d repetition lines in %s" % (expand_ctlrerun(a[1]), a[1]))
     else:

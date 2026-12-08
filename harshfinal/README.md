@@ -16,7 +16,7 @@ test sources, the lane lists, the sizes and the verdict rules are the frozen fil
 | `paths.sh verify.sh docker-ready.sh images.sh fixtures.sh build.sh run.sh probe.sh lib.sh failrows.sh` | the host layer, one step each |
 | `docker-state.sh`, `docker-prepare.yml`, `docker-teardown.yml` | Docker left exactly as the benchmark flow leaves it (below) |
 | `final-rerun-loop.sh`, `merge-rerun.py` | the re-run rounds of hang rows that load excused |
-| `topup/` | the top-up and the control re-run (below): the two list files, the expander, the round-by-round assembler, the FINAL's recorded binary hashes |
+| `topup/` | the top-up and the control re-run (below): the host lists and the named lists, the expander and its control guard, the round-by-round assembler, the host-list line (`note.sh`), the FINAL's recorded binary hashes |
 | `supp/` | the supplementary run (below): the amended copy of `k_test.go`, the rule and its unit test, the twelve cells, and the checks that prove the amended copy differs from the frozen one only in the declared hunks |
 | `smoke/` | `select.py` and the lists it produced: a few real cells of every lane |
 | `expected/` | per-architecture binary hashes of the smoke, committed before the final (`BINARIES-<arch>.sha256`) |
@@ -39,6 +39,7 @@ By workflow inputs only; there is no free-form environment (the lane lines carry
 | `mode` | `probe`, `smoke`, `final`, `rerun`, `supplementary`, `topup` or `ctlrerun` (below) |
 | `manifest_sha256` | the sha256 of `harshfinal/MANIFEST-CLUSTER.sha256` at the dispatched ref; the dispatch is refused on any other value |
 | `reason` | one line, recorded in the step summary |
+| `topup_list` | optional, `mode=topup` only: the file name of a list in `topup/lists` (below), run on every planned host; empty = each host's own `<host>.runs.tsv` |
 
 ```
 gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main \
@@ -57,7 +58,7 @@ gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main \
 
 | `supplementary` | the twelve close-after cells that carry the incr kind, on the binary set `bin-amended`, with the amended next-call check (below). Fresh databases, its own build, two workers, one master table per host, the usual teardown. No re-run loop. About 15 minutes of cells. | 120 min |
 
-| `topup` | the repeated runs of the cells listed in `topup/lists/<host>.runs.tsv` (below), on the binaries built from the FINAL's commit. `host=both` runs both hosts in one dispatch. The limit is set for amd64 (about 3.1 hours of cells at two workers, 38 repetitions; arm64 is about 1 hour, 24 repetitions) with a margin for the build and the re-run rounds. | 440 min (run step 360) |
+| `topup` | the repeated runs of the cells listed in `topup/lists/<host>.runs.tsv` (below), on the binaries built from the FINAL's commit. `host=both` runs both hosts in one dispatch. The limit is set for amd64 (about 3.1 hours of cells at two workers, 38 repetitions; arm64 is about 1 hour, 24 repetitions) with a margin for the build and the re-run rounds. With `topup_list` the named list runs instead, and the limit is set for the longer of the two named lists (`started-server.runs.tsv` with its control runs: 9.54 of the FINAL's 24.79 cell-hours on msa2-server, 529 minutes of its 22 h 54 min wall time; msr1 519 minutes): 529 minutes plus a margin of about 40 percent. | 440 min (run step 360); with `topup_list` 830 min (run step 750) |
 | `ctlrerun` | the one re-run of the five `ctl-ca` cells of the FINAL, `host=msa2-server` only (the plan refuses any other host, and so does `run.sh`). About 25 minutes with the build. | 120 min (run step 75) |
 
 The run step of every mode has its own limit, shorter than the job's, so the upload that follows always has time.
@@ -103,6 +104,22 @@ runner, load watcher, ONE-WORKER rule, 20-minute cap and re-run loop. They read 
   of `MANIFEST-CLUSTER.sha256` and refuses on any difference or a host without a list. `topup/expand.py` writes the repetitions: the line of the list with only the first
   field (the name) changed to `<run>-t<k>`, `k` = 1 to the extra repetitions. Each line goes into the lane file the frozen lists keep it in (`laneC.txt`, `laneDS.txt`, ...). No entry is
   computed from any result. `ctlrerun` takes the five `ctl-ca` lines of `F/lanes/laneCTLKA.txt` as `<run>-t1`.
+- **Named lists (`topup_list`).** Two more lists, the same format, one repetition per run, for a re-run after a change that a started server executes (the reason, in the last
+  column, names the server the run starts, or the runs a control is read with):
+  - `started-server.runs.tsv`: the 96 runs of `F/lanes` whose `HM_MODE` is `std`, `epoll` or `adaptive`, the only modes in which `startServer` (`F/harsh-matrix/hmx/common_test.go`)
+    starts the server (control runs aside), and the 9 control runs of lanes CTLKA and CTLD: 105 runs.
+  - `routed-requests.runs.tsv`: the 74 of the 96 whose calls are HTTP requests through the started server's router (lanes A, B, C, D, DR, DS; the 22 K-lane runs left out
+    start the server but send no HTTP request), and the 4 control runs of lane CTLD: 78 runs.
+  - **The controls ride along.** A close-after run (lanes KA, KAR, KAH) is read against lane CTLKA and a D-shape run (lanes DS, DR) against lane CTLD, as the frozen
+    definition states (D5; `topup/expand.py` reads the pairs from that sentence). A named list that holds such a run carries every run of its control lane, with at least
+    as many repetitions, so a top-up reads as the harsh run reads; `expand.py controls` refuses one that does not. The 5 December host lists are not named lists and are
+    not held to this (their rows pool with the FINAL's own; the D rows of `msa2-server.runs.tsv` carry no control). A top-up of the host lists therefore says so
+    in one line (`topup/note.sh`): in the plan's job summary, and on top of `MASTER.md` and each `MASTER-t<k>.md`, put there by `run.sh` after the assembler (which is
+    not touched): "Close-after and D-shape rows of this topup are read against the controls of the run named in the 5 Dec declaration
+    (TOPUP-DECLARATION-20261205.md); they are not a verdict by themselves." A named list gets no such line.
+  Which one a run uses is decided with the change it re-runs for. The plan job refuses `topup_list` for any other mode, a name that is not a plain file name ending in
+  `.runs.tsv`, a missing file, a wrong header, a list that does not expand and a list without its control runs; `run.sh` (`HM_TOPUP_LIST`) checks the name, the file, its
+  manifest line and the control runs again.
 - **Running.** One new results directory (`<run dir>/out/results`), the logs `<run>-t<k>.log`, `one-<run>-t<k>.txt`, `hang-stack-<run>-t<k>.txt`, `load.log` as the frozen runner writes
   them; two workers (`--skip -pb-`), then the hang-class runs alone on one worker (`--only -pb-`), as phases 1 and 2 of `run_final.sh`; the binary set is `bin-final*`, built in this
   run's own directory (`build.sh`). The re-run loop (`final-rerun-loop.sh`) follows, as in the FINAL.
