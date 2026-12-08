@@ -68,6 +68,12 @@ PY
 # no list entry is generated from results: the expander and the host script read the list and the frozen lists only
 ! grep -q -E 'load\.log|rc=|os\.environ' "$TU/expand.py" && ok "expand.py reads nothing but the list and the frozen lane files (no log, no load reading, no environment)" || fail "expand.py reads something else"
 
+# the line of a host-list top-up (topup/note.sh): printed, put on top of MASTER.md and each MASTER-t<k>.md after the assembler, once
+NOTE=$(bash "$TU/note.sh" --print)
+[ "$NOTE" = "Close-after and D-shape rows of this topup are read against the controls of the run named in the 5 Dec declaration (TOPUP-DECLARATION-20261205.md); they are not a verdict by themselves." ] && ok "note.sh --print gives the line of a host-list top-up" || fail "note line: $NOTE"
+mkdir -p "$T/note"; printf '# master\n| row |\n' >"$T/note/MASTER.md"; printf '# round 1\n' >"$T/note/MASTER-t1.md"; cp "$T/note/MASTER.md" "$T/note/orig.md"
+bash "$TU/note.sh" "$T/note/MASTER.md" && bash "$TU/note.sh" "$T/note/MASTER.md" && [ "$(head -n 1 "$T/note/MASTER.md")" = "$NOTE" ] && [ "$(head -n 1 "$T/note/MASTER-t1.md")" = "$NOTE" ] && [ "$(grep -cF "$NOTE" "$T/note/MASTER.md")" = 1 ] && [ "$(tail -n +3 "$T/note/MASTER.md")" = "$(cat "$T/note/orig.md")" ] && ok "note.sh puts the line on top of MASTER.md and MASTER-t1.md once (twice called), the table below it unchanged" || fail "note.sh on a master table"
+
 # ---------- the plan job: the workflow's own script, run with the inputs
 W1=$REPO/.github/workflows/harsh-matrix-final.yml
 awk '/^        id: plan$/ { f = 1 } f && /^        run: \|$/ { g = 1; next } g { if ($0 ~ /^          / || $0 == "") { sub(/^          /, ""); print } else exit }' "$W1" >"$T/plan.sh"
@@ -86,10 +92,11 @@ plan ctlrerun both refs/heads/main && fail "plan accepted ctlrerun for both host
 for m in topup ctlrerun; do
   plan $m msa2-server refs/heads/feat/x && fail "plan accepted $m from a branch" || { grep -q 'dispatched from main only' "$T/plan.log" && ok "plan: $m from a branch is refused"; } || fail "$m from a branch refused for another reason"
 done
-plan topup msr1 refs/heads/main && ok "plan: topup for msr1 alone is accepted" || fail "plan topup msr1"
+: >"$T/plan.sum"; plan topup msr1 refs/heads/main && ok "plan: topup for msr1 alone is accepted" || fail "plan topup msr1"
+grep -qxF -- "- $NOTE" "$T/plan.sum" && ok "plan: a host-list top-up (no topup_list) writes the line about its control-dependent rows to the job summary" || fail "host-list note missing from the summary: $(cat "$T/plan.sum")"
 grep -q '^topup_list=$' "$T/plan.out" && grep -q '^host_timeout=440$' "$T/plan.out" && ok "plan: without topup_list the output names no list and the limits stay 440 / 360 (each host runs its own list)" || fail "empty topup_list: $(cat "$T/plan.out")"
 for n in started-server routed-requests; do
-  plan topup both refs/heads/main $n.runs.tsv && grep -q "^topup_list=$n.runs.tsv$" "$T/plan.out" && grep -q '^host_timeout=830$' "$T/plan.out" && grep -q '^run_timeout=750$' "$T/plan.out" && ok "plan: topup_list=$n.runs.tsv is accepted for both hosts, passed on, with the limits 830 / 750 minutes" || { fail "plan topup_list $n: $(cat "$T/plan.out")"; tail -3 "$T/plan.log"; }
+  : >"$T/plan.sum"; plan topup both refs/heads/main $n.runs.tsv && ! grep -qF "$NOTE" "$T/plan.sum" && grep -q "top-up list: $n.runs.tsv" "$T/plan.sum" && grep -q "^topup_list=$n.runs.tsv$" "$T/plan.out" && grep -q '^host_timeout=830$' "$T/plan.out" && grep -q '^run_timeout=750$' "$T/plan.out" && ok "plan: topup_list=$n.runs.tsv is accepted for both hosts, passed on, with the limits 830 / 750 minutes, and its job summary has no host-list line" || { fail "plan topup_list $n: $(cat "$T/plan.out")"; tail -3 "$T/plan.log"; }
 done
 plan final both refs/heads/main started-server.runs.tsv && fail "plan accepted topup_list with mode final" || { grep -q 'topup_list is for mode topup only' "$T/plan.log" && ok "plan: topup_list with another mode is refused"; } || fail "topup_list with final refused for another reason: $(tail -2 "$T/plan.log")"
 for bad in ../lists/msr1.runs.tsv lists/msr1.runs.tsv msr1.tsv .runs.tsv 'started-server.runs.tsv x' MSR1.runs.tsv; do
@@ -146,6 +153,7 @@ PY
   [ "$(cat "$OUT/TOPUP-LIST.sha256" | cut -d' ' -f1)" = "$(cd "$TU/lists" && sha $host.runs.tsv | cut -d' ' -f1)" ] && cmp -s "$OUT/TOPUP-LIST.tsv" "$TU/lists/$host.runs.tsv" && ok "$host: the list that ran and its hash are in the output" || fail "$host: TOPUP-LIST"
   [ -s "$OUT/MASTER.md" ] && grep -q 'REPETITION ROUND t1' "$OUT/MASTER.md" && ok "$host: MASTER.md holds the frozen assembler's reading of round t1" || fail "$host: MASTER.md: $(head -3 "$OUT/MASTER.md" 2>&1)"
   [ -s "$OUT/RESULTS-LISTING.txt" ] && [ -s "$OUT/RESULTS-LOGS.sha256" ] && ok "$host: the results directory listing and the hashes of the logs are written" || fail "$host: listing"
+  [ "$(head -n 1 "$OUT/MASTER.md" 2>/dev/null)" = "$NOTE" ] && grep -qF "$NOTE" "$W/summary" && ok "$host: a host-list top-up's MASTER.md and its job summary start with the line about its control-dependent rows" || fail "$host: host-list line on MASTER.md / summary"
   [ -s "$OUT/FINAL-RESULTS-UNTOUCHED.txt" ] && [ ! -e "$OUT/FINAL-RESULTS-CHANGED.txt" ] && [ "$(cat "$(cat "$W/BASE")/final-${SHA:0:12}-47277496272-1/out/results/d300-mc-text-std-norace.log")" = "$(printf 'cell log of the FINAL\nrc=0')" ] && ok "$host: the FINAL's results directory is byte-identical afterwards (fingerprint before and after, and the file itself)" || fail "$host: FINAL results"
   [ ! -e "$R.views" ] && [ -z "$(find "$OUT" -name 'views.*' 2>/dev/null)" ] && ok "$host: no assembler view in the uploaded area (one name per repetition there)" || fail "$host: views in the upload area"
   [ ! -e "$(cat "$W/BASE")/final-${SHA:0:12}-47277496272-1/out/results-alone" ] && ok "$host: nothing was written next to the FINAL's results" || fail "$host: a sibling of the FINAL results appeared"
@@ -183,6 +191,7 @@ HM_TOPUP_LIST=started-server.runs.tsv topup_run tn topup msa2-server amd64
 OUT=$(cat "$W/OUT")
 [ "$(cat "$W/TL")" = started-server.runs.tsv ] && [ "$(grep -c . "$OUT/TOPUP-EXPANDED.tsv" 2>/dev/null)" = 105 ] && cmp -s "$OUT/TOPUP-LIST.tsv" "$TU/lists/started-server.runs.tsv" && grep -q '  harshfinal/topup/lists/started-server.runs.tsv$' "$OUT/TOPUP-LIST.sha256" && ok "run.sh topup with HM_TOPUP_LIST=started-server.runs.tsv: the named list ran on msa2-server (105 repetitions, the 9 control runs among them), and it and its hash are in the output" || fail "named list: $(tail -3 "$W/run.out")"
 [ "$(cat "$W/rc")" = 0 ] && [ "$(grep -l -x 'rc=0' "$(cat "$W/R")"/*.log 2>/dev/null | wc -l | tr -d ' ')" = 105 ] && ok "run.sh topup with the named list exits 0 after 105 repetition cells" || fail "named list run: exit $(cat "$W/rc")"
+[ -s "$OUT/MASTER.md" ] && ! grep -qF "$NOTE" "$OUT/MASTER.md" && ! grep -qF "$NOTE" "$W/summary" && ok "run.sh topup with a named list: no host-list line on MASTER.md or in the job summary" || fail "named list: MASTER.md missing or carries the host-list line"
 HM_TOPUP_LIST=../lists/msr1.runs.tsv topup_run tn2 topup msr1 arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'HM_TOPUP_LIST must be the file name of a list' "$W/run.out" && [ ! -e "$(cat "$W/R")" ] && ok "run.sh topup refuses an HM_TOPUP_LIST that is a path, before any cell" || fail "path not refused: $(tail -2 "$W/run.out")"
 HM_TOPUP_LIST=missing.runs.tsv topup_run tn3 topup msr1 arm64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'there is no list' "$W/run.out" && ok "run.sh topup refuses an HM_TOPUP_LIST that does not exist" || fail "missing named list not refused: $(tail -2 "$W/run.out")"
 topup_run tb topup bogus amd64; [ "$(cat "$W/rc")" != 0 ] && grep -q 'has no list for host bogus' "$W/run.out" && [ ! -e "$(cat "$W/R")" ] && ok "run.sh topup refuses a host without a list" || fail "topup bogus host: $(tail -2 "$W/run.out")"

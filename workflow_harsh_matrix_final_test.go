@@ -479,6 +479,35 @@ func TestHarshMatrixFinalTopup(t *testing.T) {
 	if !strings.Contains(jobSection(t, called, "host"), "HM_TOPUP_LIST: ${{ inputs.topup_list }}") {
 		t.Error("the host job does not hand topup_list to run.sh as HM_TOPUP_LIST")
 	}
+	// a top-up of the host lists (no topup_list) carries one line about its close-after and D-shape rows: in the plan's job summary and, through topup/note.sh
+	// after the assembler, on top of the master tables; a named list gets none
+	const hostListNote = "Close-after and D-shape rows of this topup are read against the controls of the run named in the 5 Dec declaration (TOPUP-DECLARATION-20261205.md); they are not a verdict by themselves."
+	if o, err := exec.Command("bash", "harshfinal/topup/note.sh", "--print").Output(); err != nil || string(o) != hostListNote+"\n" {
+		t.Errorf("topup/note.sh --print = %q, %v", o, err)
+	}
+	if !strings.Contains(plan, `if [ "$IN_MODE" = topup ] && [ -z "$IN_TOPUP_LIST" ]; then echo "- $(bash harshfinal/topup/note.sh --print)"; fi`) {
+		t.Error("the plan's job summary does not carry the host-list line for a top-up without topup_list")
+	}
+	md := t.TempDir()
+	for _, f := range []string{"MASTER.md", "MASTER-t1.md"} {
+		if err := os.WriteFile(filepath.Join(md, f), []byte("# table\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if o, err := exec.Command("bash", "harshfinal/topup/note.sh", filepath.Join(md, "MASTER.md")).CombinedOutput(); err != nil {
+			t.Fatalf("note.sh: %v\n%s", err, o)
+		}
+	}
+	for _, f := range []string{"MASTER.md", "MASTER-t1.md"} {
+		if b, _ := os.ReadFile(filepath.Join(md, f)); string(b) != hostListNote+"\n\n# table\n" {
+			t.Errorf("%s after note.sh (twice) = %q", f, b)
+		}
+	}
+	if rs, err := os.ReadFile("harshfinal/run.sh"); err != nil || !strings.Contains(string(rs), `if [ "$mode" = topup ] && [ -z "${HM_TOPUP_LIST:-}" ] && [ -f "$MASTER" ]; then
+    bash "$HF/topup/note.sh" "$MASTER"`) {
+		t.Error("run.sh does not put the host-list line on the master table of a top-up without topup_list")
+	}
 	if rs, err := os.ReadFile("harshfinal/run.sh"); err != nil || !strings.Contains(string(rs), `local name=${HM_TOPUP_LIST:-$HM_HOST.runs.tsv}`) || !strings.Contains(string(rs), `python3 "$HF/topup/expand.py" controls "$list"`) {
 		t.Error("run.sh does not take its top-up list from HM_TOPUP_LIST, or does not check its control runs")
 	}

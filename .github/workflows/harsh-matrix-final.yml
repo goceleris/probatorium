@@ -179,6 +179,8 @@ jobs:
             echo "- celeris \`$IN_SHA\`, manifest \`$IN_MANIFEST\`"
             echo "- host job limit $host_timeout minutes, run step $run_timeout minutes"
             [ "$IN_MODE" != topup ] || echo "- top-up list: ${IN_TOPUP_LIST:-the list of each host, <host>.runs.tsv}"
+            # a top-up of the host lists: their close-after and D-shape rows run without the control lanes (one line, topup/note.sh; run.sh puts it on the master tables too)
+            if [ "$IN_MODE" = topup ] && [ -z "$IN_TOPUP_LIST" ]; then echo "- $(bash harshfinal/topup/note.sh --print)"; fi
           } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
       # Every commit the cluster runs is proven reachable from a goceleris/celeris branch or tag (as celeris-stress does): the commit under test and the
       # two control commits the control builds use (12985d6, a1154a6; harshfinal/build.sh). One step each, so a failure names the commit. A probe builds

@@ -16,7 +16,7 @@ test sources, the lane lists, the sizes and the verdict rules are the frozen fil
 | `paths.sh verify.sh docker-ready.sh images.sh fixtures.sh build.sh run.sh probe.sh lib.sh failrows.sh` | the host layer, one step each |
 | `docker-state.sh`, `docker-prepare.yml`, `docker-teardown.yml` | Docker left exactly as the benchmark flow leaves it (below) |
 | `final-rerun-loop.sh`, `merge-rerun.py` | the re-run rounds of hang rows that load excused |
-| `topup/` | the top-up and the control re-run (below): the two list files, the expander, the round-by-round assembler, the FINAL's recorded binary hashes |
+| `topup/` | the top-up and the control re-run (below): the host lists and the named lists, the expander and its control guard, the round-by-round assembler, the host-list line (`note.sh`), the FINAL's recorded binary hashes |
 | `supp/` | the supplementary run (below): the amended copy of `k_test.go`, the rule and its unit test, the twelve cells, and the checks that prove the amended copy differs from the frozen one only in the declared hunks |
 | `smoke/` | `select.py` and the lists it produced: a few real cells of every lane |
 | `expected/` | per-architecture binary hashes of the smoke, committed before the final (`BINARIES-<arch>.sha256`) |
@@ -113,7 +113,10 @@ runner, load watcher, ONE-WORKER rule, 20-minute cap and re-run loop. They read 
   - **The controls ride along.** A close-after run (lanes KA, KAR, KAH) is read against lane CTLKA and a D-shape run (lanes DS, DR) against lane CTLD, as the frozen
     definition states (D5; `topup/expand.py` reads the pairs from that sentence). A named list that holds such a run carries every run of its control lane, with at least
     as many repetitions, so a top-up reads as the harsh run reads; `expand.py controls` refuses one that does not. The 5 December host lists are not named lists and are
-    not held to this (their rows pool with the FINAL's own; the D rows of `msa2-server.runs.tsv` carry no control).
+    not held to this (their rows pool with the FINAL's own; the D rows of `msa2-server.runs.tsv` carry no control). A top-up of the host lists therefore says so
+    in one line (`topup/note.sh`): in the plan's job summary, and on top of `MASTER.md` and each `MASTER-t<k>.md`, put there by `run.sh` after the assembler (which is
+    not touched): "Close-after and D-shape rows of this topup are read against the controls of the run named in the 5 Dec declaration
+    (TOPUP-DECLARATION-20261205.md); they are not a verdict by themselves." A named list gets no such line.
   Which one a run uses is decided with the change it re-runs for. The plan job refuses `topup_list` for any other mode, a name that is not a plain file name ending in
   `.runs.tsv`, a missing file, a wrong header, a list that does not expand and a list without its control runs; `run.sh` (`HM_TOPUP_LIST`) checks the name, the file, its
   manifest line and the control runs again.

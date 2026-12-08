@@ -299,6 +299,11 @@ finish() {  # exit code
       rc=1
     fi
   fi
+  # a top-up of the host lists (no topup_list): the one line about its close-after and D-shape rows goes on top of the master tables, after the
+  # assembler wrote them (topup/note.sh; the frozen assembler is not touched), so it also heads the job summary below
+  if [ "$mode" = topup ] && [ -z "${HM_TOPUP_LIST:-}" ] && [ -f "$MASTER" ]; then
+    bash "$HF/topup/note.sh" "$MASTER" || hm_log "topup/note.sh could not put its line on top of $MASTER"
+  fi
   if [ -f "$MASTER" ]; then
     head -n 80 "$MASTER"
     new_fail_rows
