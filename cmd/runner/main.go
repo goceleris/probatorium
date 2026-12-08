@@ -69,6 +69,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -1764,6 +1765,31 @@ func runRatedSweep(parent context.Context, cfg Config, base loadgen.Config, satu
 	return sw
 }
 
+// loadgenSchedulerWait reads loadgen's Result.SchedulerWait and
+// SchedulerWaitReason (scheduler_wait, scheduler_wait_reason: the rated wait
+// between ticks and why, loadgen v1.4.16 and later) by field name, so the
+// runner still builds against a loadgen that has neither (v1.4.15: both read
+// empty). Once go.mod pins v1.4.16 or later this can be a plain field copy.
+func loadgenSchedulerWait(res any) (wait, reason string) {
+	v := reflect.ValueOf(res)
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return "", ""
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return "", ""
+	}
+	field := func(name string) string {
+		if f := v.FieldByName(name); f.IsValid() && f.Kind() == reflect.String {
+			return f.String()
+		}
+		return ""
+	}
+	return field("SchedulerWait"), field("SchedulerWaitReason")
+}
+
 // newRatedPassRecord turns what loadgen returned for one rated pass into its
 // record. A pass is kept (status ok) exactly when loadgen returned no error and
 // a result with requests: the condition under which the runner has always kept
@@ -1787,6 +1813,7 @@ func newRatedPassRecord(frac, target float64, window time.Duration, res *loadgen
 		rec.ShortfallRequests = int64(math.Round(target*d.Seconds())) - res.Requests - res.Errors
 		rec.P50, rec.P999, rec.Max = res.Latency.P50, res.Latency.P999, res.Latency.Max
 		rec.LoadgenVersion = res.LoadgenVersion
+		rec.SchedulerWait, rec.SchedulerWaitReason = loadgenSchedulerWait(res)
 	}
 	switch {
 	case runErr != nil:

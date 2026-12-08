@@ -115,6 +115,15 @@ type RatedPassRecord struct {
 	Start          time.Time `json:"start,omitzero"`
 	End            time.Time `json:"end,omitzero"`
 	LoadgenVersion string    `json:"loadgen_version,omitempty"`
+
+	// SchedulerWait and SchedulerWaitReason are loadgen's scheduler_wait and
+	// scheduler_wait_reason for the pass: the wait between ticks ("spin" or
+	// "timer") and why it was picked ("auto: ..." or "forced by the flag").
+	// loadgen v1.4.16 and later report them (goceleris/loadgen#102); a pass
+	// run by an older loadgen leaves both empty. Compare rated passes only
+	// between the same loadgen_version and scheduler_wait.
+	SchedulerWait       string `json:"scheduler_wait,omitempty"`
+	SchedulerWaitReason string `json:"scheduler_wait_reason,omitempty"`
 }
 
 // Kept reports whether the record is a pass latency_at_slo and the headline
