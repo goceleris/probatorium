@@ -31,7 +31,7 @@ package servers
 // msa2-server (amd64, J1CONF): no mask, no GOMAXPROCS; the first x column and the first base column carry PROBATORIUM_CELERIS_DEBUG_START=1.
 //
 // Column names are pj1<queue>-<seq>-<engine>-<part>-<arm> with seq the run order, so the sorted name is the run order. Queues q1, qb, q2, cf
-// and in (J1INT). Parts: t1 (the table's h1 cells), t2 (its HTTP/2 cell, on the auto+upg-async sibling), xp (XP4's cells), db ((B)), dg
+// and in (J1INT), il (J1INTLR). Parts: t1 (the table's h1 cells), t2 (its HTTP/2 cell, on the auto+upg-async sibling), xp (XP4's cells), db ((B)), dg
 // ((D), the diag pair), cf (the confirmation), ir (the interrupt cell, ONE cell per column), lr (the owner's loss rows, unmasked), l2 (their
 // HTTP/2 cell). Framework is never "celeris". Every column carries PROBATORIUM_CELERIS_SF_COLUMN=<its name> beside its arm's environment.
 
@@ -229,11 +229,21 @@ func J1Plan() map[string][]J1Col {
 			}
 		}
 	}
+	// J1INTLR: the owner's first table's loss rows on io_uring and adaptive, unmasked as LPMATRIX measured them (the epoll rows are in J1INT)
+	for w := 0; w < 3; w++ {
+		for _, e := range []string{"iouring", "adaptive"} {
+			for p := 0; p < 3; p++ {
+				arm := J1LRArms[(p+w)%3]
+				add("il", e, "lr", arm, unmasked(arm), J1LRCells)
+				add("il", e, "l2", arm, unmasked(arm), []string{"get-json-h2"})
+			}
+		}
+	}
 	return plan
 }
 
 // J1Queues are the queues in J1Plan, in a fixed order.
-var J1Queues = []string{"q1", "qb", "q2", "cf", "in"}
+var J1Queues = []string{"q1", "qb", "q2", "cf", "in", "il"}
 
 func j1Register(c J1Col) {
 	base, ok := Registry[c.Base]
