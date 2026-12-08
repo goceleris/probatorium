@@ -251,6 +251,16 @@ func Deploy() error {
 		return err
 	}
 	for _, c := range goComps {
+		// servers.GoBinary.BuildTags ("appended to go build -tags verbatim"): one binary per module, so every column of the module agrees; nil (no flag) for every module that
+		// carries no tags, which is the whole grid except the YIELDGATE lane's ON and OFF modules.
+		tags, err := servers.ModuleBuildTags(c)
+		if err != nil {
+			return err
+		}
+		var tagArgs []string
+		if len(tags) > 0 {
+			tagArgs = []string{"-tags=" + strings.Join(tags, ",")}
+		}
 		for _, arch := range []string{"amd64", "arm64"} {
 			jobs = append(jobs, bin{
 				label:  "competitor " + c + " linux/" + arch,
@@ -258,6 +268,7 @@ func Deploy() error {
 				pkg:    ".",
 				out:    filepath.Join(stagingDir, "competitor-"+c+"-"+arch),
 				arch:   arch,
+				args:   tagArgs,
 			})
 		}
 	}
