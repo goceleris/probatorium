@@ -271,7 +271,9 @@ jobs:
       BENCH_CELLS: ${{ github.event.inputs.cells || '' }}
       # The database containers' own CPUs (input db_cpuset); empty = unpinned. ansible/bench.yml reads it
       # with lookup('env') and validates it before any docker run.
-      BENCH_DB_CPUSET: ${{ github.event.inputs.db_cpuset || '' }}
+      # Job 1 gate, part (B) only (branch ab/job1gate-ed45d14e-db25-*, throwaway): the database containers on CPUs 2-5 when the dispatch
+      # does not name db_cpuset (the queue dispatcher sends no db_cpuset field), the SUT masked off them by its column env.
+      BENCH_DB_CPUSET: ${{ github.event.inputs.db_cpuset || '2-5' }}
       # PUBLISH POLICY. Two rules, in order:
       #
       #   1. profile=fast NEVER publishes — full stop, regardless of the
