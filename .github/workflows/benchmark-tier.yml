@@ -108,6 +108,11 @@ on:
         required: false
         type: string
         default: "1"
+      db_cpuset:
+        description: "CPUs of their own for the database containers of the driver cells (postgres, redis, memcached), as docker --cpuset-cpus takes them (for example 2-5 or 2,3). Empty (DEFAULT) = unpinned, the bench as it has always been. The SUT is NOT masked by this input: an arm that must stay off these CPUs sets PROBATORIUM_SUT_CPUS (and GOMAXPROCS) in its column env. Lane branches only (celeris v1.6.0 Job 1 gate, both ways)."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -264,6 +269,9 @@ jobs:
       # (mage_tier.go setBenchEnvFromProfile honours a non-blank preset the
       # same way it honours BENCH_DURATION / BENCH_WARMUP).
       BENCH_CELLS: ${{ github.event.inputs.cells || '' }}
+      # The database containers' own CPUs (input db_cpuset); empty = unpinned. ansible/bench.yml reads it
+      # with lookup('env') and validates it before any docker run.
+      BENCH_DB_CPUSET: ${{ github.event.inputs.db_cpuset || '' }}
       # PUBLISH POLICY. Two rules, in order:
       #
       #   1. profile=fast NEVER publishes — full stop, regardless of the

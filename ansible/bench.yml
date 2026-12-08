@@ -176,9 +176,25 @@
     # --tmpfs world-writable (1777) and postgres refuses to start on a data
     # directory that isn't u=rwx,go= — initdb creates the subdir with correct
     # permissions itself.
+    - name: dbservices | the database containers' own CPUs (BENCH_DB_CPUSET; empty = unpinned)
+      ansible.builtin.set_fact:
+        db_cpuset: "{{ lookup('env', 'BENCH_DB_CPUSET') | default('', true) | trim }}"
+      when:
+        - inventory_hostname == bench_target
+        - bench_needs_dbservices | default(false) | bool
+
+    - name: dbservices | refuse a malformed BENCH_DB_CPUSET
+      ansible.builtin.fail:
+        msg: "BENCH_DB_CPUSET={{ db_cpuset }} is not a CPU list docker --cpuset-cpus takes (digits, commas and ranges only)"
+      when:
+        - inventory_hostname == bench_target
+        - bench_needs_dbservices | default(false) | bool
+        - db_cpuset | length > 0
+        - db_cpuset is not regex('^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$')
+
     - name: dbservices | resolve fixture-container storage + durability flags
       ansible.builtin.set_fact:
-        db_log_caps: "--log-opt max-size=10m --log-opt max-file=1"
+        db_log_caps: "--log-opt max-size=10m --log-opt max-file=1{{ (' --cpuset-cpus=' ~ db_cpuset) if (db_cpuset | default('') | length > 0) else '' }}"
         db_pg_store: >-
           {{ '--tmpfs /var/lib/postgresql/data:rw,size=4g -e PGDATA=/var/lib/postgresql/data/pgdata'
              if (bench_db_ephemeral | default(true) | bool) else '' }}
@@ -222,6 +238,18 @@
       args:
         executable: /bin/bash
       changed_when: true
+      when:
+        - inventory_hostname == bench_target
+        - bench_needs_dbservices | default(false) | bool
+
+    - name: dbservices | record each database container's CPUs in the bench log (BENCH_DB_CPUSET)
+      ansible.builtin.shell: |
+        for c in probatorium-pg probatorium-redis probatorium-mc; do
+          echo "dbservices cpuset $c=[$(docker inspect --format '{{ '{{' }}.HostConfig.CpusetCpus{{ '}}' }}' $c)] wanted=[{{ db_cpuset | default('') }}]"
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false
       when:
         - inventory_hostname == bench_target
         - bench_needs_dbservices | default(false) | bool
