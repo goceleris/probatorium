@@ -168,11 +168,11 @@ func TestJ1QueueFilesCTL(t *testing.T) {
 		}
 		kv[k] = v
 	}
-	if kv["target"] != J1CTLTarget || kv["profile"] != "fast" || kv["publish"] != "false" || kv["baseline"] != "false" || kv["competitors"] != "all" || kv["sampler_interval"] != "0.05" {
+	if kv["target"] != J1CTLTarget || kv["profile"] != "fast" || kv["publish"] != "false" || kv["baseline"] != "false" || kv["competitors"] != "all" {
 		t.Fatalf("fields %v", kv)
 	}
-	if len(kv) != 8 {
-		t.Fatalf("fields %v: want profile target baseline competitors deploy_competitors publish sampler_interval cells", kv)
+	if len(kv) != 7 {
+		t.Fatalf("fields %v: want profile target baseline competitors deploy_competitors publish cells (the dispatcher refuses any other input, sampler_interval among them)", kv)
 	}
 	var want []string
 	mods := map[string]bool{}
