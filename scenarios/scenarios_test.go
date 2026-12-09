@@ -19,6 +19,7 @@ var expectedRegistry = []string{
 	"get-json-1k",
 	"get-simple",
 	"post-4k",
+	"post-4k-512c", // COST1573 lane: scenarios/cost1573_scenarios.go
 
 	// static H2-prior-knowledge (2) — exercise h2c-noupg and other
 	// HTTP2C-capable cells that the H1 variants skip. v1.5.4 cut the

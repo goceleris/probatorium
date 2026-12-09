@@ -62,6 +62,7 @@ var clientLoadTable = map[string]ClientLoad{
 	// bandwidth rows: 14-18 Gbit/s on x86, 7-10 on arm64.
 	"post-4k":       LoadHeavy, // 548k | 226k rps, 18.0 | 7.4 Gbit/s
 	"post-4k-h2":    LoadHeavy, // 428k | 233k rps, 14.0 | 7.6 Gbit/s
+	"post-4k-512c":  LoadHeavy, // COST1573 lane: post-4k at 512 connections; the bandwidth row stays heavy
 	"ws-large-echo": LoadHeavy, // 35k | 20k rps, 18.3 | 10.4 Gbit/s
 	"get-json-1k":   LoadHeavy, // 952k | 361k rps, 7.8 | 3.0 Gbit/s
 
