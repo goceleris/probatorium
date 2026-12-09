@@ -19,7 +19,7 @@ func TestC15Columns(t *testing.T) {
 	for i, c := range cols {
 		names = append(names, c.Name)
 		r, ok := Registry[c.Name]
-		if !ok || r.Framework == "celeris" || r.Engine != c.Engine+"-h1-async" || len(r.SUTEnv) != 0 {
+		if !ok || r.Framework == "celeris" || r.Engine != c.Engine+"-h1-async" || len(r.SUTEnv) != 1 || r.SUTEnv[C15ColumnEnv] != c.Name {
 			t.Fatalf("%s: %v %+v", c.Name, ok, r)
 		}
 		if r.Bin.(GoBinary).ModuleDir != C15Arms[c.Arm].Dir || r.FrameworkVersion != C15Arms[c.Arm].Pin {

@@ -17,7 +17,12 @@ import "fmt"
 //
 // Three windows per engine, the two engines interleaved (epoll w1, iouring w1, epoll w2, iouring w2, epoll w3, iouring w3), four columns per window:
 // columns pc15-<seq>-<engine>-<arm>, the sorted name is the run order. Each column runs the four cells get-simple, post-4k, get-simple-512c and
-// post-4k-512c (the last registered by this lane, scenarios/cost1573_scenarios.go). Framework is never "celeris". No environment is set on any column.
+// post-4k-512c (the last registered by this lane, scenarios/cost1573_scenarios.go). Framework is never "celeris". Every column carries
+// PROBATORIUM_CELERIS_SF_COLUMN=<its name> (the identity in server.log line 1, as the IRHTTP and J1 lanes do); no other environment.
+// ansible/tasks/run_bench_cell.yml carries the SCRZ-D1 capture (boot id and NIC interrupt rows around each column), byte-identical to the IRHTTP and J1 lanes.
+
+// C15ColumnEnv is the one environment variable every column carries: its own name.
+const C15ColumnEnv = "PROBATORIUM_CELERIS_SF_COLUMN"
 
 // C15Arm is one arm's module and celeris pin.
 type C15Arm struct {
@@ -94,6 +99,7 @@ func init() {
 		col.Framework = "celeris-c15-" + c.Arm
 		col.FrameworkVersion = a.Pin
 		col.Bin = GoBinary{ModuleDir: a.Dir}
+		col.SUTEnv = map[string]string{C15ColumnEnv: c.Name}
 		if _, dup := Registry[col.Name]; dup {
 			panic("c15 arms: duplicate column " + col.Name)
 		}
