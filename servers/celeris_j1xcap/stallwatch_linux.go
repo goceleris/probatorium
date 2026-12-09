@@ -19,7 +19,9 @@ func readTrim(p string) string {
 }
 
 // readTasks reads every thread of this process.
-func readTasks() []taskStat {
+// readTasks reads every thread of this process; full adds the status switches, wchan, syscall and the kernel stack of a running thread
+// (about four more files a thread), the baseline reads the stat fields only.
+func readTasks(full bool) []taskStat {
 	ents, err := os.ReadDir("/proc/self/task")
 	if err != nil {
 		return nil
@@ -33,6 +35,11 @@ func readTasks() []taskStat {
 		}
 		t, err := parseTaskStat(string(b))
 		if err != nil {
+			continue
+		}
+		if !full {
+			t.Wchan, t.Syscall = "-", "-"
+			out = append(out, t)
 			continue
 		}
 		if st, err := os.ReadFile(base + "status"); err == nil {
@@ -50,4 +57,7 @@ func readTasks() []taskStat {
 }
 
 // procThreads is the snapshot text.
-func procThreads() string { return formatTasks(readTasks()) }
+func procThreads() string { return formatTasks(readTasks(true)) }
+
+// procThreadsLite is the 1 Hz baseline: stat fields only.
+func procThreadsLite() string { return formatTasks(readTasks(false)) }

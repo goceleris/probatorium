@@ -19,6 +19,15 @@ package main
 //	server.log                         ONE line "STALLWATCH event=<n> t=<UTC RFC3339 ms> ..." at detection; a start line (the proof the dog is armed and
 //	                                   where it writes) and a shutdown summary line, neither an event line.
 //
+// A PROCESS-WIDE STOP (the four gate events look like one: one thread in the runtime's stop loop, one goroutine that cannot be preempted, every
+// other P stopped) stops this watchdog's own ticker with the world, so no silence can be counted while it lasts. The first tick after the world
+// restarts comes 300 ms or more after the previous one: that is an event of its own kind ("late", gap_ms on the clock) under the same cap and the same
+// traffic rule. Its records are made AFTER the stop, so the snapshot A is not the stall: the evidence is (1) the runtime's own stop-the-world pause
+// histograms (runtime/metrics /sched/pauses/*, no stop-the-world to read; a pause of 100 ms or more, counted in the server.log line as stw_ge_100ms,
+// proves a stop that lasted) and (2) the 1 Hz thread baseline (stat fields only, about 25 small reads a second): the A snapshot minus the baseline is
+// the CPU every thread used while the process could not tick, i.e. the spinning threads and their CPUs. A column with a zero-throughput second in its
+// 1 Hz series but no STALLWATCH line cannot be a stall this watchdog saw: it is a runtime-wide stop that did not even end inside the column.
+//
 // WINDOW: the benchmark starts a fresh server process per column and a column here runs ONE cell, so a window is the process lifetime. There is no
 // cell-boundary signal in the server. The respawn supervisor can start the process again inside one column: the cap counts the stall-<column>-* files
 // already in the folder at start, so the three-per-window cap holds across a respawn.
@@ -61,6 +70,7 @@ const (
 	stallMaxEvents  = 3                      // dumps per window
 	stallSampleB    = 250 * time.Millisecond // second thread snapshot after the first
 	stallSampleEach = 100 * time.Millisecond // EngineInfo sampler period
+	stallBaseEvery  = 20                     // ticks between thread baselines: 1 s
 	stallColumnEnv  = "PROBATORIUM_CELERIS_SF_COLUMN"
 	stallDirEnv     = "PROBATORIUM_CELERIS_STALL_DIR" // test and manual override; the bench never sets it
 )
@@ -84,18 +94,28 @@ type stallEvent struct {
 	Conns      int64
 	EngineReqs uint64
 	MetricsAge time.Duration // age of the Conns / EngineReqs reading
+	Kind       string        // "silent": 300 ms of ticks without a completed request; "late": the watchdog's own tick came 300 ms or more late (the world was stopped)
+	GapMS      int64         // late: the gap between two ticks
+}
+
+// stallBase is the 1 Hz thread baseline (stat fields only): the A snapshot minus it says which threads used CPU while the process could not tick.
+type stallBase struct {
+	at   time.Time
+	text string
 }
 
 // stallSinks are everything capture touches outside the process's memory; tests replace them.
 type stallSinks struct {
-	logf       func(format string, args ...any)
-	writeFile  func(name string, data []byte) error // a new file in the artifact folder
-	appendFile func(name string, data []byte) error
-	threads    func() string            // one snapshot of /proc/self/task
-	threadDiff func(a, b string) string // the A->B table
-	goroutines func(w io.Writer) error  // runtime/pprof goroutine profile, debug=2
-	sleep      func(time.Duration)
-	now        func() time.Time
+	logf        func(format string, args ...any)
+	writeFile   func(name string, data []byte) error // a new file in the artifact folder
+	appendFile  func(name string, data []byte) error
+	threads     func() string            // one snapshot of /proc/self/task
+	threadsLite func() string            // the same, stat fields only (the 1 Hz baseline)
+	pauses      func() (int64, string)   // runtime stop-the-world pause histograms: pauses of 100 ms or more, and the text
+	threadDiff  func(a, b string) string // the A->B table
+	goroutines  func(w io.Writer) error  // runtime/pprof goroutine profile, debug=2
+	sleep       func(time.Duration)
+	now         func() time.Time
 }
 
 type stallWatch struct {
@@ -110,8 +130,11 @@ type stallWatch struct {
 	metricsAt  atomic.Int64 // unix nano of the last reading; 0 = none yet
 
 	// owned by the goroutine that calls step
-	hist       uint64       // bit i = the tick i ticks ago had a completed request
-	silent     int          // consecutive silent ticks
+	hist       uint64    // bit i = the tick i ticks ago had a completed request
+	silent     int       // consecutive silent ticks
+	lastTick   time.Time // the previous tick: a gap of 300 ms or more is a "late" event (a process-wide stop stops the watchdog too)
+	suppress   bool      // a late event was raised: no silent event until a request completes again
+	base       atomic.Pointer[stallBase]
 	lastBusy   time.Time    // the tick that last saw a completed request: the silence is measured from it on the clock (a starved watchdog coalesces ticks)
 	events     atomic.Int64 // events in this window (including files found at start); written by step only, read by Summary
 	idleSilent atomic.Int64 // silences of 300 ms or more that did not qualify
@@ -146,8 +169,14 @@ func (w *stallWatch) stamp() {
 }
 
 // step is one 50 ms tick. conns is the open-connection reading. It returns the event to capture, if this tick is the one that completes 300 ms of
-// silence in a stretch that is an event and the window still has room. It reads the stamp, moves the epoch on, and touches nothing else.
+// silence in a stretch that is an event and the window still has room, OR if this tick itself came 300 ms or more after the previous one: while the
+// Go runtime has the world stopped, the ticker goroutine is stopped with it, and the first tick after the world restarts is the only sign. It reads
+// the stamp, moves the epoch on, and touches nothing else.
 func (w *stallWatch) step(now time.Time, conns int64) (stallEvent, bool) {
+	prev := w.lastTick
+	w.lastTick = now
+	late := !prev.IsZero() && now.Sub(prev) >= stallSilenceTk*stallTick
+	leadBefore := bits.OnesCount64(w.hist & (1<<stallLeadTicks - 1))
 	e := w.st.epoch.Load()
 	busy := w.st.seen.Load() == e
 	w.st.epoch.Store(e + 1)
@@ -156,13 +185,23 @@ func (w *stallWatch) step(now time.Time, conns int64) (stallEvent, bool) {
 		w.hist |= 1
 		w.silent = 0
 		w.lastBusy = now
-		return stallEvent{}, false
+		w.suppress = false
+	} else {
+		w.silent++
 	}
-	w.silent++
-	if w.silent != stallSilenceTk {
+	if late {
+		w.suppress = true
+		return w.raise(now, conns, "late", leadBefore, now.Sub(prev).Milliseconds(), now.Sub(prev).Milliseconds())
+	}
+	if busy || w.silent != stallSilenceTk || w.suppress {
 		return stallEvent{}, false
 	}
 	lead := bits.OnesCount64((w.hist >> uint(w.silent)) & (1<<stallLeadTicks - 1))
+	return w.raise(now, conns, "silent", lead, w.silentMS(now), 0)
+}
+
+// raise decides whether a silence or a late tick is an event: connections open, traffic before it, room in the window.
+func (w *stallWatch) raise(now time.Time, conns int64, kind string, lead int, silentMS, gapMS int64) (stallEvent, bool) {
 	if conns <= 0 || lead < stallLeadMin {
 		w.idleSilent.Add(1)
 		return stallEvent{}, false
@@ -171,7 +210,7 @@ func (w *stallWatch) step(now time.Time, conns int64) (stallEvent, bool) {
 		return stallEvent{}, false
 	}
 	n := int(w.events.Add(1))
-	ev := stallEvent{N: n, At: now, SilentMS: w.silentMS(now), LeadBusy: lead, Conns: conns, EngineReqs: w.engineReqs.Load()}
+	ev := stallEvent{N: n, At: now, SilentMS: silentMS, LeadBusy: lead, Conns: conns, EngineReqs: w.engineReqs.Load(), Kind: kind, GapMS: gapMS}
 	if at := w.metricsAt.Load(); at != 0 {
 		ev.MetricsAge = now.Sub(time.Unix(0, at))
 	}
@@ -198,16 +237,23 @@ func (w *stallWatch) name(n int, kind string) string {
 func (w *stallWatch) capture(ev stallEvent) {
 	s := w.sinks
 	a := s.threads()
+	stwN, stwText := s.pauses()
 	files := "none"
 	if w.dir != "" {
 		files = w.name(ev.N, "threads") + "," + w.name(ev.N, "goroutines")
-		hdr := fmt.Sprintf("# %s snapshot A at %s (stall detected: no request completed for >= %d ms, %d connections open)\n", strings.TrimSuffix(w.name(ev.N, "threads"), ".txt"), stallStamp(ev.At), ev.SilentMS, ev.Conns)
-		if err := s.writeFile(w.name(ev.N, "threads"), []byte(hdr+a)); err != nil {
+		hdr := fmt.Sprintf("# %s snapshot A at %s (kind=%s: no request completed for >= %d ms or the watchdog tick came that late; %d connections open)\n",
+			strings.TrimSuffix(w.name(ev.N, "threads"), ".txt"), stallStamp(ev.At), ev.Kind, ev.SilentMS, ev.Conns)
+		body := a + "\n# runtime stop-the-world pauses (runtime/metrics histograms; any pause of 100 ms or more is a stop that lasted):\n" + stwText
+		if b := w.base.Load(); b != nil {
+			body += fmt.Sprintf("\n# threads that used CPU between the 1 Hz baseline (taken %s, %d ms before A; stat fields only) and A, busiest first (ticks of 10 ms): for a late event this is the stall itself\n%s",
+				stallStamp(b.at), ev.At.Sub(b.at).Milliseconds(), s.threadDiff(b.text, a))
+		}
+		if err := s.writeFile(w.name(ev.N, "threads"), []byte(hdr+body)); err != nil {
 			s.logf("STALLWATCH event=%d write %s: %v", ev.N, w.name(ev.N, "threads"), err)
 		}
 	}
-	s.logf("STALLWATCH event=%d t=%s column=%s silent_ms=%d lead_busy=%d/%d conns=%d engine_reqs=%d metrics_age_ms=%d dir=%q files=%s",
-		ev.N, stallStamp(ev.At), w.column, ev.SilentMS, ev.LeadBusy, stallLeadTicks, ev.Conns, ev.EngineReqs, ev.MetricsAge.Milliseconds(), w.dir, files)
+	s.logf("STALLWATCH event=%d t=%s kind=%s column=%s silent_ms=%d gap_ms=%d lead_busy=%d/%d conns=%d engine_reqs=%d metrics_age_ms=%d stw_ge_100ms=%d dir=%q files=%s",
+		ev.N, stallStamp(ev.At), ev.Kind, w.column, ev.SilentMS, ev.GapMS, ev.LeadBusy, stallLeadTicks, ev.Conns, ev.EngineReqs, ev.MetricsAge.Milliseconds(), stwN, w.dir, files)
 	w.captured.Add(1)
 	if w.dir == "" {
 		return
@@ -300,7 +346,12 @@ func (w *stallWatch) sampleLoop(get func() (int64, uint64, bool)) {
 func (w *stallWatch) run() {
 	t := time.NewTicker(stallTick)
 	defer t.Stop()
+	k := 0
 	for now := range t.C {
+		k++
+		if k%stallBaseEvery == 1 {
+			w.base.Store(&stallBase{at: now, text: w.sinks.threadsLite()})
+		}
 		if ev, ok := w.step(now, w.conns.Load()); ok {
 			go w.capture(ev)
 		}
@@ -330,11 +381,13 @@ func realStallSinks(dir string) stallSinks {
 			_, err = f.Write(data)
 			return err
 		},
-		threads:    procThreads,
-		threadDiff: procThreadDiff,
-		goroutines: goroutineProfile,
-		sleep:      time.Sleep,
-		now:        time.Now,
+		threads:     procThreads,
+		threadsLite: procThreadsLite,
+		pauses:      stwPauses,
+		threadDiff:  procThreadDiff,
+		goroutines:  goroutineProfile,
+		sleep:       time.Sleep,
+		now:         time.Now,
 	}
 }
 

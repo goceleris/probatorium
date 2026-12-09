@@ -50,8 +50,10 @@ func (f *fakeSinks) sinks() stallSinks {
 			f.files[n] += string(d)
 			return nil
 		},
-		threads:    func() string { return "tid\tname\n1\tfake\n" },
-		threadDiff: func(a, b string) string { return "DIFF\n" },
+		threads:     func() string { return "tid\tname\n1\tfake\n" },
+		threadsLite: func() string { return "lite\n" },
+		pauses:      func() (int64, string) { return 1, "STWTEXT\n" },
+		threadDiff:  func(a, b string) string { return "DIFF\n" },
 		goroutines: func(w io.Writer) error {
 			_, err := io.WriteString(w, "goroutine 1 [running]:\nmain.fake()\n")
 			return err
@@ -111,7 +113,7 @@ func TestStallOneDumpPerEvent(t *testing.T) {
 		t.Fatalf("server.log lines: %d, want 1: %q", len(f.logs), f.logs)
 	}
 	line := f.logs[0]
-	for _, want := range []string{"STALLWATCH event=1 t=2026-12-09T", "Z column=pj1cp-001-epoll-l2-xcap", "silent_ms=300", "conns=32",
+	for _, want := range []string{"STALLWATCH event=1 t=2026-12-09T", "Z kind=silent column=pj1cp-001-epoll-l2-xcap", "silent_ms=300", "conns=32",
 		"files=stall-pj1cp-001-epoll-l2-xcap-1.threads.txt,stall-pj1cp-001-epoll-l2-xcap-1.goroutines.txt"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("log line lacks %q: %s", want, line)
@@ -318,28 +320,101 @@ func TestStallWrapStampsAfterTheHandler(t *testing.T) {
 	}
 }
 
-// A starved watchdog coalesces ticks: the reported silence is the clock's, not the tick count's.
-func TestStallSilenceIsMeasuredOnTheClock(t *testing.T) {
+// A process-wide stop stops the watchdog's ticker with the world: the first tick after the restart is the only sign. A tick that comes 300 ms or
+// more after the previous one is an event of its own kind ("late") with the gap on the clock, under the same cap and the same traffic rule.
+func lateRun(t *testing.T, gap time.Duration, conns int64) (*stallWatch, *fakeSinks, []stallEvent) {
+	t.Helper()
 	f := newFake()
-	w := newStallWatch("", "c", 0, f.sinks())
-	t0 := f.now
+	w := newStallWatch("/art", "c", 0, f.sinks())
+	w.base.Store(&stallBase{at: f.now, text: "lite\n"})
+	var evs []stallEvent
+	at := f.now
 	for i := 0; i < 30; i++ {
 		w.stamp()
-		w.step(t0.Add(time.Duration(i)*stallTick), 8)
-	}
-	last := t0.Add(29 * stallTick)
-	var got []stallEvent
-	// five silent ticks, the sixth arrives 2 s late
-	for i := 1; i <= 6; i++ {
-		at := last.Add(time.Duration(i) * stallTick)
-		if i == 6 {
-			at = last.Add(2 * time.Second)
-		}
-		if ev, ok := w.step(at, 8); ok {
-			got = append(got, ev)
+		at = at.Add(stallTick)
+		if ev, ok := w.step(at, conns); ok {
+			evs = append(evs, ev)
 		}
 	}
-	if len(got) != 1 || got[0].SilentMS != 2000 {
-		t.Fatalf("events %+v, want one with silent_ms 2000", got)
+	w.stamp() // the world restarts with a request that completed just before the stop
+	at = at.Add(gap)
+	if ev, ok := w.step(at, conns); ok {
+		evs = append(evs, ev)
+		w.capture(ev)
+	}
+	return w, f, evs
+}
+
+func TestStallLateTickIsAnEvent(t *testing.T) {
+	_, f, evs := lateRun(t, 2*time.Second, 32)
+	if len(evs) != 1 || evs[0].Kind != "late" || evs[0].GapMS != 2000 || evs[0].SilentMS != 2000 || evs[0].N != 1 {
+		t.Fatalf("a tick 2 s late: %+v", evs)
+	}
+	if len(f.logs) != 1 || !strings.Contains(f.logs[0], "kind=late column=c silent_ms=2000 gap_ms=2000") || !strings.Contains(f.logs[0], "stw_ge_100ms=1") {
+		t.Fatalf("log %q", f.logs)
+	}
+	th := f.files["stall-c-1.threads.txt"]
+	if !strings.Contains(th, "STWTEXT") || !strings.Contains(th, "1 Hz baseline") || !strings.Contains(th, "DIFF") {
+		t.Fatalf("threads file lacks the pauses or the baseline difference: %q", th)
+	}
+}
+
+func TestStallLateTickBelowThresholdIsNot(t *testing.T) {
+	if _, _, evs := lateRun(t, 250*time.Millisecond, 32); len(evs) != 0 {
+		t.Fatalf("a tick 250 ms after the last: %+v", evs)
+	}
+	if _, _, evs := lateRun(t, 2*time.Second, 0); len(evs) != 0 {
+		t.Fatalf("a late tick with no connections open: %+v", evs)
+	}
+}
+
+func TestStallLateThenSilenceIsOneEvent(t *testing.T) {
+	f := newFake()
+	w := newStallWatch("/art", "c", 0, f.sinks())
+	at := f.now
+	var evs []stallEvent
+	step := func(d time.Duration, busy bool) {
+		if busy {
+			w.stamp()
+		}
+		at = at.Add(d)
+		if ev, ok := w.step(at, 32); ok {
+			evs = append(evs, ev)
+		}
+	}
+	for i := 0; i < 30; i++ {
+		step(stallTick, true)
+	}
+	step(3*time.Second, false) // the late tick, no request completed
+	for i := 0; i < 20; i++ {  // and the silence goes on
+		step(stallTick, false)
+	}
+	if len(evs) != 1 || evs[0].Kind != "late" {
+		t.Fatalf("late then 1 s more silence: %+v, want the one late event", evs)
+	}
+	for i := 0; i < 20; i++ { // traffic again, then a new silence is a new event
+		step(stallTick, true)
+	}
+	for i := 0; i < 8; i++ {
+		step(stallTick, false)
+	}
+	if len(evs) != 2 || evs[1].Kind != "silent" || evs[1].N != 2 {
+		t.Fatalf("a later silence: %+v", evs)
+	}
+}
+
+func TestStallLateCountsInTheCap(t *testing.T) {
+	f := newFake()
+	w := newStallWatch("/art", "c", 2, f.sinks())
+	w.events.Store(3)
+	at := f.now
+	for i := 0; i < 30; i++ {
+		w.stamp()
+		at = at.Add(stallTick)
+		w.step(at, 32)
+	}
+	w.stamp()
+	if _, ok := w.step(at.Add(5*time.Second), 32); ok {
+		t.Fatal("a fourth event")
 	}
 }

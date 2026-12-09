@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"runtime/metrics"
 	"runtime/pprof"
 	"sort"
 	"strconv"
@@ -151,3 +152,44 @@ func procThreadDiff(a, b string) string {
 
 // goroutineProfile writes every goroutine with its full stack (debug=2).
 func goroutineProfile(w io.Writer) error { return pprof.Lookup("goroutine").WriteTo(w, 2) }
+
+// stwMetricNames are the runtime's stop-the-world histograms: how long stopping the world took, and how long the world was stopped in all.
+var stwMetricNames = []string{"/sched/pauses/stopping/gc:seconds", "/sched/pauses/stopping/other:seconds", "/sched/pauses/total/gc:seconds", "/sched/pauses/total/other:seconds"}
+
+// stwPauses reads them (no stop-the-world: runtime/metrics) and returns how many pauses of 100 ms or more they hold, with a line per histogram
+// (n/a where this Go runtime has no such metric). A healthy process has none of 100 ms or more; one such pause proves a stop that lasted.
+func stwPauses() (int64, string) {
+	known := map[string]bool{}
+	for _, d := range metrics.All() {
+		known[d.Name] = true
+	}
+	var out strings.Builder
+	var ge100 int64
+	for _, name := range stwMetricNames {
+		if !known[name] {
+			fmt.Fprintf(&out, "%s n/a\n", name)
+			continue
+		}
+		sm := []metrics.Sample{{Name: name}}
+		metrics.Read(sm)
+		if sm[0].Value.Kind() != metrics.KindFloat64Histogram {
+			fmt.Fprintf(&out, "%s n/a\n", name)
+			continue
+		}
+		h := sm[0].Value.Float64Histogram()
+		var total, big uint64
+		maxLo := 0.0
+		for i, c := range h.Counts {
+			total += c
+			if c > 0 && h.Buckets[i] >= 0.1 {
+				big += c
+			}
+			if c > 0 {
+				maxLo = h.Buckets[i]
+			}
+		}
+		ge100 += int64(big)
+		fmt.Fprintf(&out, "%s n=%d ge_100ms=%d highest_nonempty_bucket_from_s=%g\n", name, total, big, maxLo)
+	}
+	return ge100, out.String()
+}

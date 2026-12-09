@@ -45,3 +45,15 @@ func TestThreadDiffNamesTheSpinners(t *testing.T) {
 		t.Fatal("empty diff is not said")
 	}
 }
+
+func TestStwPausesReadsTheRuntimeHistograms(t *testing.T) {
+	n, text := stwPauses()
+	if n < 0 || strings.Count(text, "\n") != 4 {
+		t.Fatalf("%d %q", n, text)
+	}
+	if strings.Contains(text, "/sched/pauses/total/gc:seconds n/a") {
+		t.Log("this Go runtime has no /sched/pauses/total/gc:seconds: printed as n/a")
+	} else if !strings.Contains(text, "/sched/pauses/total/gc:seconds n=") {
+		t.Fatalf("no total/gc line: %q", text)
+	}
+}
