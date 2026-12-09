@@ -33,7 +33,7 @@ type C15Arm struct {
 const (
 	c15PinBase = "v1.5.12-0.20261208190426-8d2dac677e20"
 	c15PinCtl  = "v1.5.12-0.20261209111104-984a065f495c"
-	c15PinCand = "v1.5.12-0.20261209110803-fd7cdc461082"
+	c15PinCand = "v1.5.12-0.20261209142546-7f5052884076"
 )
 
 // C15Arms maps an arm to its module and its celeris pin.
