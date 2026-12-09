@@ -418,3 +418,61 @@ func TestStallLateCountsInTheCap(t *testing.T) {
 		t.Fatal("a fourth event")
 	}
 }
+
+// Ticks delivered with their SCHEDULED values on the 50 ms grid but RECEIVED late (the Ticker's value is the scheduled time since Go 1.23, so a stop or a
+// descheduling hides in it): the receive gap alone raises the late event, once per stall, under the cap, and the event carries both gaps.
+func TestStallLateReceivedWithScheduledOnTime(t *testing.T) {
+	f := newFake()
+	w := newStallWatch("/art", "c", 0, f.sinks())
+	sched, recv := f.now, f.now
+	var evs []stallEvent
+	tick := func(recvAfter time.Duration, busy bool) {
+		if busy {
+			w.stamp()
+		}
+		sched = sched.Add(stallTick) // the scheduled value: always on the grid
+		recv = recv.Add(recvAfter)
+		if ev, ok := w.stepAt(recv, sched, 32); ok {
+			evs = append(evs, ev)
+			w.capture(ev)
+		}
+	}
+	for stall := 1; stall <= 5; stall++ {
+		for i := 0; i < 30; i++ {
+			tick(stallTick, true)
+		}
+		tick(2*time.Second, true) // received 2 s late, scheduled 50 ms after the last
+		for i := 0; i < 3; i++ {
+			tick(stallTick, false)
+		}
+	}
+	if len(evs) != stallMaxEvents || len(f.logs) != stallMaxEvents {
+		t.Fatalf("five late receives gave %d events and %d lines, want %d (the cap)", len(evs), len(f.logs), stallMaxEvents)
+	}
+	for i, ev := range evs {
+		if ev.Kind != "late" || ev.N != i+1 || ev.GapMS != 2000 || ev.SchedGapMS != 50 {
+			t.Fatalf("event %d: %+v, want late, gap 2000 received, 50 scheduled", i, ev)
+		}
+	}
+	if !strings.Contains(f.logs[0], "kind=late column=c silent_ms=2000 gap_ms=2000 sched_gap_ms=50 ") {
+		t.Fatalf("log line %q", f.logs[0])
+	}
+}
+
+// The opposite: scheduled values far apart but received on time cannot happen with a Ticker, and a one-sided gap still counts (either gap).
+func TestStallLateScheduledGapAloneCounts(t *testing.T) {
+	f := newFake()
+	w := newStallWatch("/art", "c", 0, f.sinks())
+	at := f.now
+	for i := 0; i < 30; i++ {
+		w.stamp()
+		at = at.Add(stallTick)
+		w.stepAt(at, at, 32)
+	}
+	w.stamp()
+	at = at.Add(stallTick)
+	ev, ok := w.stepAt(at, at.Add(time.Second), 32)
+	if !ok || ev.Kind != "late" || ev.SchedGapMS != 1050 || ev.GapMS != 50 {
+		t.Fatalf("%+v %v", ev, ok)
+	}
+}

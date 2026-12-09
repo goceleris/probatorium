@@ -21,7 +21,7 @@ package main
 //
 // A PROCESS-WIDE STOP (the four gate events look like one: one thread in the runtime's stop loop, one goroutine that cannot be preempted, every
 // other P stopped) stops this watchdog's own ticker with the world, so no silence can be counted while it lasts. The first tick after the world
-// restarts comes 300 ms or more after the previous one: that is an event of its own kind ("late", gap_ms on the clock) under the same cap and the same
+// restarts comes 300 ms or more after the previous one: that is an event of its own kind ("late", gap_ms between the receive times, sched_gap_ms between the scheduled times the Ticker delivered: Go 1.23 and later delivers the scheduled time, so it can read 50 ms after a stop that the receive time shows in full) under the same cap and the same
 // traffic rule. Its records are made AFTER the stop, so the snapshot A is not the stall: the evidence is (1) the runtime's own stop-the-world pause
 // histograms (runtime/metrics /sched/pauses/*, no stop-the-world to read; a pause of 100 ms or more, counted in the server.log line as stw_ge_100ms,
 // proves a stop that lasted) and (2) the 1 Hz thread baseline (stat fields only, about 25 small reads a second): the A snapshot minus the baseline is
@@ -95,7 +95,8 @@ type stallEvent struct {
 	EngineReqs uint64
 	MetricsAge time.Duration // age of the Conns / EngineReqs reading
 	Kind       string        // "silent": 300 ms of ticks without a completed request; "late": the watchdog's own tick came 300 ms or more late (the world was stopped)
-	GapMS      int64         // late: the gap between two ticks
+	GapMS      int64         // late: the gap between two ticks as RECEIVED (time.Now() at receive)
+	SchedGapMS int64         // late: the gap between the same two ticks' SCHEDULED times (the value a Ticker delivers)
 }
 
 // stallBase is the 1 Hz thread baseline (stat fields only): the A snapshot minus it says which threads used CPU while the process could not tick.
@@ -132,7 +133,8 @@ type stallWatch struct {
 	// owned by the goroutine that calls step
 	hist       uint64    // bit i = the tick i ticks ago had a completed request
 	silent     int       // consecutive silent ticks
-	lastTick   time.Time // the previous tick: a gap of 300 ms or more is a "late" event (a process-wide stop stops the watchdog too)
+	lastSched  time.Time // the previous tick's scheduled time
+	lastTick   time.Time // the previous tick (received): a gap of 300 ms or more is a "late" event (a process-wide stop stops the watchdog too)
 	suppress   bool      // a late event was raised: no silent event until a request completes again
 	base       atomic.Pointer[stallBase]
 	lastBusy   time.Time    // the tick that last saw a completed request: the silence is measured from it on the clock (a starved watchdog coalesces ticks)
@@ -168,14 +170,28 @@ func (w *stallWatch) stamp() {
 	}
 }
 
-// step is one 50 ms tick. conns is the open-connection reading. It returns the event to capture, if this tick is the one that completes 300 ms of
+// step is one 50 ms tick with one time (the fake-clock tests); run uses stepAt. conns is the open-connection reading. It returns the event to capture, if this tick is the one that completes 300 ms of
 // silence in a stretch that is an event and the window still has room, OR if this tick itself came 300 ms or more after the previous one: while the
 // Go runtime has the world stopped, the ticker goroutine is stopped with it, and the first tick after the world restarts is the only sign. It reads
 // the stamp, moves the epoch on, and touches nothing else.
 func (w *stallWatch) step(now time.Time, conns int64) (stallEvent, bool) {
-	prev := w.lastTick
-	w.lastTick = now
-	late := !prev.IsZero() && now.Sub(prev) >= stallSilenceTk*stallTick
+	return w.stepAt(now, now, conns)
+}
+
+// stepAt is step with the tick's two times: now is time.Now() taken at receive, sched the value the Ticker delivered. Since Go 1.23 that value is the
+// SCHEDULED time (time.sendTime subtracts how late the send was), so after a stop or a descheduling it can read about one period after the previous
+// tick and hide the gap; the receive time cannot. A late event fires when EITHER gap is 300 ms or more, and the event carries both: with the
+// stop-the-world histogram beside them the reader separates three cases: world stopped (a pause of 100 ms or more in the histogram; both gaps large),
+// watchdog goroutine not run with no world stop (receive gap large, scheduled gap about 50 ms, no long pause), and requests silent with the watchdog
+// on time (kind=silent, no late event).
+func (w *stallWatch) stepAt(now, sched time.Time, conns int64) (stallEvent, bool) {
+	prev, prevSched := w.lastTick, w.lastSched
+	w.lastTick, w.lastSched = now, sched
+	var gap, schedGap time.Duration
+	if !prev.IsZero() {
+		gap, schedGap = now.Sub(prev), sched.Sub(prevSched)
+	}
+	late := gap >= stallSilenceTk*stallTick || schedGap >= stallSilenceTk*stallTick
 	leadBefore := bits.OnesCount64(w.hist & (1<<stallLeadTicks - 1))
 	e := w.st.epoch.Load()
 	busy := w.st.seen.Load() == e
@@ -191,7 +207,9 @@ func (w *stallWatch) step(now time.Time, conns int64) (stallEvent, bool) {
 	}
 	if late {
 		w.suppress = true
-		return w.raise(now, conns, "late", leadBefore, now.Sub(prev).Milliseconds(), now.Sub(prev).Milliseconds())
+		ev, ok := w.raise(now, conns, "late", leadBefore, gap.Milliseconds(), gap.Milliseconds())
+		ev.SchedGapMS = schedGap.Milliseconds()
+		return ev, ok
 	}
 	if busy || w.silent != stallSilenceTk || w.suppress {
 		return stallEvent{}, false
@@ -252,8 +270,8 @@ func (w *stallWatch) capture(ev stallEvent) {
 			s.logf("STALLWATCH event=%d write %s: %v", ev.N, w.name(ev.N, "threads"), err)
 		}
 	}
-	s.logf("STALLWATCH event=%d t=%s kind=%s column=%s silent_ms=%d gap_ms=%d lead_busy=%d/%d conns=%d engine_reqs=%d metrics_age_ms=%d stw_ge_100ms=%d dir=%q files=%s",
-		ev.N, stallStamp(ev.At), ev.Kind, w.column, ev.SilentMS, ev.GapMS, ev.LeadBusy, stallLeadTicks, ev.Conns, ev.EngineReqs, ev.MetricsAge.Milliseconds(), stwN, w.dir, files)
+	s.logf("STALLWATCH event=%d t=%s kind=%s column=%s silent_ms=%d gap_ms=%d sched_gap_ms=%d lead_busy=%d/%d conns=%d engine_reqs=%d metrics_age_ms=%d stw_ge_100ms=%d dir=%q files=%s",
+		ev.N, stallStamp(ev.At), ev.Kind, w.column, ev.SilentMS, ev.GapMS, ev.SchedGapMS, ev.LeadBusy, stallLeadTicks, ev.Conns, ev.EngineReqs, ev.MetricsAge.Milliseconds(), stwN, w.dir, files)
 	w.captured.Add(1)
 	if w.dir == "" {
 		return
@@ -347,12 +365,15 @@ func (w *stallWatch) run() {
 	t := time.NewTicker(stallTick)
 	defer t.Stop()
 	k := 0
-	for now := range t.C {
+	// The value a Ticker delivers is the tick's SCHEDULED time (Go 1.23 and later: time.sendTime subtracts how late the send was), so after a stop it
+	// can hide the stop: every instant used for a decision is time.Now() at receive, and the scheduled value is carried beside it (stepAt).
+	for sched := range t.C {
+		now := time.Now()
 		k++
 		if k%stallBaseEvery == 1 {
 			w.base.Store(&stallBase{at: now, text: w.sinks.threadsLite()})
 		}
-		if ev, ok := w.step(now, w.conns.Load()); ok {
+		if ev, ok := w.stepAt(now, sched, w.conns.Load()); ok {
 			go w.capture(ev)
 		}
 	}
