@@ -8,7 +8,7 @@ package servers
 // and no new pin constant here): base and base2 = the merge base 8d2dac67 (A/A twin), ctl = the placement control 9615762a, cand = 7f505288.
 //
 // Columns pc15r2-<seq>-<engine>-<arm>, sorted name = run order. Window w holds every arm once per engine in a rotated order, the epoll block then the io_uring block
-// (four columns of every window per engine); an epoll column runs post-4k and get-simple-512c, an io_uring column runs get-simple-512c. Every column carries PROBATORIUM_CELERIS_SF_COLUMN=<its name>
+// (four columns of every window per engine); an epoll column runs get-simple-512c and post-4k, an io_uring column runs get-simple-512c. Every column carries PROBATORIUM_CELERIS_SF_COLUMN=<its name>
 // (C15ColumnEnv) and no other environment, as the r1 columns.
 
 import (
@@ -33,7 +33,7 @@ var C15R2Engines = [2]string{"epoll", "iouring"}
 
 // C15R2Cells are the cells of one column of each engine, in queue order.
 var C15R2Cells = map[string][]string{
-	"epoll":   {"post-4k", "get-simple-512c"},
+	"epoll":   {"get-simple-512c", "post-4k"},
 	"iouring": {"get-simple-512c"},
 }
 

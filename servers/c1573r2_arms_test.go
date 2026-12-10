@@ -70,7 +70,7 @@ func TestC15R2Columns(t *testing.T) {
 		if gb, isGo := r.Bin.(GoBinary); !isGo || gb.ModuleDir != a.Dir || r.FrameworkVersion != a.Pin || len(gb.BuildTags) != 0 {
 			t.Fatalf("%s: module %v pin %s", c.Name, r.Bin, r.FrameworkVersion)
 		}
-		want := []string{"post-4k", "get-simple-512c"}
+		want := []string{"get-simple-512c", "post-4k"}
 		if c.Engine == "iouring" {
 			want = []string{"get-simple-512c"}
 		}
