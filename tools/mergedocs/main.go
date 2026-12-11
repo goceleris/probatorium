@@ -16,13 +16,35 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
+// sink wraps a writer and keeps the first write error, so that the verdict
+// lines of the tool are never dropped without a trace: a caller that must not
+// lose them reads the err field once all lines are printed.
+type sink struct {
+	w   io.Writer
+	err error
+}
+
+func (s *sink) printf(format string, a ...any) {
+	if s.err == nil {
+		_, s.err = fmt.Fprintf(s.w, format, a...)
+	}
+}
+
+func (s *sink) println(a ...any) {
+	if s.err == nil {
+		_, s.err = fmt.Fprintln(s.w, a...)
+	}
+}
+
 func run(args []string, stdout, stderr *os.File) int {
+	so, se := &sink{w: stdout}, &sink{w: stderr}
 	if len(args) > 0 && args[0] == "install" {
 		return runInstall(args[1:], stdout, stderr)
 	}
@@ -45,11 +67,14 @@ func run(args []string, stdout, stderr *os.File) int {
 		return 64
 	}
 	if *showRef {
-		fmt.Fprintf(stdout, "%s\nsha256 %s\n", refusalsMD, refusalsSHA256())
+		so.printf("%s\nsha256 %s\n", refusalsMD, refusalsSHA256())
+		if so.err != nil {
+			return 1
+		}
 		return 0
 	}
 	if *cand == "" || *peers == "" || *out == "" {
-		fmt.Fprintln(stderr, "usage: mergedocs --candidate DIR --peers DIR --out DIR (see -h)")
+		se.println("usage: mergedocs --candidate DIR --peers DIR --out DIR (see -h)")
 		return 64
 	}
 	opt := Options{Twin: *twin, Date: *date}
@@ -64,7 +89,7 @@ func run(args []string, stdout, stderr *os.File) int {
 	if *expect != "" {
 		b, err := os.ReadFile(*expect)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			se.println(err)
 			return 64
 		}
 		for _, l := range strings.Split(string(b), "\n") {
@@ -75,49 +100,62 @@ func run(args []string, stdout, stderr *os.File) int {
 	}
 	c, err := LoadDispatch("candidate", *cand, *mc)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		se.println(err)
 		return 64
 	}
 	p, err := LoadDispatch("peers", *peers, *mp)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		se.println(err)
 		return 64
 	}
 	res, err := Compose(c, p, opt)
 	var re *RefusalError
 	if errors.As(err, &re) {
-		fmt.Fprintln(stderr, re)
-		fmt.Fprintf(stderr, "mergedocs: %d refusal(s) (%s); nothing written; refusal list sha256 %s\n", len(re.Items), strings.Join(re.IDs(), ","), refusalsSHA256())
+		se.println(re)
+		se.printf("mergedocs: %d refusal(s) (%s); nothing written; refusal list sha256 %s\n", len(re.Items), strings.Join(re.IDs(), ","), refusalsSHA256())
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		se.println(err)
 		return 64
 	}
 	if err := WriteOutput(res, *out); err != nil {
-		fmt.Fprintln(stderr, err)
+		se.println(err)
 		return 1
 	}
-	printSummary(stdout, stderr, res, *out)
+	// The output is complete on disk at this point. A summary that could not be
+	// printed is still a failure of the tool: the operator must not take the
+	// missing PUBLISH line or the anchor warning for "nothing to say".
+	if err := printSummary(stdout, stderr, res, *out); err != nil {
+		// Last resort: stderr is the stream that just failed or the one next to
+		// it; there is nowhere else to report to, the exit status carries it.
+		_, _ = fmt.Fprintf(stderr, "mergedocs: output written to %s but its summary could not be printed: %v\n", *out, err)
+		return 1
+	}
 	return 0
 }
 
-func printSummary(stdout, stderr *os.File, res *Result, out string) {
+func printSummary(stdout, stderr io.Writer, res *Result, out string) error {
+	so, se := &sink{w: stdout}, &sink{w: stderr}
 	c := res.Comp
-	fmt.Fprintf(stdout, "merged %d columns (%s) -> %s\n", c.ColumnsN, c.Arch, out)
-	fmt.Fprintf(stdout, "anchors %s: max_anchor_drift %.4f (%s); tie margins per scenario: %d scenarios, widest %.4f\n",
+	so.printf("merged %d columns (%s) -> %s\n", c.ColumnsN, c.Arch, out)
+	so.printf("anchors %s: max_anchor_drift %.4f (%s); tie margins per scenario: %d scenarios, widest %.4f\n",
 		strings.Join(c.Anchors.Names, ","), c.MaxAnchorDrift, c.Anchors.MaxDriftAnchor, len(c.TieMarginByScenario), widestMargin(c))
-	fmt.Fprintf(stdout, "twin %s: %d column(s)\n", c.Twin.Mode, len(c.Twin.Columns))
-	fmt.Fprintf(stdout, "publish as ONE cell on date %s:\n  PUBLISH_RESULTS=%s/results.json BENCH_START_DATE=%s PUBLISH_RUN_ID=run-1 PUBLISH_VERSION=<version> mage publish\n", c.Publish.Date, out, c.Publish.Date)
+	so.printf("twin %s: %d column(s)\n", c.Twin.Mode, len(c.Twin.Columns))
+	so.printf("publish as ONE cell on date %s:\n  PUBLISH_RESULTS=%s/results.json BENCH_START_DATE=%s PUBLISH_RUN_ID=run-1 PUBLISH_VERSION=<version> mage publish\n", c.Publish.Date, out, c.Publish.Date)
 	for _, w := range c.Warnings {
-		fmt.Fprintf(stderr, "WARNING: %s\n", w)
+		se.printf("WARNING: %s\n", w)
 	}
 	if c.Anchors.DriftWarning {
-		fmt.Fprintf(stderr, "\n############################################################\n"+
+		se.printf("\n############################################################\n"+
 			"# ANCHOR DRIFT ABOVE %.0f%% on %s: cross-dispatch comparisons\n"+
 			"# are not same-run. widest tie margin is %.4f. Tell the release bot.\n"+
 			"############################################################\n", driftWarnThreshold*100, c.Arch, widestMargin(c))
 	}
+	if so.err != nil {
+		return so.err
+	}
+	return se.err
 }
 
 func widestMargin(c *Composition) float64 {
@@ -132,6 +170,7 @@ func widestMargin(c *Composition) float64 {
 
 // runInstall: mergedocs install --composed DIR --docs DOCS_CLONE --version vX.Y.Z (before mage publish)
 func runInstall(args []string, stdout, stderr *os.File) int {
+	so, se := &sink{w: stdout}, &sink{w: stderr}
 	fs := flag.NewFlagSet("mergedocs install", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	composed := fs.String("composed", "", "the composed output directory")
@@ -141,14 +180,17 @@ func runInstall(args []string, stdout, stderr *os.File) int {
 		return 64
 	}
 	if *composed == "" || *docs == "" || *version == "" {
-		fmt.Fprintln(stderr, "usage: mergedocs install --composed DIR --docs DIR --version vX.Y.Z")
+		se.println("usage: mergedocs install --composed DIR --docs DIR --version vX.Y.Z")
 		return 64
 	}
 	cell, err := Install(*composed, *docs, *version)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		se.println(err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "installed composition.json (+ twin.json) into %s; now run: DOCS_REPO_DIR=<same checkout> PUBLISH_VIA=git mage publish (the cell directory is added whole, so they ride in the same commit)\n", cell)
+	so.printf("installed composition.json (+ twin.json) into %s; now run: DOCS_REPO_DIR=<same checkout> PUBLISH_VIA=git mage publish (the cell directory is added whole, so they ride in the same commit)\n", cell)
+	if so.err != nil {
+		return 1
+	}
 	return 0
 }
