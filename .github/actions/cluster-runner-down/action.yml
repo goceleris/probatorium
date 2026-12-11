@@ -68,6 +68,15 @@ inputs:
       an escape hatch; there is no reason to use it on a tier run.
     required: false
     default: "true"
+  redact-kernel-addresses:
+    description: >-
+      Set to "true" for a run that captured kernel call stacks on a host
+      (celeris#1688). The forensics hold the hosts' kernel log, dmesg and
+      journal, and the artifacts of this repository are public: every kernel
+      address in them is overwritten before the upload (lines and files are
+      kept), and the folder is not uploaded if that cannot be completed.
+    required: false
+    default: "false"
   rescue-results:
     description: >-
       Set to "false" to skip the results rescue and purge results_root the
@@ -202,8 +211,18 @@ runs:
         echo "--- collected ---"
         find forensics -type f -printf '%10s  %p\n' 2>/dev/null || ls -lR forensics
 
+    # Stall capture runs only (see the input). clean=true is the last thing the script writes, after a second look at every
+    # file found nothing; a script that crashed or was killed part way leaves no such output and the upload below is skipped.
+    - name: Overwrite kernel addresses in the forensics (stall capture runs)
+      id: forensics-redact
+      if: always() && inputs.collect-forensics != 'false' && inputs.redact-kernel-addresses == 'true'
+      shell: bash
+      run: |
+        python3 -I ansible/files/stallcap_teardown.py redact --dir forensics --output "$GITHUB_OUTPUT" \
+          || echo "::warning::the overwriting of kernel addresses in the forensics did not finish"
+
     - name: Upload cluster forensics
-      if: always() && inputs.collect-forensics != 'false'
+      if: always() && inputs.collect-forensics != 'false' && (inputs.redact-kernel-addresses != 'true' || steps.forensics-redact.outputs.clean == 'true')
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: cluster-forensics-${{ github.run_id }}-${{ github.run_attempt }}
@@ -213,6 +232,12 @@ runs:
         # An empty capture must be a visible warning, never a failure that
         # displaces the real one.
         if-no-files-found: warn
+
+    - name: Say that the forensics are not uploaded (stall capture runs)
+      if: always() && inputs.collect-forensics != 'false' && inputs.redact-kernel-addresses == 'true' && steps.forensics-redact.outputs.clean != 'true'
+      shell: bash
+      run: |
+        echo "::error::STALLCAP the cluster-forensics artifact is NOT uploaded: the kernel addresses in it could not all be overwritten and checked. The lines of the step before this one say which file."
 
     # RESCUE BEFORE THE PURGE (probatorium#376). The step below drives
     # cleanup.yml with purge_results=true, whose last task is `rm -rf

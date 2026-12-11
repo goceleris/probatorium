@@ -7,7 +7,8 @@ under <run>/). ONLY THOSE ARE EVER SIGNALLED: the program must be stallcap-bin o
 folder. Anything else (another run's capture, another perf) is reported and makes the verdict FAIL; it is not touched.
 
 NO KERNEL ADDRESS LEAVES THE HOST (the artifacts are public). The perf dumps are folded into text with names only, then removed;
-the kernel map is never copied; and every file that will be uploaded is searched for a 16-digit address that starts ffff.
+the kernel map is never copied; and every file that will be uploaded is searched for a 16-digit address that starts fff (the whole
+kernel half: 0xfff0000000000000 and up).
 
   procs                       list capture processes (any run) and any other perf (the pre-column record in rule-inputs.pre)
   start --run R [--cell C]    record the host's settings and mounts before anything of the capture runs; with --cell, also refuse
@@ -19,7 +20,11 @@ the kernel map is never copied; and every file that will be uploaded is searched
   post  --run R [--deliver F] on EVERY way out of the bench's cell loop: stop what still runs, fold what was not folded, remove all
                               raw files, search the whole run folder, check, write <run>/stallcap-final-check.txt (and a copy at F)
   cleanup --run R             from cleanup.yml, for a run that was cancelled or lost its runner: kill, remove raw files, print one line
-  scan  --dir D               search a folder about to be uploaded; removes what it finds and exits 1
+  scan  --dir D [--output F]  search the results folder before its upload: overwrite addresses, remove raw and unreadable files,
+                              then look at every file again. Only if that second look finds nothing is "clean=true" appended to F,
+                              as the last thing done; the upload waits for it. Exit 1 if something was found, 2 if not clean.
+  redact --dir D [--output F] the same for the cluster forensics, which our readers need whole: addresses are overwritten, no file
+                              and no line is removed; "clean=true" only if every file could be done and the second look is empty
 
 Output goes to stdout (the tasks append it to <cell>/stallcap-teardown.txt). check and post exit 0 even when the verdict is FAIL: a
 teardown must not fail the bench run. The verdict line is what is read.
@@ -58,9 +63,14 @@ SKIP_EXACT = ["/run/celeris", "/proc", "/sys"]
 RAW_NAMES = ["perf.data*", "kallsyms*", "System.map*", "vmlinux*", "vmcore*"]
 # Folders under <cell>/stallcap-perf that only perf writes into.
 RAW_DIRS = ["keep", "buildid", "home", "tmp"]
-# Exactly 16 hex digits that start with ffff: how a kernel address prints. A longer run (a sha256) is not one.
-ADDRESS = re.compile(rb"(?<![0-9A-Fa-f])[Ff]{4}[0-9A-Fa-f]{12}(?![0-9A-Fa-f])")
-REMOVED = b"[kaddr-removed.]"  # 16 bytes, so that no offset inside a file moves
+# Exactly 16 hex digits that start with fff: how a kernel address prints. ffff... is the usual form; on arm64 with 52-bit addresses
+# the kernel's linear map starts at fff0..., and register dumps in the kernel log carry such values. A longer run (a sha256) is not one.
+ADDRESS = re.compile(rb"(?<![0-9A-Fa-f])[Ff]{3}[0-9A-Fa-f]{13}(?![0-9A-Fa-f])")
+# A panic also prints how far the kernel moved itself ("Kernel Offset: 0x... from 0x..."): not an address, but it gives them away.
+OFFSET = re.compile(rb"(Kernel Offset: )0x[0-9A-Fa-f]+")
+REMOVED = b"[kaddr-removed.]"  # 16 bytes, so that an overwritten address moves nothing inside a file
+# Compressed forms that are not searched inside: a file of one of these cannot be shown to be clean.
+OPAQUE = (".xz", ".zst", ".bz2", ".zip", ".7z", ".lz4", ".z")
 CLEAR_MARKER = "stallcap-addrcheck.clear"  # the tar task takes the capture's data only when this exists
 
 
@@ -267,41 +277,87 @@ def remove_raw(args, top):
     return n
 
 
-def search(top, out):
+def scrub(data):
+    """(data with every kernel address and offset overwritten, how many there were)."""
+    data, n = ADDRESS.subn(REMOVED, data)
+    data, m = OFFSET.subn(rb"\1" + REMOVED, data)
+    return data, n + m
+
+
+def unpack(name, data):
+    """(the bytes to search, the function that packs them as the file was). Raises ValueError for what cannot be searched whole."""
+    if name.endswith((".gz", ".tgz")):
+        return gzip.decompress(data), lambda b: gzip.compress(b, 1)
+    if name.endswith(".log.z"):
+        z = zlib.decompressobj()
+        plain = z.decompress(data)
+        if not z.eof or z.unused_data:
+            raise ValueError("the zlib stream is not complete")
+        return plain, lambda b: zlib.compress(b, 1)
+    if name.endswith(OPAQUE):
+        raise ValueError("a compressed form that is not searched inside")
+    return data, lambda b: b
+
+
+CANNOT = (OSError, EOFError, ValueError, zlib.error)
+
+
+def walk(top):
+    """os.walk that raises when a folder cannot be listed, instead of passing over it."""
+    def stop(e):
+        raise e
+    return os.walk(top, onerror=stop)
+
+
+def links_out(top, path):
+    """A symbolic link whose target is not under top: an upload would follow it to a file that was not searched."""
+    return os.path.islink(path) and not os.path.realpath(path).startswith(os.path.realpath(top) + os.sep)
+
+
+def overwrite_in(path, name):
+    """Overwrites what is found in one file; returns how many. Raises when the file cannot be searched or written."""
+    with open(path, "rb") as f:
+        data = f.read()
+    plain, pack = unpack(name, data)
+    clean, found = scrub(plain)
+    if found:
+        with open(path, "wb") as f:
+            f.write(pack(clean))
+    return found
+
+
+def search(top, out, upload=False):
     """Every file under top that would be uploaded. A raw file is removed; an address in any other file is overwritten; a file that
-    cannot be read is removed, because it cannot be shown to be clean. Returns (files searched, files with an address, raw files,
-    unreadable files)."""
+    cannot be read is removed, because it cannot be shown to be clean. upload: top is exactly what gets uploaded, so a link that
+    leads out of it is removed and nothing is passed over. Returns (files searched, files with an address, raw files, unreadable)."""
     searched = hits = raw = unreadable = 0
-    for d, _, files in os.walk(top):
+    for d, dirs, files in walk(top):
+        if upload:
+            for name in sorted(dirs + files):
+                p = os.path.join(d, name)
+                if links_out(top, p):
+                    unreadable += 1
+                    os.unlink(p)  # the link, not its target
+                    out("  ADDRESS-CHECK a link that leads out of the folder is removed: %s" % os.path.relpath(p, top))
         for name in sorted(files):
             p = os.path.join(d, name)
-            if os.path.islink(p) or name == "stallcap-bin":  # the binary is built off the host and the tar leaves it out
+            if os.path.islink(p) or not os.path.lexists(p):
+                continue
+            if name == "stallcap-bin" and not upload:  # on the host: the binary is built off the host and the tar leaves it out
                 continue
             rel = os.path.relpath(p, top)
-            if any(fnmatch.fnmatch(name, pat) for pat in RAW_NAMES):
+            if name == "stallcap-bin" or any(fnmatch.fnmatch(name, pat) for pat in RAW_NAMES):
                 raw += 1
                 os.unlink(p)
                 out("  ADDRESS-CHECK a raw file was still there and is removed: %s" % rel)
                 continue
             try:
-                with open(p, "rb") as f:
-                    data = f.read()
-                if name.endswith((".gz", ".tgz")):
-                    data, pack = gzip.decompress(data), lambda b: gzip.compress(b, 1)
-                elif name.endswith(".log.z"):
-                    z = zlib.decompressobj()
-                    data, pack = z.decompress(data), lambda b: zlib.compress(b, 1)
-                else:
-                    pack = None
+                found = overwrite_in(p, name)
                 searched += 1
-                found = len(ADDRESS.findall(data))
                 if found:
                     hits += 1
-                    clean = ADDRESS.sub(REMOVED, data)
-                    with open(p, "wb") as f:
-                        f.write(pack(clean) if pack else clean)
                     out("  ADDRESS-CHECK %d kernel address(es) in %s: overwritten" % (found, rel))
-            except (OSError, EOFError, zlib.error) as e:
+            except CANNOT as e:
                 unreadable += 1
                 out("  ADDRESS-CHECK cannot read %s (%s): removed, because it cannot be shown to be clean" % (rel, type(e).__name__))
                 try:
@@ -312,8 +368,85 @@ def search(top, out):
     return searched, hits, raw, unreadable
 
 
-def address_check(args, top, scope, out):
-    searched, hits, raw, unreadable = search(top, out)
+def verify(top):
+    """The second look, read only, over everything an upload of top would take. Returns (files looked at, what is wrong)."""
+    looked, wrong = 0, []
+    for d, dirs, files in walk(top):
+        for name in sorted(dirs + files):
+            p = os.path.join(d, name)
+            if links_out(top, p):
+                wrong.append("%s: a link that leads out of the folder" % os.path.relpath(p, top))
+        for name in sorted(files):
+            p = os.path.join(d, name)
+            if os.path.islink(p):
+                continue
+            rel = os.path.relpath(p, top)
+            if name == "stallcap-bin" or any(fnmatch.fnmatch(name, pat) for pat in RAW_NAMES):
+                wrong.append("%s: a raw file" % rel)
+                continue
+            try:
+                with open(p, "rb") as f:
+                    plain = unpack(name, f.read())[0]
+            except CANNOT as e:
+                wrong.append("%s: cannot be read (%s)" % (rel, type(e).__name__))
+                continue
+            looked += 1
+            if ADDRESS.search(plain) or OFFSET.search(plain):
+                wrong.append("%s: still holds a kernel address" % rel)
+    return looked, wrong
+
+
+def finish_upload_check(what, looked, wrong, output):
+    """Prints the verdict and, only when nothing is wrong, appends clean=true to the output file AS THE LAST THING DONE: a run of
+    this script that stops anywhere before here leaves no such line, and the upload that waits for it does not happen."""
+    for w in wrong[:100]:
+        say("  NOT-CLEAN %s" % w)
+    say("STALLCAP-%s verdict=%s files_looked_at_again=%d not_clean=%d utc=%s" % (what, "BLOCKED" if wrong else "CLEAN", looked, len(wrong), utc()))
+    if not wrong and output:
+        with open(output, "a") as f:
+            f.write("clean=true\n")
+
+
+def scan(args):
+    """The results folder, before its upload."""
+    if not os.path.lexists(args.dir):
+        finish_upload_check("UPLOAD", 0, [], args.output)  # there is nothing to upload
+        return 0
+    found = address_check(args, args.dir, "upload", say, upload=True)
+    looked, wrong = verify(args.dir)
+    finish_upload_check("UPLOAD", looked, wrong, args.output)
+    return 2 if wrong else (1 if found else 0)
+
+
+def redact(args):
+    """The cluster forensics, before their upload: our readers need every file and line, so addresses are overwritten and nothing
+    is removed. One file that cannot be done means the folder is not uploaded."""
+    if not os.path.lexists(args.dir):
+        finish_upload_check("FORENSICS", 0, [], args.output)
+        return 0
+    changed, total, failed = 0, 0, []
+    for d, _, files in walk(args.dir):
+        for name in sorted(files):
+            p = os.path.join(d, name)
+            if os.path.islink(p):
+                continue  # a link that leads out is refused by the second look
+            rel = os.path.relpath(p, args.dir)
+            try:
+                found = overwrite_in(p, name)
+            except CANNOT as e:
+                failed.append("%s: the addresses could not be overwritten (%s)" % (rel, type(e).__name__))
+                continue
+            if found:
+                changed, total = changed + 1, total + found
+                say("  REDACTED %d in %s" % (found, rel))
+    say("STALLCAP-FORENSICS overwritten: %d address(es) in %d file(s); no file or line removed" % (total, changed))
+    looked, wrong = verify(args.dir)
+    finish_upload_check("FORENSICS", looked, failed + wrong, args.output)
+    return 0
+
+
+def address_check(args, top, scope, out, upload=False):
+    searched, hits, raw, unreadable = search(top, out, upload)
     bad = hits + raw + unreadable
     out("STALLCAP-ADDRCHECK scope=%s verdict=%s files_searched=%d files_with_address=%d raw_files=%d unreadable=%d utc=%s"
         % (scope, "FAIL" if bad else "PASS", searched, hits, raw, unreadable, utc()))
@@ -556,7 +689,7 @@ def post(args):
         finally:
             final = os.path.join(args.run, "stallcap-final-check.txt")
             with open(final, "w") as f:
-                f.write(ADDRESS.sub(REMOVED, ("\n".join(lines) + "\n").encode()).decode(errors="replace"))
+                f.write(scrub(("\n".join(lines) + "\n").encode())[0].decode(errors="replace"))
             say("STALLCAP-POST made readable: %d entries" % make_readable(args, args.run))
             if args.deliver:
                 deliver(final, args.deliver)
@@ -598,10 +731,11 @@ def cleanup(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["procs", "start", "stop", "check", "post", "cleanup", "scan"])
+    ap.add_argument("action", choices=["procs", "start", "stop", "check", "post", "cleanup", "scan", "redact"])
     ap.add_argument("--run", help="the run folder")
     ap.add_argument("--cell", help="the cell folder")
-    ap.add_argument("--dir", help="scan: the folder about to be uploaded")
+    ap.add_argument("--dir", help="scan, redact: the folder about to be uploaded")
+    ap.add_argument("--output", help="scan, redact: append clean=true here, last, when the folder may be uploaded (GITHUB_OUTPUT)")
     ap.add_argument("--deliver", help="post: also copy the run check to this file")
     ap.add_argument("--roots", type=lambda s: [x for x in s.split(",") if x], default=ROOTS)
     ap.add_argument("--depth", type=int, default=CELL_DEPTH, help="how deep the per-column check looks (the run check has no limit)")
@@ -617,7 +751,7 @@ def main(argv=None):
     ap.add_argument("--owner-uid", type=int, default=0, help="whose files count as written by the capture (it runs as root)")
     ap.add_argument("--fold-binary")
     args = ap.parse_args(argv)
-    need = {"procs": [], "start": ["run"], "stop": ["run", "cell"], "check": ["run", "cell"], "post": ["run"], "cleanup": ["run"], "scan": ["dir"]}[args.action]
+    need = {"procs": [], "start": ["run"], "stop": ["run", "cell"], "check": ["run", "cell"], "post": ["run"], "cleanup": ["run"], "scan": ["dir"], "redact": ["dir"]}[args.action]
     for n in need:
         if not getattr(args, n):
             ap.error("%s needs --%s" % (args.action, n))
@@ -636,8 +770,10 @@ def main(argv=None):
         post(args)
     elif args.action == "cleanup":
         cleanup(args)
+    elif args.action == "scan":
+        return scan(args)
     else:
-        return 1 if address_check(args, args.dir, "upload", say) else 0
+        return redact(args)
     return 0
 
 

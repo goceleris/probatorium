@@ -494,18 +494,28 @@ jobs:
 
       # H2CAP stall capture: the artifacts of this repository are public. The bench host already
       # keeps raw dumps and searches its run folder; this searches exactly what is about to be uploaded once more. An address
-      # found is overwritten before the upload, and this step turns the job red.
+      # found is overwritten before the upload, and this step turns the job red. It then looks at every file again and, only if
+      # that finds nothing, writes the output clean=true as the last thing it does.
       - name: Search the results for a kernel address (stall capture runs)
+        id: stallcap_scan
         if: ${{ always() && contains(github.event.inputs.cells, '/ph2c') }}
-        run: python3 -I ansible/files/stallcap_teardown.py scan --dir results
+        run: python3 -I ansible/files/stallcap_teardown.py scan --dir results --output "$GITHUB_OUTPUT"
 
       - name: Upload results
-        if: always()
+        # For a stall capture run, only when the search above finished clean: a search that crashed or was killed part way
+        # uploads nothing of results/. Every other run uploads as it always did.
+        if: always() && (!contains(github.event.inputs.cells, '/ph2c') || steps.stallcap_scan.outputs.clean == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-tier-results-${{ github.run_id }}
           path: results/
           retention-days: 90
+
+      - name: Say that the results are not uploaded (stall capture runs)
+        if: ${{ always() && contains(github.event.inputs.cells, '/ph2c') && steps.stallcap_scan.outputs.clean != 'true' }}
+        run: |
+          echo "::error::STALLCAP the results are NOT uploaded: the search for kernel addresses did not finish clean. The lines of that step say why. Nothing of results/ leaves this runner."
+          exit 1
 
       - name: mage Cleanup
         if: always()
@@ -531,3 +541,6 @@ jobs:
           tailscale-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           tailscale-oauth-secret:    ${{ secrets.TS_OAUTH_SECRET }}
           gh-runner-pat:             ${{ secrets.RUNNER_PAT }}
+          # H2CAP stall capture: the forensics hold the hosts' kernel log; for a capture run its addresses are overwritten
+          # before that artifact is uploaded.
+          redact-kernel-addresses: ${{ contains(github.event.inputs.cells, '/ph2c') }}

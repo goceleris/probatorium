@@ -24,8 +24,24 @@ STUBBORN = 'trap "" INT TERM; while :; do sleep 0.05; done'
 # the dummy helper: on SIGTERM it ends the dummy perf named in perf.pid, then notes that it got to the end
 HELPER = ('c=$1; finish() { kill -TERM $(cat "$c/stallcap-perf/perf.pid"); sleep 0.3; : > "$c/helper-ended-cleanly"; exit 0; }; '
           'trap finish TERM; echo $$ > "$c/stallcap-helper.pid"; while :; do sleep 0.05; done')
-ADDRESS = re.compile(rb"(?<![0-9A-Fa-f])[Ff]{4}[0-9A-Fa-f]{12}(?![0-9A-Fa-f])")
+ADDRESS = re.compile(rb"(?<![0-9A-Fa-f])[Ff]{3}[0-9A-Fa-f]{13}(?![0-9A-Fa-f])")
 KADDR = "ffff800080012345"
+REPO = os.path.join(HERE, "..", "..")
+
+# What the cluster forensics hold, in the shapes the kernel prints. The two link lines are what our readers need.
+LINK_DOWN = "Dec 11 12:00:01 msr1 kernel: r8127 0000:01:00.0 enp1s0: Link is Down"
+LINK_UP = "Dec 11 12:00:04 msr1 kernel: r8127 0000:01:00.0 enp1s0: Link is Up - 2.5Gbps/Full"
+SPLAT = "\n".join([
+    "== kernel log, this boot",
+    LINK_DOWN,
+    "Dec 11 12:00:02 msr1 kernel: sp : ffff800083a3bd40",
+    "Dec 11 12:00:02 msr1 kernel: x29: ffff800083a3bd40 x28: fff00000c0123456 x27: 0000000000000000",
+    "Dec 11 12:00:02 msr1 kernel: Unable to handle kernel paging request at virtual address FFF0000012345678",
+    "Dec 11 12:00:03 msr1 kernel: Kernel Offset: 0x28b4e6000000 from 0xffff800080000000",
+    "Dec 11 12:00:03 msr2 kernel: RSP: 0018:ffffc90000a3bd40 EFLAGS: 00010246",
+    LINK_UP,
+    "a user pointer 0x0000ffff9a1b2000 and a hash " + "fff0" * 16 + " stay",
+]) + "\n"
 
 
 class Teardown(unittest.TestCase):
@@ -346,6 +362,219 @@ class Teardown(unittest.TestCase):
                               r"raw_files_removed=6 tracing_mounts=unchanged$")
         self.assertEqual(p.wait(10), -signal.SIGKILL)
         self.assertIn("STALLCAP-CLEANUP", self.read(os.path.join(self.run_dir, "stallcap-final-check.txt")))
+
+
+class UploadGates(unittest.TestCase):
+    """The two public uploads wait for a search that finished clean. These tests remove nothing: their folders stay under TMPDIR."""
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp(prefix="scgate-")
+        self.out = os.path.join(self.top, "github-output")
+        self.locked = []
+
+    def tearDown(self):
+        for d in self.locked:
+            os.chmod(d, 0o755)
+
+    def write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data.encode() if isinstance(data, str) else data)
+
+    def bytes_of(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def outputs(self):
+        return self.bytes_of(self.out).decode() if os.path.exists(self.out) else ""
+
+    def run_script(self, action, folder):
+        return subprocess.run([sys.executable, "-I", SCRIPT, action, "--dir", folder, "--output", self.out], capture_output=True, text=True, timeout=60)
+
+    def forensics(self):
+        d = os.path.join(self.top, "forensics")
+        files = {
+            "msr1/host-forensics.txt": SPLAT.encode(),
+            "msr1/kernel.log": SPLAT.encode(),
+            "msr1/samples.jsonl": b'{"t": 1, "note": "at ffff800080012345"}\n{"t": 2}\n',
+            "msr1/fine/fine.0001.log.z": zlib.compress(SPLAT.encode(), 1),
+            "msa2-server/host-forensics.txt": b"RIP: 0010:do_x+0x1c/0x80\nCR2: ffffffffc0123456\n",
+            "collection-status.txt": b"rc: 0\n",
+            "ansible-forensics.log": b"PLAY RECAP\n",
+        }
+        for n, data in files.items():
+            self.write(os.path.join(d, n), data)
+        return d, files
+
+    def test_forensics_keep_every_file_and_line_and_lose_every_address(self):
+        d, files = self.forensics()
+        r = self.run_script("redact", d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("STALLCAP-FORENSICS verdict=CLEAN", r.stdout)
+        self.assertEqual(self.outputs(), "clean=true\n")
+        for n, before in files.items():
+            after = self.bytes_of(os.path.join(d, n))
+            if n.endswith(".z"):
+                before, after = zlib.decompress(before), zlib.decompress(after)
+            self.assertEqual(len(after.splitlines()), len(before.splitlines()), n)
+            self.assertIsNone(ADDRESS.search(after.replace(b"fff0" * 16, b"")), n)
+        text = self.bytes_of(os.path.join(d, "msr1", "host-forensics.txt")).decode().splitlines()
+        self.assertIn(LINK_DOWN, text)
+        self.assertIn(LINK_UP, text)
+        self.assertIn("Dec 11 12:00:02 msr1 kernel: x29: [kaddr-removed.] x28: [kaddr-removed.] x27: 0000000000000000", text)
+        self.assertIn("Dec 11 12:00:02 msr1 kernel: Unable to handle kernel paging request at virtual address [kaddr-removed.]", text)
+        self.assertIn("Dec 11 12:00:03 msr1 kernel: Kernel Offset: [kaddr-removed.] from 0x[kaddr-removed.]", text)
+        self.assertIn("Dec 11 12:00:03 msr2 kernel: RSP: 0018:[kaddr-removed.] EFLAGS: 00010246", text)
+        self.assertIn("a user pointer 0x0000ffff9a1b2000 and a hash " + "fff0" * 16 + " stay", text)
+        self.assertNotIn("28b4e6", r.stdout + "\n".join(text))
+        self.assertNotIn("ffff800083a3bd40", r.stdout, "the script never prints what it found")
+
+    def test_forensics_that_cannot_all_be_done_are_not_cleared_and_nothing_is_removed(self):
+        d, files = self.forensics()
+        self.write(os.path.join(d, "msr1", "fine", "fine.0002.log.z"), zlib.compress(SPLAT.encode(), 1)[:-6])  # cut short
+        r = self.run_script("redact", d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("STALLCAP-FORENSICS verdict=BLOCKED", r.stdout)
+        self.assertIn("fine.0002.log.z", r.stdout)
+        self.assertEqual(self.outputs(), "")
+        for n in list(files) + ["msr1/fine/fine.0002.log.z"]:
+            self.assertTrue(os.path.exists(os.path.join(d, n)), n)
+
+    def test_a_link_out_of_the_forensics_is_not_cleared(self):
+        d, _ = self.forensics()
+        self.write(os.path.join(self.top, "elsewhere.txt"), KADDR)
+        os.symlink(os.path.join(self.top, "elsewhere.txt"), os.path.join(d, "msr1", "link.txt"))
+        self.assertIn("verdict=BLOCKED", self.run_script("redact", d).stdout)
+        self.assertEqual(self.outputs(), "")
+        self.assertEqual(self.bytes_of(os.path.join(self.top, "elsewhere.txt")).decode(), KADDR, "the target is not touched")
+
+    def results(self):
+        d = os.path.join(self.top, "results")
+        self.write(os.path.join(d, "a-first.txt"), "at " + KADDR + "\n")
+        self.write(os.path.join(d, "z-last.txt"), "x28: fff00000c0123456\n")
+        return d
+
+    def test_results_with_an_address_are_overwritten_then_cleared(self):
+        d = self.results()
+        r = self.run_script("scan", d)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)  # something was found: the step turns the job red
+        self.assertIn("STALLCAP-UPLOAD verdict=CLEAN", r.stdout)
+        self.assertEqual(self.outputs(), "clean=true\n")
+        self.assertEqual(self.bytes_of(os.path.join(d, "a-first.txt")), b"at [kaddr-removed.]\n")
+        self.assertEqual(self.bytes_of(os.path.join(d, "z-last.txt")), b"x28: [kaddr-removed.]\n")
+
+    def test_clean_results_are_cleared(self):
+        d = os.path.join(self.top, "results")
+        self.write(os.path.join(d, "x.txt"), "nothing\n")
+        r = self.run_script("scan", d)
+        self.assertEqual((r.returncode, self.outputs()), (0, "clean=true\n"), r.stdout + r.stderr)
+
+    def test_no_results_folder_is_cleared(self):
+        r = self.run_script("scan", os.path.join(self.top, "absent"))
+        self.assertEqual((r.returncode, self.outputs()), (0, "clean=true\n"), r.stdout + r.stderr)
+
+    def killed_part_way(self, action):
+        """A named pipe between two files: the script blocks on it after the first, and is killed there."""
+        d = self.results()
+        os.mkfifo(os.path.join(d, "m-blocks-here"))
+        p = subprocess.Popen([sys.executable, "-I", SCRIPT, action, "--dir", d, "--output", self.out], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            end = time.time() + 30
+            while KADDR.encode() in self.bytes_of(os.path.join(d, "a-first.txt")):
+                self.assertLess(time.time(), end, "the first file was never reached")
+                time.sleep(0.05)
+            time.sleep(0.3)
+            self.assertIsNone(p.poll(), "the script did not block")
+        finally:
+            p.kill()
+            p.communicate(timeout=30)
+        self.assertEqual(p.returncode, -signal.SIGKILL)
+        self.assertIn(b"fff00000c0123456", self.bytes_of(os.path.join(d, "z-last.txt")), "the file after the kill was never searched")
+        self.assertEqual(self.outputs(), "", "a script killed part way must not clear the upload")
+
+    def test_a_results_scan_killed_part_way_clears_nothing(self):
+        self.killed_part_way("scan")
+
+    def test_a_forensics_redaction_killed_part_way_clears_nothing(self):
+        self.killed_part_way("redact")
+
+    def test_a_results_scan_that_crashes_clears_nothing(self):
+        d = self.results()
+        locked = os.path.join(d, "m-locked")
+        self.write(os.path.join(locked, "broken.gz"), "not gzip")  # unreadable, and its folder lets nothing be taken out
+        os.chmod(locked, 0o555)
+        self.locked.append(locked)
+        r = self.run_script("scan", d)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Traceback", r.stderr)
+        self.assertEqual(self.outputs(), "")
+
+    # ----- the workflow itself -----
+
+    def step(self, path, name):
+        """The text of one step of a workflow or composite action, from its name to the next step."""
+        with open(os.path.join(REPO, path)) as f:
+            text = f.read()
+        a = text.index("- name: " + name)
+        indent = a - text.rindex("\n", 0, a) - 1
+        b = text.find("\n" + " " * indent + "- ", a)
+        return text[a:b if b > 0 else len(text)]
+
+    def command(self, block):
+        """The shell text of a step's run:."""
+        lines = block.splitlines()
+        i = next(n for n, x in enumerate(lines) if x.strip().startswith("run:"))
+        first = lines[i].split("run:", 1)[1].strip()
+        if first != "|":
+            return first
+        base = len(lines[i]) - len(lines[i].lstrip())
+        body = []
+        for x in lines[i + 1:]:
+            if x.strip() and len(x) - len(x.lstrip()) <= base:
+                break
+            body.append(x[base + 2:])
+        return "\n".join(body)
+
+    def run_step(self, command):
+        work = os.path.join(self.top, "work")
+        os.makedirs(os.path.join(work, "ansible", "files"), exist_ok=True)
+        shutil.copy(SCRIPT, os.path.join(work, "ansible", "files"))
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", command], cwd=work, env=dict(os.environ, GITHUB_OUTPUT=self.out),
+                              capture_output=True, text=True, timeout=60), work
+
+    def test_the_results_upload_waits_for_the_scan(self):
+        bench = os.path.join(".github", "workflows", "benchmark-tier.yml")
+        scan = self.step(bench, "Search the results for a kernel address")
+        self.assertIn("id: stallcap_scan", scan)
+        upload = self.step(bench, "Upload results")
+        self.assertIn("\n        if: always() && (!contains(github.event.inputs.cells, '/ph2c') || steps.stallcap_scan.outputs.clean == 'true')\n", upload)
+        said = self.step(bench, "Say that the results are not uploaded")
+        self.assertIn("steps.stallcap_scan.outputs.clean != 'true'", said)
+        self.assertIn("::error::", said)
+        self.write(os.path.join(self.top, "work", "results", "k.log"), "sp : " + KADDR + "\n")
+        r, work = self.run_step(self.command(scan))
+        self.assertEqual((r.returncode, self.outputs()), (1, "clean=true\n"), r.stdout + r.stderr)
+        self.assertEqual(self.bytes_of(os.path.join(work, "results", "k.log")), b"sp : [kaddr-removed.]\n")
+
+    def test_the_forensics_upload_waits_for_the_redaction(self):
+        action = os.path.join(".github", "actions", "cluster-runner-down", "action.yml")
+        redact = self.step(action, "Overwrite kernel addresses in the forensics")
+        self.assertIn("id: forensics-redact", redact)
+        self.assertIn("inputs.redact-kernel-addresses == 'true'", redact)
+        upload = self.step(action, "Upload cluster forensics")
+        self.assertIn("if: always() && inputs.collect-forensics != 'false' && (inputs.redact-kernel-addresses != 'true' || steps.forensics-redact.outputs.clean == 'true')", upload)
+        self.assertIn("::error::", self.step(action, "Say that the forensics are not uploaded"))
+        with open(os.path.join(REPO, action)) as f:
+            text = f.read()
+        self.assertLess(text.index("name: Collect post-hoc host forensics"), text.index("name: Overwrite kernel addresses in the forensics"))
+        self.assertLess(text.index("name: Overwrite kernel addresses in the forensics"), text.index("name: Upload cluster forensics"))
+        self.assertEqual(text.count("name: cluster-forensics-"), 1, "there is one upload of the forensics")
+        with open(os.path.join(REPO, ".github", "workflows", "benchmark-tier.yml")) as f:
+            self.assertIn("\n          redact-kernel-addresses: ${{ contains(github.event.inputs.cells, '/ph2c') }}\n", f.read())
+        self.write(os.path.join(self.top, "work", "forensics", "msr1", "kernel.log"), SPLAT)
+        r, work = self.run_step(self.command(redact))
+        self.assertEqual((r.returncode, self.outputs()), (0, "clean=true\n"), r.stdout + r.stderr)
+        self.assertIn(LINK_DOWN.encode(), self.bytes_of(os.path.join(work, "forensics", "msr1", "kernel.log")))
 
 
 if __name__ == "__main__":
