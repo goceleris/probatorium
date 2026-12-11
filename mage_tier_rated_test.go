@@ -324,7 +324,7 @@ func TestNarrowCellsToColumns(t *testing.T) {
 func TestPublishPolicyGate(t *testing.T) {
 	// no recorded verdict: the behaviour before the record existed, whatever the
 	// working tree holds once a verdict is committed.
-	t.Setenv("BENCH_OVERLAP_VERDICT", filepath.Join(t.TempDir(), "absent.env"))
+	useVerdictFiles(t, filepath.Join(t.TempDir(), "absent.env"), filepath.Join(t.TempDir(), "absent.sha256"))
 	t.Setenv("BENCH_PUBLISH_FORCE", "")
 	for _, c := range []struct {
 		policy string

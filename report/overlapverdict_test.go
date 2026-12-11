@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,11 @@ const (
 )
 
 func verdictFile(verdict string) string {
-	return "# overlap validation verdict\nverdict=" + verdict + "\nvalidation_runs=123456789,123456790\ncriteria_sha256=" + testSHA + "\nvalidation_finished_at=" + testAt + "\n"
+	var runs []string
+	for i, l := range OverlapValidationLabels {
+		runs = append(runs, l+":"+strconv.Itoa(39600000001+i))
+	}
+	return "# overlap validation verdict\nverdict=" + verdict + "\nvalidation_runs=" + strings.Join(runs, ",") + "\ncriteria_sha256=" + testSHA + "\nvalidation_finished_at=" + testAt + "\n"
 }
 
 // verdictCases are the files of testdata/overlapverdict: pass-*.env open the
@@ -23,9 +28,13 @@ func verdictFile(verdict string) string {
 // script and the Go gates of the root package (TestOverlapVerdictGatesAgree)
 // and by the composer (tools/mergedocs), so one table holds every reader.
 func verdictCases(t *testing.T) map[string]string {
+	return caseFiles(t, "overlapverdict", "*.env", 40)
+}
+
+func caseFiles(t *testing.T, dir, glob string, min int) map[string]string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join("testdata", "overlapverdict", "*.env"))
-	if err != nil || len(files) < 30 {
+	files, err := filepath.Glob(filepath.Join("testdata", dir, glob))
+	if err != nil || len(files) < min {
 		t.Fatalf("verdict cases: %d files, %v", len(files), err)
 	}
 	m := map[string]string{}
@@ -58,7 +67,7 @@ func TestParseOverlapVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a well formed failed verdict must parse: %v", err)
 	}
-	if err := v.Passed(); err == nil || !strings.Contains(err.Error(), `"failed"`) || !strings.Contains(err.Error(), "123456789,123456790") {
+	if err := v.Passed(); err == nil || !strings.Contains(err.Error(), `"failed"`) || !strings.Contains(err.Error(), "39600000001,39600000002") {
 		t.Errorf("Passed() on a failed verdict = %v, want the verdict and the runs named", err)
 	}
 	var none *OverlapVerdict
@@ -66,7 +75,7 @@ func TestParseOverlapVerdict(t *testing.T) {
 		t.Errorf("Passed() on no verdict = %v, want ErrNoOverlapVerdict", err)
 	}
 	p, _ := ParseOverlapVerdict([]byte(verdictFile("passed")))
-	if p.CriteriaSHA256 != testSHA || len(p.ValidationRuns) != 2 || !p.ValidationFinishedAt.Equal(time.Date(2026, 12, 13, 4, 0, 0, 0, time.UTC)) {
+	if p.CriteriaSHA256 != testSHA || len(p.ValidationRuns) != 6 || !p.ValidationFinishedAt.Equal(time.Date(2026, 12, 13, 4, 0, 0, 0, time.UTC)) {
 		t.Errorf("parsed fields: %+v", p)
 	}
 }
@@ -107,5 +116,56 @@ func TestOverlapVerdictCovers(t *testing.T) {
 	var none *OverlapVerdict
 	if err := none.Covers(end.Add(time.Hour)); !errors.Is(err, ErrNoOverlapVerdict) {
 		t.Errorf("no verdict: %v", err)
+	}
+}
+
+// TestParseCriteriaHash: the committed criteria hash is 64 lowercase hex digits
+// and at most one newline; case, whitespace, CR, a file name or a second line
+// each refuse it (testdata/overlapcriteria, also read by the root package).
+func TestParseCriteriaHash(t *testing.T) {
+	for name, body := range caseFiles(t, "overlapcriteria", "*.sha256", 14) {
+		h, err := ParseCriteriaHash([]byte(body))
+		want := strings.HasPrefix(name, "pass-")
+		if !want && !strings.HasPrefix(name, "fail-") {
+			t.Fatalf("%s: a case file starts with pass- or fail-", name)
+		}
+		if (err == nil) != want {
+			t.Errorf("%s: parses = %v (err %v), want %v", name, err == nil, err, want)
+		}
+		if err == nil && h != testSHA {
+			t.Errorf("%s: hash %q", name, h)
+		}
+	}
+}
+
+// TestOverlapVerdictBoundTo: the verdict opens the gate only for the criteria
+// whose hash is committed.
+func TestOverlapVerdictBoundTo(t *testing.T) {
+	v, err := ParseOverlapVerdict([]byte(verdictFile("passed")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.BoundTo(testSHA); err != nil {
+		t.Errorf("the same criteria: %v", err)
+	}
+	other := strings.Repeat("0", 64)
+	if err := v.BoundTo(other); err == nil || !strings.Contains(err.Error(), testSHA) || !strings.Contains(err.Error(), other) {
+		t.Errorf("other criteria: %v, want both hashes named", err)
+	}
+	var none *OverlapVerdict
+	if err := none.BoundTo(testSHA); !errors.Is(err, ErrNoOverlapVerdict) {
+		t.Errorf("no verdict: %v", err)
+	}
+}
+
+// TestCommittedCriteriaHashParses: the file the gate reads exists and is well
+// formed (the freeze rewrites its content, never its form).
+func TestCommittedCriteriaHashParses(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", OverlapCriteriaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseCriteriaHash(b); err != nil {
+		t.Errorf("%s: %v", OverlapCriteriaFile, err)
 	}
 }

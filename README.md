@@ -656,7 +656,7 @@ start of the `setup` job, before any runner is provisioned and before Deploy (th
 workflow's cluster concurrency group, so it may have queued behind a running one; the step is guarded by exactly
 that dispatch and tested against the model). Dispatch it as two single-arch runs, `target=msa2-server` and then
 `target=msr1`. `arch_exclusive=heavy` is an alternative for a published run only once the overlap re-validation's verdict is
-recorded as passed (`docs/arch-exclusion-heavy-verdict.env`, docs/ARCH-EXCLUSION-VALIDATION.md, last section): until then its documents are refused at
+recorded as passed and bound to the committed criteria hash (`docs/arch-exclusion-heavy-verdict.env`, `docs/arch-exclusion-heavy-criteria.sha256`, docs/ARCH-EXCLUSION-VALIDATION.md, last section): until then its documents are refused at
 publish (policy `heavy` failed P6), and the `setup` job refuses a `heavy` dispatch that would publish; `heavy` stays
 available with `publish=false`. These are a model of fixed window lengths and the lock's first-come order, not a
 cluster run: how often the lock really queues a runner is the first thing the validation run measures

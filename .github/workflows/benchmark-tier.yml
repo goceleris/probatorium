@@ -152,7 +152,8 @@ jobs:
         # A policy heavy or off document is refused at publish (off: the arches
         # overlap; heavy: the validation read of 2026-10-21, P6 failed on arm64,
         # unless the overlap re-validation's verdict is recorded as passed in
-        # docs/arch-exclusion-heavy-verdict.env), so a dispatch that would publish
+        # docs/arch-exclusion-heavy-verdict.env, bound to the criteria hash committed in
+        # docs/arch-exclusion-heavy-criteria.sha256), so a dispatch that would publish
         # one fails here, not after the run: they need publish=false (or a fast
         # profile, which never publishes, or a single-arch target, which ignores
         # the policy). The record is read by the same rule as the Go gates
@@ -168,28 +169,56 @@ jobs:
           IN_SAMPLER_NETS: ${{ github.event.inputs.sampler_nets }}
           IN_GOVERNOR: ${{ github.event.inputs.governor }}
           OVERLAP_VERDICT: docs/arch-exclusion-heavy-verdict.env
+          OVERLAP_CRITERIA: docs/arch-exclusion-heavy-criteria.sha256
         run: |
           fail=0
-          # verdict_passed FILE: the overlap verdict file exists, is well formed
-          # (one key=value per line; # and empty lines are comments; no
-          # whitespace, no repeated or unknown key, all four keys) and says
-          # passed. Same rule as report.ParseOverlapVerdict + Passed.
+          # verdict_passed FILE CRITERIA: the overlap verdict file exists, is well
+          # formed (one key=value per line; # and empty lines are comments; no
+          # whitespace, no repeated or unknown key, all four keys), says passed,
+          # names exactly the six runs of the validation (labels and order of
+          # report.OverlapValidationLabels, six distinct run ids) and carries the
+          # sha256 that the committed CRITERIA file holds (64 lowercase hex and at
+          # most one newline, nothing else). Same rule as report.ParseOverlapVerdict
+          # + ParseCriteriaHash + BoundTo + Passed.
           verdict_passed() {
-            [ -f "$1" ] || return 1
-            seen_verdict=0; seen_runs=0; seen_sha=0; seen_at=0; v=
+            [ -f "$1" ] && [ -f "$2" ] || return 1
+            IFS= read -r crit < "$2" || [ -n "$crit" ] || return 1
+            [[ $crit =~ ^[0-9a-f]{64}$ ]] || return 1
+            if { IFS= read -r _first; IFS= read -r _second; } < "$2" 2>/dev/null; then return 1; fi
+            seen_verdict=0; seen_runs=0; seen_sha=0; seen_at=0; v=; sha=
             while IFS= read -r ln || [ -n "$ln" ]; do
               case $ln in ''|'#'*) continue ;; esac
               [[ $ln =~ ^([a-z_0-9]+)=([^[:space:]]*)$ ]] || return 1
               val=${BASH_REMATCH[2]}
               case ${BASH_REMATCH[1]} in
                 verdict) [ $seen_verdict = 0 ] || return 1; seen_verdict=1; v=$val; [ -n "$val" ] || return 1 ;;
-                validation_runs) [ $seen_runs = 0 ] || return 1; seen_runs=1; [[ $val =~ ^[0-9]+(,[0-9]+)*$ ]] || return 1 ;;
-                criteria_sha256) [ $seen_sha = 0 ] || return 1; seen_sha=1; [[ $val =~ ^[0-9a-f]{64}$ ]] || return 1 ;;
+                validation_runs) [ $seen_runs = 0 ] || return 1; seen_runs=1; runs_ok "$val" || return 1 ;;
+                criteria_sha256) [ $seen_sha = 0 ] || return 1; seen_sha=1; sha=$val; [[ $val =~ ^[0-9a-f]{64}$ ]] || return 1 ;;
                 validation_finished_at) [ $seen_at = 0 ] || return 1; seen_at=1; [[ $val =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1 ;;
                 *) return 1 ;;
               esac
             done < "$1"
-            [ $((seen_verdict + seen_runs + seen_sha + seen_at)) = 4 ] && [ "$v" = passed ]
+            [ $((seen_verdict + seen_runs + seen_sha + seen_at)) = 4 ] && [ "$v" = passed ] && [ "$sha" = "$crit" ]
+          }
+          # runs_ok LIST: label:id,... for exactly the six labels in order, each id
+          # digits without a leading zero, all six distinct, no empty entry.
+          runs_ok() {
+            rest=$1; n=0; seen_ids=,
+            for want in V160F-L09a-ovrv3-A1 V160F-L09a-ovrv3-A2 V160F-L09a-ovrv3-B V160F-L09b-ovrv1-A1 V160F-L09b-ovrv1-A2 V160F-L09b-ovrv1-B; do
+              n=$((n + 1))
+              if [ $n -lt 6 ]; then
+                case $rest in *,*) ent=${rest%%,*}; rest=${rest#*,} ;; *) return 1 ;; esac
+              else
+                case $rest in *,*) return 1 ;; esac
+                ent=$rest
+              fi
+              case $ent in *:*) ;; *) return 1 ;; esac
+              [ "${ent%%:*}" = "$want" ] || return 1
+              id=${ent#*:}
+              [[ $id =~ ^[1-9][0-9]*$ ]] || return 1
+              case $seen_ids in *,$id,*) return 1 ;; esac
+              seen_ids=$seen_ids$id,
+            done
           }
           check() {
             name=$1; val=$2; shift 2
@@ -212,8 +241,8 @@ jobs:
             echo "::error::arch_exclusive=off on target=both would publish documents the publish gate refuses (policy off lets the arches overlap; docs/ARCH-EXCLUSION-VALIDATION.md). Dispatch with publish=false, or use the default policy."
             fail=1
           fi
-          if [ "$IN_ARCH" = heavy ] && [ "${IN_TARGET:-both}" = both ] && [ "$publishes" = 1 ] && ! verdict_passed "$OVERLAP_VERDICT"; then
-            echo "::error::arch_exclusive=heavy on target=both would publish documents the publish gate refuses: no passed overlap validation verdict is recorded in $OVERLAP_VERDICT (policy heavy failed P6 on arm64 in the read of 2026-10-21; docs/ARCH-EXCLUSION-VALIDATION.md). Dispatch with publish=false, or use the default policy."
+          if [ "$IN_ARCH" = heavy ] && [ "${IN_TARGET:-both}" = both ] && [ "$publishes" = 1 ] && ! verdict_passed "$OVERLAP_VERDICT" "$OVERLAP_CRITERIA"; then
+            echo "::error::arch_exclusive=heavy on target=both would publish documents the publish gate refuses: no passed overlap validation verdict bound to $OVERLAP_CRITERIA is recorded in $OVERLAP_VERDICT (policy heavy failed P6 on arm64 in the read of 2026-10-21; docs/ARCH-EXCLUSION-VALIDATION.md). Dispatch with publish=false, or use the default policy."
             fail=1
           fi
           [ "$fail" = 0 ] || exit 1
