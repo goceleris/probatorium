@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"github.com/goceleris/probatorium/report"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,7 +42,7 @@ func TestBothArchHeavyHalvesCompose(t *testing.T) {
 				t.Errorf("composing changed the candidate's own record: %+v", c)
 			}
 			rec := res.Comp.ArchExclusion
-			if rec == nil || rec.Policy != "heavy" || rec.Verdict == nil || !reflect.DeepEqual(rec.Verdict.ValidationRuns, []string{"39600000001", "39600000002"}) ||
+			if rec == nil || rec.Policy != "heavy" || rec.Verdict == nil || !reflect.DeepEqual(rec.Verdict.ValidationRuns, []string{"39600000001", "39600000002", "39600000003", "39600000004", "39600000005", "39600000006"}) ||
 				rec.Verdict.CriteriaSHA256 != "76c14e3e28b4531b22b4e2ce34576d31eeb894f3dace9eb659078c827f6b6e21" {
 				t.Errorf("composition arch_exclusion = %+v", rec)
 			}
@@ -116,6 +117,7 @@ func TestMixedPoliciesAreRefused(t *testing.T) {
 		f.makeBoth("amd64", c[0])
 		f.P.Environment.ArchExclusion.Policy = c[1]
 		f.Opt.OverlapVerdict = mustVerdict("passed", t0.Add(-48*time.Hour)) // a verdict is not what refuses a mixed pair
+		f.Opt.OverlapCriteria = fixtureCriteria
 		_, err := f.compose(t)
 		var re *RefusalError
 		if !errors.As(err, &re) || !contains(re.IDs(), "R11") {
@@ -170,26 +172,34 @@ func TestCLIHeavyBothArch(t *testing.T) {
 	pr := writeDispatchArch(t, pdir, f.P, f.PTS, f.PMeta, f.PBench, "arm64")
 	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	must(t, err)
-	defer devnull.Close()
+	defer func() { _ = devnull.Close() }()
 	verdict := func(name, body string) string {
 		p := filepath.Join(root, name)
 		must(t, os.WriteFile(p, []byte(body), 0o644))
 		return p
 	}
-	good := "verdict=passed\nvalidation_runs=1,2\ncriteria_sha256=76c14e3e28b4531b22b4e2ce34576d31eeb894f3dace9eb659078c827f6b6e21\nvalidation_finished_at=2026-11-20T00:00:00Z\n"
+	good := "verdict=passed\nvalidation_runs=" + verdictRuns + "\ncriteria_sha256=" + fixtureCriteria + "\nvalidation_finished_at=2026-11-20T00:00:00Z\n"
+	critOK := verdict("crit.sha256", fixtureCriteria+"\n")
 	args := func(out string, extra ...string) []string {
 		return append([]string{"--candidate", cr, "--peers", pr, "--out", out, "--date", "20261122", "--arch", "arm64",
 			"--meta-candidate", filepath.Join(cdir, "meta.txt"), "--meta-peers", filepath.Join(pdir, "meta.txt")}, extra...)
 	}
+	other := verdict("other.sha256", strings.Repeat("0", 64)+"\n")
+	upper := verdict("upper.sha256", strings.ToUpper(fixtureCriteria)+"\n")
 	for name, c := range map[string]struct {
 		extra []string
 		rc    int
 	}{
-		"no --overlap-verdict":        {nil, 2},
-		"verdict file does not exist": {[]string{"--overlap-verdict", filepath.Join(root, "absent.env")}, 2},
-		"verdict failed":              {[]string{"--overlap-verdict", verdict("failed.env", strings.Replace(good, "passed", "failed", 1))}, 2},
-		"verdict malformed":           {[]string{"--overlap-verdict", verdict("bad.env", "verdict=passed\n")}, 2},
-		"verdict passed":              {[]string{"--overlap-verdict", verdict("ok.env", good)}, 0},
+		"no --overlap-verdict":            {nil, 2},
+		"verdict file does not exist":     {[]string{"--overlap-verdict", filepath.Join(root, "absent.env"), "--overlap-criteria", critOK}, 2},
+		"verdict failed":                  {[]string{"--overlap-verdict", verdict("failed.env", strings.Replace(good, "passed", "failed", 1)), "--overlap-criteria", critOK}, 2},
+		"verdict malformed":               {[]string{"--overlap-verdict", verdict("bad.env", "verdict=passed\n"), "--overlap-criteria", critOK}, 2},
+		"verdict with five runs":          {[]string{"--overlap-verdict", verdict("five.env", strings.Replace(good, ",V160F-L09b-ovrv1-B:39600000006", "", 1)), "--overlap-criteria", critOK}, 2},
+		"no --overlap-criteria":           {[]string{"--overlap-verdict", verdict("ok0.env", good)}, 2},
+		"criteria file does not exist":    {[]string{"--overlap-verdict", verdict("ok1.env", good), "--overlap-criteria", filepath.Join(root, "absent.sha256")}, 2},
+		"criteria hash of other criteria": {[]string{"--overlap-verdict", verdict("ok3.env", good), "--overlap-criteria", other}, 2},
+		"criteria hash in upper case":     {[]string{"--overlap-verdict", verdict("ok4.env", good), "--overlap-criteria", upper}, 2},
+		"verdict passed and bound":        {[]string{"--overlap-verdict", verdict("ok.env", good), "--overlap-criteria", critOK}, 0},
 	} {
 		out := filepath.Join(t.TempDir(), "out")
 		if rc := run(args(out, c.extra...), devnull, devnull); rc != c.rc {
@@ -201,7 +211,7 @@ func TestCLIHeavyBothArch(t *testing.T) {
 	}
 	// the written composition says the policy and the verdict.
 	out := filepath.Join(t.TempDir(), "out")
-	if rc := run(args(out, "--overlap-verdict", verdict("ok2.env", good)), devnull, devnull); rc != 0 {
+	if rc := run(args(out, "--overlap-verdict", verdict("ok2.env", good), "--overlap-criteria", critOK), devnull, devnull); rc != 0 {
 		t.Fatalf("exit %d", rc)
 	}
 	b, err := os.ReadFile(filepath.Join(out, "publish-extras", "composition.json"))
@@ -211,5 +221,38 @@ func TestCLIHeavyBothArch(t *testing.T) {
 	if pc.Arch != "arm64" || pc.ArchExclusion == nil || pc.ArchExclusion.Policy != "heavy" || pc.ArchExclusion.CellOrder != "reverse" ||
 		pc.ArchExclusion.Verdict == nil || pc.ArchExclusion.Verdict.ValidationFinishedAt != "2026-11-20T00:00:00Z" {
 		t.Errorf("published composition: %s", b)
+	}
+}
+
+// TestDarkPeerHalfIsNotComposedWithALoadedOne: a half measured while the peer arch
+// drove no load (peer_checked 0: the survivor of a run whose peer did not run) is
+// not comparable with a half measured under peer load, and the counters R11 no
+// longer compares are the only place that shows it. Two dark halves compose (they
+// are comparable) and the composition says the peer was dark.
+func TestDarkPeerHalfIsNotComposedWithALoadedOne(t *testing.T) {
+	dark := func(ae *report.ArchExclusion) {
+		ae.PeerChecked, ae.HeavyLightOverlaps, ae.LightLightOverlaps, ae.HeavyHeavyOverlaps, ae.LockWaitSeconds = 0, 0, 0, 0, 0
+	}
+	f := newFixture()
+	f.makeBoth("amd64", "heavy")
+	dark(f.P.Environment.ArchExclusion)
+	_, err := f.compose(t)
+	var re *RefusalError
+	if !errors.As(err, &re) || !contains(re.IDs(), "R11") {
+		t.Fatalf("a dark-peer half with a loaded-peer half must be refused by R11: %v", err)
+	}
+	if !strings.Contains(err.Error(), "peer_loaded=no") || !strings.Contains(err.Error(), "peer_loaded=yes") {
+		t.Errorf("the refusal must show the two exposure classes: %v", err)
+	}
+	f = newFixture()
+	f.makeBoth("amd64", "heavy")
+	dark(f.C.Environment.ArchExclusion)
+	dark(f.P.Environment.ArchExclusion)
+	res, err := f.compose(t)
+	if err != nil {
+		t.Fatalf("two halves with the same (dark) exposure are comparable: %v", err)
+	}
+	if rec := res.Comp.ArchExclusion; rec == nil || !strings.Contains(rec.PeerExposure, "peer_loaded=no") {
+		t.Errorf("the composition must say the peer was dark: %+v", rec)
 	}
 }

@@ -264,13 +264,16 @@ recorded in COMPOSITION.json.
 ## R11 environment
 `environment` differs in `fabric`, `fabric_line_rate_bits_per_sec`,
 `loadgen_host`, `sut_env`, `kernel_sysctls_applied`, the configuration of
-`arch_exclusion` (`policy`, `peer_arch`, `cell_order`: a document with the
+`arch_exclusion` (`policy`, `peer_arch`, `cell_order`, and the class of peer
+exposure the half was measured under: whether the peer arch was loaded at all
+(`peer_checked` above 0) or dark, whether any heavy window shared the client with
+a light window of the peer, whether any light window did; a document with the
 record and one without differ too) or the configuration of `nic_irq_placement`
 (host, interface, vector, binding, cpu).
 The kernel readbacks (`irqs`, `at_end`, `changed`, `verified`) and the counters
-of `arch_exclusion` (windows checked, overlaps, lock wait) are not compared:
-they are measurements of one dispatch, not configuration; R23 reads each
-document's own.
+of `arch_exclusion` (windows checked, overlaps, lock wait) are not compared
+beyond that class: they are measurements of one dispatch, not configuration;
+R23 reads each document's own.
 
 ## R12 run identity and date
 One published cell is ONE document under ONE date (the docs build silently
@@ -359,8 +362,11 @@ A document of a both-arch dispatch (`--arch`) carries no
 usable time, no window of either arch compared, or policy `off`); or a document
 is of the client-lock policy `heavy` and no recorded overlap validation verdict
 (`--overlap-verdict FILE`, docs/arch-exclusion-heavy-verdict.env of probatorium,
-parsed by `report.ParseOverlapVerdict`) is given, does not parse, does not say
-`passed`, or the document started before the validation ended
+parsed by `report.ParseOverlapVerdict`) is given, does not parse (it must name the
+six labelled runs of the validation with distinct numeric ids), does not say
+`passed`, is not bound to the committed criteria hash (`--overlap-criteria FILE`,
+docs/arch-exclusion-heavy-criteria.sha256: given, well formed, equal to the
+verdict's `criteria_sha256`), or the document started before the validation ended
 (`validation_finished_at`). A document of policy `all` needs no verdict. Under
 a verdict that passed, two heavy documents compose: R11 requires the same
 policy in both (heavy and all, or heavy and off, refuse), the composed

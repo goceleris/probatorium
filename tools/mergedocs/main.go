@@ -5,7 +5,7 @@
 //	go run ./tools/mergedocs --candidate DIR --peers DIR --out DIR \
 //	    [--meta-candidate FILE] [--meta-peers FILE] [--anchors gnet-h1,fiber-h1,stdhttp-h1] \
 //	    [--twin separate|strip|keep] [--date YYYYMMDD] [--expect-columns FILE] \
-//	    [--arch amd64|arm64 --overlap-verdict FILE]
+//	    [--arch amd64|arm64 --overlap-verdict FILE --overlap-criteria FILE]
 //
 // It is a standalone tool: no mage target, no workflow and no cluster head
 // calls it. The refusal list is REFUSALS.md (frozen by sha256). It recomputes
@@ -66,6 +66,7 @@ func run(args []string, stdout, stderr *os.File) int {
 		expect  = fs.String("expect-columns", "", "file listing the columns the merged document must hold (one per line)")
 		arch    = fs.String("arch", "", "amd64 or arm64: read that arch's document (results-<arch>.json, timeseries-<arch>.json.gz, its SUT host's directories) from the run directory of a BENCH_TARGET=both dispatch; empty = a single-arch dispatch (results.json)")
 		verdict = fs.String("overlap-verdict", "", "the recorded overlap validation verdict (docs/arch-exclusion-heavy-verdict.env of probatorium): required when the documents are of the client-lock policy heavy (REFUSALS.md R23)")
+		crit    = fs.String("overlap-criteria", "", "the committed criteria hash the verdict is bound to (docs/arch-exclusion-heavy-criteria.sha256 of probatorium): required with --overlap-verdict (REFUSALS.md R23)")
 		showRef = fs.Bool("print-refusals", false, "print REFUSALS.md and its sha256 and exit")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -117,6 +118,15 @@ func run(args []string, stdout, stderr *os.File) int {
 			opt.OverlapVerdictErr = fmt.Errorf("%s: %w", *verdict, err)
 		} else {
 			opt.OverlapVerdict = v
+		}
+	}
+	if *crit != "" {
+		if b, err := os.ReadFile(*crit); err != nil {
+			opt.OverlapCriteriaErr = err
+		} else if h, err := report.ParseCriteriaHash(b); err != nil {
+			opt.OverlapCriteriaErr = fmt.Errorf("%s: %w", *crit, err)
+		} else {
+			opt.OverlapCriteria = h
 		}
 	}
 	c, err := LoadDispatchArch("candidate", *cand, *mc, *arch)

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -41,6 +42,11 @@ type Options struct {
 	// covers it (R23).
 	OverlapVerdict    *report.OverlapVerdict
 	OverlapVerdictErr error
+	// OverlapCriteria is the committed criteria hash the verdict must be bound to
+	// (report.ParseCriteriaHash of --overlap-criteria FILE); empty when none was
+	// given or it did not parse, and OverlapCriteriaErr then says why.
+	OverlapCriteria    string
+	OverlapCriteriaErr error
 }
 
 var dateRE = regexp.MustCompile(`^[0-9]{8}$`)
@@ -698,6 +704,23 @@ func goToolchain(rf *refusals, role string, d *report.Document) (string, bool) {
 	return "", false
 }
 
+// peerExposure is the class of peer exposure a half was measured under, from the
+// counters its document carries (there is no per-cell record of the peer): whether
+// the peer arch was loaded at all (peer_checked above 0) or dark, whether any heavy
+// window of this arch shared the client with a light window of the peer, and whether
+// any light window did. Two halves measured under different classes (a dark peer
+// against a loaded one, heavy cells under peer load against none) are not
+// comparable.
+func peerExposure(a *report.ArchExclusion) string {
+	yn := func(b bool, s string) string {
+		if b {
+			return s + "=yes"
+		}
+		return s + "=no"
+	}
+	return strings.Join([]string{yn(a.PeerChecked > 0, "peer_loaded"), yn(a.HeavyLightOverlaps > 0, "heavy_under_light"), yn(a.LightLightOverlaps > 0, "light_under_light")}, ",")
+}
+
 // checkArchExclusion is R23 for one document: a document of a both-arch
 // dispatch carries its arch-exclusion verdict; the verdict must be clean
 // (report.ArchExclusion.Problem: no overlapping pair, no window without a usable
@@ -719,8 +742,17 @@ func checkArchExclusion(rf *refusals, d *Dispatch, opt Options) {
 		return
 	}
 	err := opt.OverlapVerdict.Covers(d.Doc.BenchmarkConfig.StartedAt)
-	if opt.OverlapVerdict == nil && opt.OverlapVerdictErr != nil {
+	switch {
+	case opt.OverlapVerdict == nil && opt.OverlapVerdictErr != nil:
 		err = opt.OverlapVerdictErr
+	case opt.OverlapVerdict != nil && opt.OverlapCriteriaErr != nil:
+		err = fmt.Errorf("the verdict cannot be bound to the criteria: %w", opt.OverlapCriteriaErr)
+	case opt.OverlapVerdict != nil && opt.OverlapCriteria == "":
+		err = errors.New("the verdict cannot be bound to the criteria: no --overlap-criteria file was given")
+	case opt.OverlapVerdict != nil:
+		if berr := opt.OverlapVerdict.BoundTo(opt.OverlapCriteria); berr != nil {
+			err = berr
+		}
 	}
 	if err != nil {
 		rf.add("R23", "%s: the document is of the client-lock policy heavy, which is composed only under a recorded passed overlap validation verdict that covers it (--overlap-verdict): %v", d.Role, err)
@@ -735,7 +767,7 @@ func archExclusionRecord(c, p *Dispatch, opt Options) *ArchExclusionRecord {
 	if ca == nil || pa == nil {
 		return nil
 	}
-	r := &ArchExclusionRecord{Policy: ca.Policy, PeerArch: ca.PeerArch, CellOrder: ca.CellOrder}
+	r := &ArchExclusionRecord{Policy: ca.Policy, PeerArch: ca.PeerArch, CellOrder: ca.CellOrder, PeerExposure: peerExposure(ca)}
 	if ca.Policy == report.ExclusionHeavy && opt.OverlapVerdict != nil {
 		r.Verdict = &VerdictRecord{
 			ValidationRuns:       opt.OverlapVerdict.ValidationRuns,
@@ -776,12 +808,14 @@ func envConfig(e report.Environment) any {
 		n = &nic{x.Host, x.Interface, x.Vector, x.Binding, x.CPU}
 	}
 	// arch_exclusion: the configuration of the lock (policy, peer arch, cell
-	// order). Its counters (windows checked, overlaps, lock wait) are measurements
-	// of one dispatch and differ between two dispatches of the same configuration;
-	// R23 checks each document's own verdict.
+	// order) and the class of peer exposure the half was measured under
+	// (peerExposure). Its counters (windows checked, overlaps, lock wait) are
+	// measurements of one dispatch and differ between two dispatches of the same
+	// configuration, so they are not compared; R23 checks each document's own
+	// verdict.
 	ae := ""
 	if x := e.ArchExclusion; x != nil {
-		ae = x.Policy + "|" + x.PeerArch + "|" + x.CellOrder
+		ae = x.Policy + "|" + x.PeerArch + "|" + x.CellOrder + "|" + peerExposure(x)
 	}
 	return struct {
 		Sysctls     []string          `json:"kernel_sysctls_applied"`

@@ -47,10 +47,13 @@ type Composition struct {
 // ArchExclusionRecord says which client-lock policy the documents of a
 // both-arch dispatch ran under.
 type ArchExclusionRecord struct {
-	Policy    string         `json:"policy"`
-	PeerArch  string         `json:"peer_arch"`
-	CellOrder string         `json:"cell_order"`
-	Verdict   *VerdictRecord `json:"overlap_verdict,omitempty"`
+	Policy    string `json:"policy"`
+	PeerArch  string `json:"peer_arch"`
+	CellOrder string `json:"cell_order"`
+	// PeerExposure is the class both halves were measured under (R11): peer
+	// loaded or dark, heavy cells under peer load, light cells under peer load.
+	PeerExposure string         `json:"peer_exposure"`
+	Verdict      *VerdictRecord `json:"overlap_verdict,omitempty"`
 }
 
 // VerdictRecord is the recorded overlap validation verdict a heavy composition

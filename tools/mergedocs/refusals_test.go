@@ -99,10 +99,19 @@ var refusalCases = map[string]map[string]func(f *fixture){
 			f.makeBoth("amd64", "all")
 			f.P.Environment.ArchExclusion.Policy = "heavy"
 			f.Opt.OverlapVerdict = mustVerdict("passed", t0.Add(-48*time.Hour))
+			f.Opt.OverlapCriteria = fixtureCriteria
 		},
 		"arch cell order": func(f *fixture) {
 			f.makeBoth("amd64", "heavy")
 			f.P.Environment.ArchExclusion.CellOrder = "reverse"
+		},
+		"peer exposure: heavy cells under peer load in one half only": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.P.Environment.ArchExclusion.HeavyLightOverlaps = 0
+		},
+		"peer exposure: light cells under peer load in one half only": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.C.Environment.ArchExclusion.LightLightOverlaps = 4
 		},
 		"arch peer": func(f *fixture) {
 			f.makeBoth("amd64", "heavy")
@@ -210,6 +219,18 @@ var refusalCases = map[string]map[string]func(f *fixture){
 			f.makeBoth("amd64", "heavy")
 			f.Opt.OverlapVerdict, f.Opt.OverlapVerdictErr = nil, errors.New("verdict file has no criteria_sha256")
 		},
+		"heavy, the verdict is bound to other criteria": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapCriteria = strings.Repeat("0", 64)
+		},
+		"heavy, no criteria hash given": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapCriteria = ""
+		},
+		"heavy, the criteria hash file is malformed": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapCriteria, f.Opt.OverlapCriteriaErr = "", errors.New("the criteria hash file is not 64 lowercase hex digits and one newline")
+		},
 		"heavy, the verdict failed": func(f *fixture) {
 			f.makeBoth("amd64", "heavy")
 			f.Opt.OverlapVerdict = mustVerdict("failed", t0.Add(-48*time.Hour))
@@ -237,7 +258,9 @@ var refusalCases = map[string]map[string]func(f *fixture){
 		},
 		"heavy, nothing was compared in a half": func(f *fixture) {
 			f.makeBoth("amd64", "heavy")
-			f.C.Environment.ArchExclusion.Checked, f.C.Environment.ArchExclusion.PeerChecked = 0, 0
+			for _, ae := range []*report.ArchExclusion{f.C.Environment.ArchExclusion, f.P.Environment.ArchExclusion} {
+				ae.Checked, ae.PeerChecked, ae.HeavyLightOverlaps = 0, 0, 0 // both halves alike, so only R23 sees it
+			}
 		},
 		"all, a half has an overlapping window pair": func(f *fixture) {
 			f.makeBoth("amd64", "all")

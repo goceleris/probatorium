@@ -236,11 +236,18 @@ func (f *fixture) compose(t testing.TB) (*Result, error) {
 	return Compose(c, p, opt)
 }
 
+// fixtureCriteria is the committed criteria hash the fixture verdicts are bound to.
+const fixtureCriteria = "76c14e3e28b4531b22b4e2ce34576d31eeb894f3dace9eb659078c827f6b6e21"
+
+// verdictRuns is the validation_runs of a fixture verdict: the six labelled runs.
+const verdictRuns = "V160F-L09a-ovrv3-A1:39600000001,V160F-L09a-ovrv3-A2:39600000002,V160F-L09a-ovrv3-B:39600000003," +
+	"V160F-L09b-ovrv1-A1:39600000004,V160F-L09b-ovrv1-A2:39600000005,V160F-L09b-ovrv1-B:39600000006"
+
 // mustVerdict is a recorded overlap validation verdict file, finished at the
 // given time (constants only: a parse failure is a bug in the test).
 func mustVerdict(verdict string, finished time.Time) *report.OverlapVerdict {
-	v, err := report.ParseOverlapVerdict([]byte("verdict=" + verdict + "\nvalidation_runs=39600000001,39600000002\ncriteria_sha256=" +
-		"76c14e3e28b4531b22b4e2ce34576d31eeb894f3dace9eb659078c827f6b6e21\nvalidation_finished_at=" + finished.UTC().Format(time.RFC3339) + "\n"))
+	v, err := report.ParseOverlapVerdict([]byte("verdict=" + verdict + "\nvalidation_runs=" + verdictRuns + "\ncriteria_sha256=" +
+		fixtureCriteria + "\nvalidation_finished_at=" + finished.UTC().Format(time.RFC3339) + "\n"))
 	if err != nil {
 		panic(err)
 	}
@@ -277,5 +284,6 @@ func (f *fixture) makeBoth(arch, policy string) {
 	f.P.Environment.ArchExclusion = mk(61, 87, 280.25)
 	if policy == report.ExclusionHeavy {
 		f.Opt.OverlapVerdict = mustVerdict("passed", t0.Add(-48*time.Hour))
+		f.Opt.OverlapCriteria = fixtureCriteria
 	}
 }
