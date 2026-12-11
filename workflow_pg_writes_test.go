@@ -14,9 +14,10 @@ import (
 
 // All columns of a bench share one Postgres on a tmpfs and driver-pg-write only
 // inserts (probatorium#589). ansible/files/pg_writes.sh gives every column the
-// same empty write table and fails a column whose tmpfs use passes 80%. These
-// tests run the script against a stub docker and a stub stat, and pin where the
-// playbook calls it.
+// same empty write table, fails a column whose tmpfs use passes 80% and one
+// during which MemAvailable of the host falls under 8 GiB. These tests run the
+// script against a stub docker, a stub stat and a stub meminfo, and pin where
+// the playbook calls it.
 
 const pgStubDocker = `#!/bin/bash
 echo "docker $*" >> "$PGSTUB/calls"
@@ -52,9 +53,19 @@ func newPGStub(t *testing.T, env ...string) *pgStub {
 			t.Fatal(err)
 		}
 	}
-	s.env = append(os.Environ(), "PGSTUB="+s.stub, "PATH="+s.stub+string(os.PathListSeparator)+os.Getenv("PATH"), "PG_SAMPLE_SECONDS=1")
+	s.env = append(os.Environ(), "PGSTUB="+s.stub, "PATH="+s.stub+string(os.PathListSeparator)+os.Getenv("PATH"), "PG_SAMPLE_SECONDS=1",
+		"PG_PROC_ROOT="+s.stub)
 	s.env = append(s.env, env...)
+	s.mem(32 * gibKB)
 	return s
+}
+
+// gibKB is one GiB in the kB of /proc/meminfo.
+const gibKB = 1 << 20
+
+// mem sets MemAvailable of the stub host.
+func (s *pgStub) mem(kb int) {
+	s.set("meminfo", "MemTotal:       62416708 kB\nMemFree:         1000000 kB\nMemAvailable:   "+strconv.Itoa(kb)+" kB")
 }
 
 func (s *pgStub) set(name, value string) {
@@ -243,15 +254,143 @@ func TestPGWritesGuardFailsAColumnItCannotVouchFor(t *testing.T) {
 			t.Fatalf("reset: %v\n%s", err, out)
 		}
 		check(t, s, "sampler did not run")
+		if r := s.record(); r["mem_tripped"] != true || !strings.Contains(r["mem_reason"].(string), "sampler did not run") {
+			t.Errorf("memory was not watched either: %v", r)
+		}
 	})
 }
 
-// bench_db_ephemeral=false keeps the data on disk: nothing to guard.
+// bench_db_ephemeral=false keeps the data on disk: there is no tmpfs to guard.
+// The memory guard does not depend on it.
 func TestPGWritesGuardOffWithoutTmpfs(t *testing.T) {
 	r := newPGStub(t, "PG_EPHEMERAL=false").column(990)
-	if r["tripped"] != false || r["ephemeral"] != false {
+	if r["tripped"] != false || r["ephemeral"] != false || r["mem_tripped"] != false {
 		t.Fatalf("durable mode: %v", r)
 	}
+	s := newPGStub(t, "PG_EPHEMERAL=false")
+	s.used(20)
+	if out, err := s.run("reset", s.dir); err != nil {
+		t.Fatalf("reset: %v\n%s", err, out)
+	}
+	s.sampler()
+	s.mem(2 * gibKB)
+	if out, err := s.run("verdict", s.dir); err != nil {
+		t.Fatalf("verdict: %v\n%s", err, out)
+	}
+	if r := s.record(); r["mem_tripped"] != true {
+		t.Fatalf("durable mode, 2 GiB available: %v", r)
+	}
+}
+
+func TestPGWritesMemoryFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		kb      int
+		tripped bool
+	}{
+		{"plenty", 20 * gibKB, false},
+		{"exactly 8 GiB", 8 * gibKB, false},
+		{"1 kB under 8 GiB", 8*gibKB - 1, true},
+		{"2 GiB", 2 * gibKB, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newPGStub(t)
+			s.used(20)
+			if out, err := s.run("reset", s.dir); err != nil {
+				t.Fatalf("reset: %v\n%s", err, out)
+			}
+			s.sampler()
+			s.used(300)
+			s.mem(tc.kb)
+			out, err := s.run("verdict", s.dir)
+			if err != nil {
+				t.Fatalf("verdict: %v\n%s", err, out)
+			}
+			r := s.record()
+			if r["mem_tripped"] != tc.tripped || r["tripped"] != false {
+				t.Fatalf("mem_tripped = %v (want %v), tmpfs tripped = %v (want false): %v", r["mem_tripped"], tc.tripped, r["tripped"], r)
+			}
+			if r["mem_min_available_bytes"] != float64(tc.kb)*1024 || r["mem_floor_bytes"] != float64(8<<30) {
+				t.Errorf("minimum %v, floor %v", r["mem_min_available_bytes"], r["mem_floor_bytes"])
+			}
+			// 300 of 1000 blocks of 4096 bytes were in use at the minimum.
+			if tc.kb < 32*gibKB && r["tmpfs_used_at_mem_min_bytes"] != float64(300*4096) {
+				t.Errorf("tmpfs use at the minimum = %v", r["tmpfs_used_at_mem_min_bytes"])
+			}
+			from, _ := r["mem_low_from_unix"].(float64)
+			if (from > 0) != tc.tripped || r["mem_low_to_unix"] != 0.0 {
+				t.Errorf("low from %v to %v with mem_tripped = %v (still low at the end)", from, r["mem_low_to_unix"], tc.tripped)
+			}
+			want := "pg-memavail-guard ok"
+			if tc.tripped {
+				want = "pg-memavail-guard FAILED"
+				if !strings.Contains(r["mem_reason"].(string), "under the 8.0 GiB floor") {
+					t.Errorf("reason does not name the floor: %q", r["mem_reason"])
+				}
+			}
+			if !strings.Contains(out, want) {
+				t.Errorf("verdict output lacks %q: %q", want, out)
+			}
+		})
+	}
+}
+
+// A dip that is over by the end of the column is seen by the sampler, and the
+// record says when it began and ended.
+func TestPGWritesMemoryGuardSeesADipDuringTheColumn(t *testing.T) {
+	s := newPGStub(t)
+	s.used(20)
+	if out, err := s.run("reset", s.dir); err != nil {
+		t.Fatalf("reset: %v\n%s", err, out)
+	}
+	s.mem(3 * gibKB)
+	if out, err := s.run("watch", s.dir, "1"); err != nil {
+		t.Fatalf("watch: %v\n%s", err, out)
+	}
+	s.mem(32 * gibKB)
+	if out, err := s.run("verdict", s.dir); err != nil {
+		t.Fatalf("verdict: %v\n%s", err, out)
+	}
+	r := s.record()
+	from, _ := r["mem_low_from_unix"].(float64)
+	to, _ := r["mem_low_to_unix"].(float64)
+	if r["mem_tripped"] != true || r["mem_min_available_bytes"] != float64(3<<30) || from <= 0 || to < from {
+		t.Fatalf("dip: %v", r)
+	}
+}
+
+// Each reading stands on its own: losing one does not lose the other.
+func TestPGWritesReadingsAreIndependent(t *testing.T) {
+	column := func(t *testing.T, s *pgStub) map[string]any {
+		t.Helper()
+		if out, err := s.run("reset", s.dir); err != nil {
+			t.Fatalf("reset: %v\n%s", err, out)
+		}
+		s.sampler()
+		if out, err := s.run("verdict", s.dir); err != nil {
+			t.Fatalf("verdict: %v\n%s", err, out)
+		}
+		return s.record()
+	}
+	t.Run("no meminfo", func(t *testing.T) {
+		s := newPGStub(t)
+		s.used(20)
+		if err := os.Remove(filepath.Join(s.stub, "meminfo")); err != nil {
+			t.Fatal(err)
+		}
+		r := column(t, s)
+		if r["tripped"] != false || r["mem_tripped"] != true || !strings.Contains(r["mem_reason"].(string), "never read") ||
+			r["mem_samples"] != 0.0 || r["mem_unreadable_samples"] != 2.0 || r["samples"] != 2.0 {
+			t.Fatalf("%v", r)
+		}
+	})
+	t.Run("no statfs", func(t *testing.T) {
+		r := column(t, newPGStub(t)) // no free file: stat fails
+		if r["tripped"] != true || r["mem_tripped"] != false || r["samples"] != 0.0 ||
+			r["tmpfs_unreadable_samples"] != 2.0 || r["mem_samples"] != 2.0 {
+			t.Fatalf("%v", r)
+		}
+	})
 }
 
 // The playbook empties the table after the previous column's server is gone and
@@ -304,5 +443,9 @@ func TestBenchCellCallsThePGFixtureScript(t *testing.T) {
 	bench := read("ansible", "bench.yml")
 	if !strings.Contains(bench, `dest: "{{ bench_root }}/pg_writes.sh"`) {
 		t.Error("bench.yml does not stage pg_writes.sh on the bench target")
+	}
+	// 4g did not hold one column's rows (probatorium#589).
+	if !strings.Contains(bench, "--tmpfs /var/lib/postgresql/data:rw,size=16g -e PGDATA=/var/lib/postgresql/data/pgdata") {
+		t.Error("bench.yml: the bench Postgres data tmpfs is not 16g")
 	}
 }

@@ -84,6 +84,21 @@ func TestAggregateAppliesThePGTmpfsGuard(t *testing.T) {
 	writeTimedPGCell(t, e, "driver-pg-write", "fiber-h1", trip)
 	writeGuard(t, e, `{"tripped":fal`)
 
+	// Memory only: under the floor from 20 s before trip until two minutes
+	// after it. Every scenario that ran in that time fails, pg or not.
+	f := filepath.Join(benchDir, "00-hertz-h1")
+	writeTimedPGCell(t, f, "get-json", "hertz-h1", trip.Add(-time.Minute))           // over before it
+	writeTimedPGCell(t, f, "driver-redis-get", "hertz-h1", trip.Add(30*time.Second)) // during
+	writeTimedPGCell(t, f, "driver-pg-write", "hertz-h1", trip.Add(90*time.Second))  // during
+	writeTimedPGCell(t, f, "get-simple", "hertz-h1", trip.Add(6*time.Minute))        // started after it
+	writeGuard(t, f, fmt.Sprintf(`{"tripped":false,"reason":"","mem_tripped":true,"mem_reason":"MemAvailable on the Postgres host fell to 6.2 GiB","mem_low_from_unix":%d,"mem_low_to_unix":%d}`,
+		trip.Add(-20*time.Second).Unix(), trip.Add(2*time.Minute).Unix()))
+	// Both guards, for the whole column.
+	g := filepath.Join(benchDir, "00-fasthttp-h1")
+	writeTimedPGCell(t, g, "driver-pg-write", "fasthttp-h1", trip)
+	writeTimedPGCell(t, g, "get-json", "fasthttp-h1", trip)
+	writeGuard(t, g, `{"tripped":true,"reason":"tmpfs use reached 85.0% during this column","mem_tripped":true,"mem_reason":"MemAvailable was never read during this column"}`)
+
 	if err := aggregatePerCellResults(resultsDir, 0); err != nil {
 		t.Fatalf("aggregatePerCellResults: %v", err)
 	}
@@ -107,6 +122,12 @@ func TestAggregateAppliesThePGTmpfsGuard(t *testing.T) {
 		"chi-h1/driver-pg-write":      "",
 		"iris-h1/driver-pg-write":     "was not emptied",
 		"fiber-h1/driver-pg-write":    "unreadable guard record",
+		"hertz-h1/get-json":           "",
+		"hertz-h1/driver-redis-get":   "pg-memavail-guard: MemAvailable on the Postgres host fell to 6.2 GiB",
+		"hertz-h1/driver-pg-write":    "pg-memavail-guard: MemAvailable on the Postgres host fell to 6.2 GiB",
+		"hertz-h1/get-simple":         "",
+		"fasthttp-h1/driver-pg-write": "pg-tmpfs-guard: tmpfs use reached 85.0% during this column; pg-memavail-guard: MemAvailable was never read",
+		"fasthttp-h1/get-json":        "pg-memavail-guard: MemAvailable was never read",
 	}
 	if len(payload.Cells) != len(want) {
 		t.Fatalf("cells: got %d, want %d", len(payload.Cells), len(want))
@@ -125,7 +146,14 @@ func TestAggregateAppliesThePGTmpfsGuard(t *testing.T) {
 			}
 			continue
 		}
-		if r.Status != "dnf" || hasData || !strings.HasPrefix(r.Error, "pg-tmpfs-guard: ") || !strings.Contains(r.Error, reason) {
+		// A failed cell is a failed cell, not a run: the merge above returned no
+		// error, and the guard's errors are not the dead-SUT ones that make the
+		// publish integrity gate refuse a run (mage_publish.go).
+		if strings.HasPrefix(r.Error, "server-died") || strings.HasPrefix(r.Error, "server-down:") {
+			t.Errorf("%s: a guard failure must not read as a dead SUT: %q", key, r.Error)
+		}
+		named := strings.HasPrefix(r.Error, "pg-tmpfs-guard: ") || strings.HasPrefix(r.Error, "pg-memavail-guard: ")
+		if r.Status != "dnf" || hasData || !named || !strings.Contains(r.Error, reason) {
 			t.Errorf("%s: want a named dnf with %q, got status=%q error=%q data=%v", key, reason, r.Status, r.Error, hasData)
 		}
 	}

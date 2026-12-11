@@ -526,8 +526,9 @@
     - cell_bound | bool
 
 - name: "{{ cell.1 }} run={{ cell.0 }} | pg fixture: start the tmpfs sampler"
-  # One statfs of the data tmpfs of the container every 2s, into
-  # pg-tmpfs.log. Sampled during the column and not read once at its end:
+  # One statfs of the data tmpfs of the container and the MemAvailable of the
+  # host every 2s, into pg-tmpfs.log. Sampled during the column and not read
+  # once at its end:
   # bench_writes is UNLOGGED, so a Postgres that ran out of space comes back
   # from crash recovery with the table empty. Bounded by the hang guard like
   # the mpstat sampler.
@@ -689,9 +690,10 @@
   when: inventory_hostname == "msa2-client"
 
 - name: "{{ cell.1 }} run={{ cell.0 }} | pg fixture: stop the sampler and write the tmpfs guard record"
-  # Writes pg-tmpfs-guard.json (tripped when the use passed 80%, when the table
-  # was not emptied, or when the use was never read) and keeps the Postgres log
-  # of this column in pg-container.log.
+  # Writes pg-tmpfs-guard.json (the tmpfs guard: the use passed 80%, the table
+  # was not emptied, or the use was not watched; the memory guard: MemAvailable
+  # fell under 8 GiB, or was not watched) and keeps the Postgres log of this
+  # column in pg-container.log.
   become: true
   ansible.builtin.shell: |
     PG_EPHEMERAL={{ (bench_db_ephemeral | default(true) | bool) | ternary("true", "false") }} {{ bench_root }}/pg_writes.sh verdict {{ cell_dir }}

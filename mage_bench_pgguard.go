@@ -16,14 +16,18 @@ import (
 )
 
 // pgGuardFile is the per-column record ansible/files/pg_writes.sh writes on the
-// bench target: whether the data tmpfs of the shared Postgres fixture passed its
-// use limit during the column, or the column did not start from an empty
-// bench_writes (probatorium#589).
+// bench target. It holds two guards (probatorium#589): whether the data tmpfs of
+// the shared Postgres fixture passed its use limit during the column (or the
+// column did not start from an empty bench_writes), and whether MemAvailable of
+// the host fell under its floor.
 const pgGuardFile = "pg-tmpfs-guard.json"
 
-// pgGuardErrorPrefix names the failure in the cell's error field, so a cell the
-// guard failed can be told from a cell the server failed.
-const pgGuardErrorPrefix = "pg-tmpfs-guard: "
+// The prefixes name the failure in the cell's error field, so a cell a guard
+// failed can be told from a cell the server failed, and the two guards apart.
+const (
+	pgGuardErrorPrefix    = "pg-tmpfs-guard: "
+	pgMemGuardErrorPrefix = "pg-memavail-guard: "
+)
 
 type pgGuardRecord struct {
 	Tripped bool   `json:"tripped"`
@@ -33,6 +37,14 @@ type pgGuardRecord struct {
 	// tripped for the column as a whole.
 	FirstOverLimitUnix int64 `json:"first_over_limit_unix"`
 	LastUnderLimitUnix int64 `json:"last_under_limit_unix"`
+
+	MemTripped bool   `json:"mem_tripped"`
+	MemReason  string `json:"mem_reason"`
+	// MemLowFromUnix is the last reading at or above the floor before the first
+	// one under it, MemLowToUnix the first one back at or above it after the
+	// last one under it. 0 means from the start, or to the end, of the column.
+	MemLowFromUnix int64 `json:"mem_low_from_unix"`
+	MemLowToUnix   int64 `json:"mem_low_to_unix"`
 }
 
 // pgGuardClockMargin covers the clocks of the two hosts: the samples carry the
@@ -68,26 +80,68 @@ func readPGGuard(resultsDir, benchDir, host, column string) (*pgGuardRecord, err
 	return nil, nil
 }
 
-// applyPGGuard fails the driver-pg cells of a column whose guard tripped: they
-// become DNF, carry no measurement, and name the guard in their error. A cell
-// that had completed before the last sample still under the limit (less the
-// clock margin) keeps its result. Every other cell is untouched. Returns how
-// many cells it failed.
+// tmpfsHits reports whether the tmpfs guard fails this cell: a driver-pg cell
+// that had not completed before the last reading still under the limit (less the
+// clock margin).
+func (g *pgGuardRecord) tmpfsHits(r *cellRecord) bool {
+	if !g.Tripped || !strings.HasPrefix(r.Scenario, "driver-pg") {
+		return false
+	}
+	return g.FirstOverLimitUnix <= 0 || g.LastUnderLimitUnix <= 0 || r.CompletedAt.IsZero() ||
+		!r.CompletedAt.Before(time.Unix(g.LastUnderLimitUnix, 0).Add(-pgGuardClockMargin))
+}
+
+// memHits reports whether the memory guard fails this cell: any scenario, if the
+// cell was running while MemAvailable was under the floor (within the clock
+// margin). The server under test serves every scenario of the column.
+func (g *pgGuardRecord) memHits(r *cellRecord) bool {
+	if !g.MemTripped {
+		return false
+	}
+	if g.MemLowFromUnix > 0 && !r.CompletedAt.IsZero() &&
+		r.CompletedAt.Before(time.Unix(g.MemLowFromUnix, 0).Add(-pgGuardClockMargin)) {
+		return false // over before the memory fell
+	}
+	if g.MemLowToUnix > 0 && !r.StartedAt.IsZero() &&
+		r.StartedAt.After(time.Unix(g.MemLowToUnix, 0).Add(pgGuardClockMargin)) {
+		return false // started after it was back
+	}
+	return true
+}
+
+// summary is the reasons of the guards that tripped, for the merge log.
+func (g *pgGuardRecord) summary() string {
+	var s []string
+	if g.Tripped {
+		s = append(s, pgGuardErrorPrefix+g.Reason)
+	}
+	if g.MemTripped {
+		s = append(s, pgMemGuardErrorPrefix+g.MemReason)
+	}
+	return strings.Join(s, "; ")
+}
+
+// applyPGGuard fails the cells a column's guards hit: they become DNF, carry no
+// measurement, and name the guard (both, when both hit) in their error. Every
+// other cell is untouched. Returns how many cells it failed.
 func applyPGGuard(g *pgGuardRecord, recs []cellRecord) int {
-	if g == nil || !g.Tripped {
+	if g == nil {
 		return 0
 	}
 	failed := 0
 	for i := range recs {
 		r := &recs[i]
-		if !strings.HasPrefix(r.Scenario, "driver-pg") {
+		var why []string
+		if g.tmpfsHits(r) {
+			why = append(why, pgGuardErrorPrefix+g.Reason)
+		}
+		if g.memHits(r) {
+			why = append(why, pgMemGuardErrorPrefix+g.MemReason)
+		}
+		if len(why) == 0 {
 			continue
 		}
-		if g.FirstOverLimitUnix > 0 && g.LastUnderLimitUnix > 0 && !r.CompletedAt.IsZero() &&
-			r.CompletedAt.Before(time.Unix(g.LastUnderLimitUnix, 0).Add(-pgGuardClockMargin)) {
-			continue
-		}
-		msg := pgGuardErrorPrefix + g.Reason
+		msg := strings.Join(why, "; ")
 		if r.Error != "" {
 			msg += fmt.Sprintf(" (the runner recorded: %s)", r.Error)
 		}

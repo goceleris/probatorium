@@ -1114,15 +1114,16 @@ func aggregatePerCellResults(resultsDir string, warmup time.Duration) error {
 						cellDir, len(recs))
 				}
 			}
-			// The Postgres fixture guard of this column (probatorium#589):
+			// The Postgres fixture guards of this column (probatorium#589):
 			// a column whose data tmpfs passed its limit, or that did not
-			// start from an empty write table, has failed driver-pg cells.
+			// start from an empty write table, has failed driver-pg cells;
+			// cells that ran while the host was short of memory fail too.
 			guard, err := readPGGuard(resultsDir, name, host, c.Name())
 			if err != nil {
 				return fmt.Errorf("read pg guard %s: %w", cellDir, err)
 			}
 			if n := applyPGGuard(guard, recs); n > 0 {
-				fmt.Printf("  FAIL: %s: %s%s (%d driver-pg cell(s) failed)\n", c.Name(), pgGuardErrorPrefix, guard.Reason, n)
+				fmt.Printf("  FAIL: %s: %s (%d cell(s) failed)\n", c.Name(), guard.summary(), n)
 			}
 			// Server-side resource sampling (#154) lands directly in the
 			// cell dir (observer.sqlite + cpu.log) next to the runner's
