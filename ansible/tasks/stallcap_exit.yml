@@ -1,0 +1,36 @@
+---
+# H2CAP stall capture (celeris#1688; throwaway lane): the capture's own end on the bench host. bench.yml IMPORTS this into the
+# always: of the cell loop, so it runs when the loop finished and when a task failed on either host and the play is aborting (a
+# per-column teardown that the abort skipped is made up here). post stops what still runs, folds what was not folded, removes every
+# raw file, searches the run folder for kernel addresses, writes <run>/stallcap-final-check.txt and puts a copy into the results
+# folder that is uploaded (the runner is the bench host; an aborting play never reaches the tar of the run folder).
+#
+# WHY IT IS ONE TASK (ansible/tests/test_stallcap_exit_play.py runs each case):
+#   - the play has max_fail_percentage 0: once a host has failed, ansible fails every host again after each task, which throws
+#     them out of the always: after its FIRST task. The first task must therefore do everything, delivery included.
+#   - tasks a dynamic include would add inside an always: are not run at all then: it must be an import.
+#   - after a failure on the load host only that host walks into the always:, so the work is delegated to the bench host.
+# NOT covered here: a host that became unreachable (ansible then runs no always: on the other one), a cancelled workflow and a lost
+# runner. The first two are covered by the workflow step that runs ansible/stallcap-exit.yml; the last by cleanup.yml only.
+- name: stallcap | end the capture, remove the raw data, check, put the check into the results
+  become: true
+  delegate_to: "{{ bench_target }}"
+  run_once: true
+  ignore_errors: true
+  ansible.builtin.shell: |
+    r={{ hostvars[bench_target].bench_run_dir }}
+    python3 -I $r/stallcap_teardown.py post --run $r --deliver {{ results_local_dir }}/stallcap-final-check-{{ bench_target }}.txt 2>&1 | tee $r/stallcap-post.log
+  args:
+    executable: /bin/bash
+  register: stallcap_post
+  changed_when: false
+  failed_when: false
+  when: "'ph2c' in competitor_set"
+
+# Reached when the play is not aborting: the same lines into the job log.
+- name: stallcap | what the end of the capture said
+  run_once: true
+  ignore_errors: true
+  ansible.builtin.debug:
+    msg: "{{ stallcap_post.stdout_lines | default(['STALLCAP no output from the post step']) | select('search', '^(STALLCAP|column |check )') | list }}"
+  when: "'ph2c' in competitor_set"

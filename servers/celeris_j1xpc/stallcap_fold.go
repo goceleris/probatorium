@@ -3,8 +3,9 @@ package main
 // Fold mode: `<this binary> -stallcap-fold -cell <cell folder>`, run on the bench host after the columns, as root. It runs perf script
 // over the cell's perf dumps and writes, per stall and for the control dump, a text file with the call stacks per thread. The SUT is
 // built with -ldflags=-s -w, so perf prints its user frames as addresses; this IS the same binary, so the Go runtime's own table names
-// them (linux/arm64 and amd64 builds are not position independent). A kernel frame perf cannot name stays a raw address (k:0x...):
-// the reader resolves those against the kernel map copied into the artifact (no sysctl is changed to get names).
+// them (linux/arm64 and amd64 builds are not position independent). A kernel frame perf cannot name is looked up in the host's own
+// kernel map (stallcap_kmap.go; no sysctl is changed to get names). The text this writes holds names only, never a kernel address.
+// The raw dumps are removed by the teardown script after this has run.
 //
 // STACK FORMAT: kernel frames, leaf first, ';' joined, then '|', then user frames, leaf first.
 
@@ -112,7 +113,7 @@ func scUserName(ip uint64, leaf bool) []string {
 		}
 	}
 	if len(out) == 0 {
-		return []string{fmt.Sprintf("0x%x", ip)}
+		return []string{scUserUnnamed}
 	}
 	return out
 }
@@ -123,16 +124,13 @@ func scClean(s string) string {
 	return strings.NewReplacer(";", ":", "|", "!", "\n", " ", "\t", " ").Replace(s)
 }
 
-// scStack renders one sample. userName is scUserName for the SUT (nil: use what perf printed).
-func scStack(s *scPerfSample, sutPID int, userName func(uint64, bool) []string) string {
+// scStack renders one sample. userName is scUserName for the SUT (nil: use what perf printed); res names the kernel frames. No
+// address of either side is written.
+func scStack(s *scPerfSample, sutPID int, userName func(uint64, bool) []string, res *scResolver) string {
 	var k, u []string
 	for _, f := range s.Frames {
 		if scIsKernel(f.IP) {
-			if f.Sym == "" || f.Sym == "[unknown]" {
-				k = append(k, fmt.Sprintf("0x%x", f.IP))
-			} else {
-				k = append(k, scClean(f.Sym))
-			}
+			k = append(k, res.name(f))
 			continue
 		}
 		switch {
@@ -143,10 +141,10 @@ func scStack(s *scPerfSample, sutPID int, userName func(uint64, bool) []string) 
 		case f.Sym != "" && f.Sym != "[unknown]":
 			u = append(u, scClean(f.Sym))
 		default:
-			u = append(u, fmt.Sprintf("%s:0x%x", scClean(filepath.Base(f.Dso)), f.IP))
+			u = append(u, scClean(filepath.Base(f.Dso))+":"+scUserUnnamed)
 		}
 	}
-	return strings.Join(k, ";") + "|" + strings.Join(u, ";")
+	return scRedact(strings.Join(k, ";") + "|" + strings.Join(u, ";"))
 }
 
 // scKV reads the key=value words of a STALLCAP line (quoted values are not needed and are left in pieces).
@@ -170,14 +168,11 @@ type scEvent struct {
 }
 
 type scLogFacts struct {
-	SUTPid         int
-	Anchor         uint64
-	Events         []*scEvent
-	ControlSignal  int64
-	ControlFile    string
-	ExitFiles      []string
-	Mode           string
-	HaveControlRun bool
+	SUTPid        int
+	Anchor        uint64
+	Events        []*scEvent
+	ControlSignal int64
+	Mode          string
 }
 
 func scReadHelperLog(r io.Reader) scLogFacts {
@@ -222,21 +217,14 @@ func scReadHelperLog(r io.Reader) scLogFacts {
 		case w[1] == "dump":
 			file := kv["file"]
 			if kv["label"] == "control" {
-				f.HaveControlRun = true
 				f.ControlSignal = num(kv["signal_mono_ns"])
-			}
-			if file == "" || file == "none" || file == "rolling" {
 				continue
 			}
-			switch kv["label"] {
-			case "control":
-				f.ControlFile = file
-			case "exit":
-				f.ExitFiles = append(f.ExitFiles, file)
-			default:
-				e := ev(int(num(kv["event"])))
-				e.Dumps = append(e.Dumps, file)
+			if file == "" || file == "none" || file == "rolling" || kv["label"] == "exit" {
+				continue
 			}
+			e := ev(int(num(kv["event"])))
+			e.Dumps = append(e.Dumps, file)
 		}
 	}
 	for _, e := range f.Events {
@@ -252,7 +240,8 @@ type scKept struct {
 	tid, pid int
 	cpu      int
 	comm     string
-	stack    string
+	s        *scPerfSample // the frames, until every dump is read and the kernel map can be used
+	stack    string        // names only
 }
 
 type scWindow struct {
@@ -309,15 +298,15 @@ func scWriteWindow(out io.Writer, head string, w *scWindow, sutPID int) {
 	threads := map[int]*thr{}
 	others := map[string]int{}
 	withK, withU := map[int]bool{}, map[int]bool{}
-	rawK, namedK := 0, 0
+	unnamedK, namedK := 0, 0
 	for _, k := range w.kept {
 		kpart, upart, _ := strings.Cut(k.stack, "|")
 		for _, fr := range strings.Split(kpart, ";") {
 			if fr == "" {
 				continue
 			}
-			if strings.HasPrefix(fr, "0x") {
-				rawK++
+			if fr == scKernelUnnamed {
+				unnamedK++
 			} else {
 				namedK++
 			}
@@ -332,7 +321,7 @@ func scWriteWindow(out io.Writer, head string, w *scWindow, sutPID int) {
 		if kpart != "" {
 			withK[k.tid] = true
 		}
-		if upart != "" && !strings.HasPrefix(upart, "0x") {
+		if upart != "" && !strings.HasPrefix(upart, scUserUnnamed) {
 			withU[k.tid] = true
 		}
 		t := threads[k.tid]
@@ -357,8 +346,8 @@ func scWriteWindow(out io.Writer, head string, w *scWindow, sutPID int) {
 			t.cpus[strconv.Itoa(k.cpu)]++
 		}
 	}
-	fmt.Fprintf(out, "%s samples=%d sut_threads=%d threads_with_kernel_frames=%d threads_with_named_user_frames=%d kernel_frames_named=%d kernel_frames_raw=%d\n",
-		head, len(w.kept), len(threads), len(withK), len(withU), namedK, rawK)
+	fmt.Fprintf(out, "%s samples=%d sut_threads=%d threads_with_kernel_frames=%d threads_with_named_user_frames=%d window_kernel_frames_named=%d window_kernel_frames_unnamed=%d\n",
+		head, len(w.kept), len(threads), len(withK), len(withU), namedK, unnamedK)
 	tids := make([]int, 0, len(threads))
 	for tid := range threads {
 		tids = append(tids, tid)
@@ -416,8 +405,29 @@ func scWriteWindow(out io.Writer, head string, w *scWindow, sutPID int) {
 	}
 }
 
+// scMaps opens the host's kernel maps; a nil reader means it could not be opened.
+type scMaps struct{ kallsyms, systemMap string }
+
+func (p scMaps) open() (k, s io.Reader, done func()) {
+	var files []*os.File
+	get := func(path string) io.Reader {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		files = append(files, f)
+		return f
+	}
+	k, s = get(p.kallsyms), get(p.systemMap)
+	return k, s, func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}
+}
+
 // scFoldCell does the work; script opens the perf script output of one dump.
-func scFoldCell(cell string, script func(dump string) (io.ReadCloser, func() error, error), userName func(uint64, bool) []string, logf func(string, ...any)) error {
+func scFoldCell(cell string, script func(dump string) (io.ReadCloser, func() error, error), userName func(uint64, bool) []string, maps scMaps, logf func(string, ...any)) error {
 	lf, err := os.Open(filepath.Join(cell, scHelperLogName))
 	if err != nil {
 		return err
@@ -429,7 +439,7 @@ func scFoldCell(cell string, script func(dump string) (io.ReadCloser, func() err
 	dumps, _ := filepath.Glob(filepath.Join(perfDir, "perf.data.*"))
 	kept, _ := filepath.Glob(filepath.Join(perfDir, "keep", "perf.data.*"))
 	dumps = append(dumps, kept...)
-	dumps = slices.DeleteFunc(dumps, func(p string) bool { return strings.HasSuffix(p, ".notar") || strings.HasSuffix(p, ".gz") })
+	dumps = slices.DeleteFunc(dumps, func(p string) bool { return strings.HasSuffix(p, ".gz") })
 	slices.Sort(dumps)
 
 	var windows []*scWindow
@@ -458,7 +468,7 @@ func scFoldCell(cell string, script func(dump string) (io.ReadCloser, func() err
 			if !inAny {
 				return
 			}
-			k := scKept{t: s.Time, tid: s.Tid, pid: s.Pid, cpu: s.CPU, comm: s.Comm, stack: scStack(s, facts.SUTPid, userName)}
+			k := scKept{t: s.Time, tid: s.Tid, pid: s.Pid, cpu: s.CPU, comm: s.Comm, s: s}
 			for _, w := range windows {
 				w.add(k, rel)
 			}
@@ -475,6 +485,38 @@ func scFoldCell(cell string, script func(dump string) (io.ReadCloser, func() err
 			failed++
 		}
 	}
+	// Name the frames now that every dump is read: working out the load offset for System.map needs the samples.
+	all := windows
+	if control != nil {
+		all = append(slices.Clone(windows), control)
+	}
+	var chains [][]uint64
+	for _, w := range all {
+		for _, k := range w.kept {
+			var c []uint64
+			for _, f := range k.s.Frames {
+				if scIsKernel(f.IP) {
+					c = append(c, f.IP)
+				}
+			}
+			if len(c) > 1 {
+				chains = append(chains, c)
+			}
+		}
+	}
+	ks, sm, done := maps.open()
+	res := scNewResolver(ks, sm, chains)
+	done()
+	for _, w := range all {
+		for i := range w.kept {
+			w.kept[i].stack = scStack(w.kept[i].s, facts.SUTPid, userName, res)
+			w.kept[i].s = nil
+		}
+	}
+	logf("fold column=%s %s", column, res.status())
+	if res.unnamed > 0 {
+		logf("fold KERNEL NAMES FAILED for %d frames: they are written as %s, and no address is written (%s)", res.unnamed, scKernelUnnamed, strings.Join(res.why, "; "))
+	}
 	write := func(name, head string, w *scWindow) error {
 		f, err := os.Create(filepath.Join(cell, name))
 		if err != nil {
@@ -485,7 +527,10 @@ func scFoldCell(cell string, script func(dump string) (io.ReadCloser, func() err
 			ds = append(ds, d)
 		}
 		slices.Sort(ds)
-		scWriteWindow(f, head+" dumps="+strings.Join(ds, ",")+" unparsed_lines="+strconv.Itoa(unparsed), w, facts.SUTPid)
+		scWriteWindow(f, head+" dumps="+strings.Join(ds, ",")+" unparsed_lines="+strconv.Itoa(unparsed)+" "+res.status(), w, facts.SUTPid)
+		if res.unnamed > 0 {
+			fmt.Fprintf(f, "KERNEL-NAMES FAILED frames_unnamed=%d reason=%q\n", res.unnamed, strings.Join(res.why, "; "))
+		}
 		logf("fold wrote %s samples=%d", name, len(w.kept))
 		return f.Close()
 	}
@@ -507,39 +552,6 @@ func scFoldCell(cell string, script func(dump string) (io.ReadCloser, func() err
 			return err
 		}
 	}
-	// The control and exit dumps are folded above and then left out of the tar (renamed, not removed). The exit dump stays when an
-	// event has no dump of its own, and nothing is set aside when a dump could not be read.
-	if failed == 0 {
-		orphan := false
-		for _, e := range facts.Events {
-			orphan = orphan || len(e.Dumps) == 0
-		}
-		var aside []string
-		switch {
-		case facts.Mode == scModeRolling:
-			if len(kept) > 0 || len(facts.Events) == 0 {
-				top, _ := filepath.Glob(filepath.Join(perfDir, "perf.data.*"))
-				aside = top
-			}
-		default:
-			if facts.ControlFile != "" {
-				aside = append(aside, filepath.Join(perfDir, facts.ControlFile))
-			}
-			if !orphan {
-				for _, x := range facts.ExitFiles {
-					aside = append(aside, filepath.Join(perfDir, x))
-				}
-			}
-		}
-		for _, p := range aside {
-			if strings.HasSuffix(p, ".notar") {
-				continue
-			}
-			if err := os.Rename(p, p+".notar"); err == nil {
-				logf("fold left out of the tar: %s", filepath.Base(p))
-			}
-		}
-	}
 	logf("fold done column=%s events=%d dumps=%d samples=%d unparsed_lines=%d failed_dumps=%d", column, len(facts.Events), len(dumps), total, unparsed, failed)
 	return nil
 }
@@ -556,6 +568,9 @@ func stallcapFold(args []string) int {
 	fs := flag.NewFlagSet("stallcap-fold", flag.ContinueOnError)
 	cell := fs.String("cell", "", "the cell folder")
 	perfBin := fs.String("perf", "perf", "the perf command")
+	kallsyms := fs.String("kallsyms", "/proc/kallsyms", "the running kernel's symbols")
+	release, _ := os.ReadFile("/proc/sys/kernel/osrelease")
+	systemMap := fs.String("system-map", "/boot/System.map-"+strings.TrimSpace(string(release)), "used when kallsyms reads all zeros")
 	if err := fs.Parse(args); err != nil || *cell == "" {
 		fmt.Fprintln(os.Stderr, "stallcap-fold: -cell is needed")
 		return 2
@@ -582,8 +597,9 @@ func stallcapFold(args []string) int {
 		}
 		return out, func() error { defer errf.Close(); return cmd.Wait() }, nil
 	}
-	if err := scFoldCell(*cell, script, scUserName, func(f string, a ...any) { fmt.Printf("STALLCAP "+f+"\n", a...) }); err != nil {
-		fmt.Printf("STALLCAP fold error=%q\n", err)
+	say := func(f string, a ...any) { fmt.Println(scRedact(fmt.Sprintf("STALLCAP "+f, a...))) }
+	if err := scFoldCell(*cell, script, scUserName, scMaps{*kallsyms, *systemMap}, say); err != nil {
+		say("fold error=%q", err)
 		return 1
 	}
 	return 0

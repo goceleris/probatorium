@@ -1,0 +1,35 @@
+---
+# H2CAP stall capture (celeris#1688; throwaway lane): ends the capture when bench.yml could not do it itself (a host became
+# unreachable, or the workflow was cancelled). benchmark-tier.yml runs this, with always(), before the results are uploaded, and
+# only when bench.yml has not delivered its own check file. It works on the run folder bench.yml noted on the bench host.
+#
+#   ansible-playbook -i inventory.yml stallcap-exit.yml --limit msr1 -e bench_target=msr1 -e results_local_dir=/abs/results
+- name: End the stall capture that the bench playbook could not end
+  hosts: "{{ bench_target | default('msr1') }}"
+  gather_facts: false
+  tasks:
+    - name: stallcap | end the capture of the noted run, remove the raw data, check
+      become: true
+      ansible.builtin.shell: |
+        r=$(cat {{ bench_root }}/.stallcap-run-dir 2>/dev/null)
+        if [ -z "$r" ] || [ ! -f "$r/stallcap_teardown.py" ]; then
+          echo "STALLCAP no capture run is noted on this host: there is nothing to end"
+          exit 0
+        fi
+        python3 -I "$r/stallcap_teardown.py" post --run "$r" 2>&1 | tee "$r/stallcap-post.log"
+        echo "STALLCAP-RUN-FOLDER $r"
+      args:
+        executable: /bin/bash
+      register: stallcap_post
+      changed_when: false
+
+    - name: stallcap | what the end of the capture said
+      ansible.builtin.debug:
+        msg: "{{ stallcap_post.stdout_lines | select('search', '^(STALLCAP|column |check )') | list }}"
+
+    - name: stallcap | the run check into the results that are uploaded
+      ansible.builtin.fetch:
+        src: "{{ stallcap_post.stdout_lines | select('match', '^STALLCAP-RUN-FOLDER ') | map('regex_replace', '^STALLCAP-RUN-FOLDER ', '') | first }}/stallcap-final-check.txt"
+        dest: "{{ results_local_dir }}/stallcap-final-check-{{ inventory_hostname }}.txt"
+        flat: true
+      when: stallcap_post.stdout_lines | select('match', '^STALLCAP-RUN-FOLDER ') | list | length > 0

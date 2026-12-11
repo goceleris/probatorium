@@ -474,7 +474,11 @@
   ansible.builtin.shell: |
     d={{ cell_dir }}
     r={{ bench_run_dir }}
-    python3 -I $r/stallcap_teardown.py start --run $r --cell $d >> $d/stallcap-teardown.txt 2>&1
+    if ! python3 -I $r/stallcap_teardown.py start --run $r --cell $d >> $d/stallcap-teardown.txt 2>&1; then
+      echo "STALLCAP the capture is not started for this column"
+      grep "^STALLCAP-DISK" $d/stallcap-teardown.txt | tail -2
+      exit 0
+    fi
     if [ ! -x $r/stallcap-bin ]; then
       cp {{ bench_root }}/competitors/{{ cell_bin }} $r/stallcap-bin
       chmod 0755 $r/stallcap-bin
@@ -486,7 +490,7 @@
       grep -q "^STALLCAP ready" $d/stallcap-helper.log 2>/dev/null && break
       sleep 0.25
     done
-    head -c 4000 $d/stallcap-helper.log
+    grep "^STALLCAP" $d/stallcap-helper.log | head -20 | sed -E "s/[Ff]{4}[0-9A-Fa-f]{12}/[kaddr-removed.]/g"
   args:
     executable: /bin/bash
   register: stallcap_start
@@ -768,7 +772,7 @@
 - name: "{{ cell.1 }} run={{ cell.0 }} | stallcap: stop the helper and perf (capture columns only)"
   become: true
   ansible.builtin.shell: |
-    python3 -I {{ bench_run_dir }}/stallcap_teardown.py stop --cell {{ cell_dir }} >> {{ cell_dir }}/stallcap-teardown.txt 2>&1
+    python3 -I {{ bench_run_dir }}/stallcap_teardown.py stop --run {{ bench_run_dir }} --cell {{ cell_dir }} >> {{ cell_dir }}/stallcap-teardown.txt 2>&1
     true
   args:
     executable: /bin/bash
@@ -845,14 +849,15 @@
   failed_when: false
   when: inventory_hostname == bench_target
 
-# H2CAP: after the server is gone, kill anything of the capture that is left, then CHECK and write the result into the artifact
-# (<cell>/stallcap-teardown.txt): nothing running, nothing written outside the run folder, no setting changed, nothing installed.
-# The same run also gives the capture files to the ansible user (perf writes them 0600 as root, and the tar runs as that user).
+# H2CAP: after the server is gone, kill anything of the capture that is left, fold the perf dumps into text (names only) and remove
+# the raw files, then CHECK and write the result into the artifact (<cell>/stallcap-teardown.txt): nothing running, nothing written
+# outside the run folder, no setting changed, nothing mounted or installed, no kernel address in the column folder. The same step
+# gives the capture files to the ansible user (perf writes them 0600 as root, and the tar runs as that user).
 - name: "{{ cell.1 }} run={{ cell.0 }} | stallcap: teardown check (capture columns only)"
   become: true
   ansible.builtin.shell: |
     python3 -I {{ bench_run_dir }}/stallcap_teardown.py check --run {{ bench_run_dir }} --cell {{ cell_dir }} >> {{ cell_dir }}/stallcap-teardown.txt 2>&1
-    grep "^STALLCAP-TEARDOWN" {{ cell_dir }}/stallcap-teardown.txt | tail -1
+    grep -E "^STALLCAP-(DISK|FOLD|KERNEL-NAMES|RAW|ADDRCHECK|TEARDOWN)" {{ cell_dir }}/stallcap-teardown.txt | tail -8
   args:
     executable: /bin/bash
   register: stallcap_check
@@ -864,7 +869,7 @@
 
 - name: "{{ cell.1 }} run={{ cell.0 }} | stallcap: teardown verdict"
   ansible.builtin.debug:
-    msg: "{{ stallcap_check.stdout | default('NO VERDICT: read stallcap-teardown.txt') }}"
+    msg: "{{ stallcap_check.stdout_lines | default(['NO VERDICT: read stallcap-teardown.txt']) }}"
   when:
     - inventory_hostname == bench_target
     - cell_col_env.PROBATORIUM_STALLCAP | default("") == "1"

@@ -127,6 +127,16 @@
         - inventory_hostname == bench_target
         - "'ph2c' in competitor_set"
 
+    # cleanup.yml reads this to know which processes are this run's, when the run was cancelled or lost its runner.
+    - name: stallcap | note where this run's folder is, for cleanup.yml
+      ansible.builtin.copy:
+        content: "{{ bench_run_dir }}\n"
+        dest: "{{ bench_root }}/.stallcap-run-dir"
+        mode: '0644'
+      when:
+        - inventory_hostname == bench_target
+        - "'ph2c' in competitor_set"
+
     - name: stallcap | record the host settings before the first column
       become: true
       ansible.builtin.shell: python3 -I {{ bench_run_dir }}/stallcap_teardown.py start --run {{ bench_run_dir }}
@@ -351,12 +361,19 @@
         bench_schedule: >-
           {{ [0] | product(bench_competitors) | list }}
 
-    - name: Iterate bench cells
-      ansible.builtin.include_tasks: tasks/run_bench_cell.yml
-      loop: "{{ bench_schedule }}"
-      loop_control:
-        loop_var: cell
-        label: "run={{ cell.0 }} comp={{ cell.1 }}"
+    # H2CAP: the block exists for its always. A failed task aborts this whole play (any_errors_fatal above), which would skip the
+    # capture's teardown; the always section runs all the same. It must be an IMPORT (see the file): an include would not run.
+    - name: Iterate bench cells, with the stall capture ended on every way out
+      block:
+        - name: Iterate bench cells
+          ansible.builtin.include_tasks: tasks/run_bench_cell.yml
+          loop: "{{ bench_schedule }}"
+          loop_control:
+            loop_var: cell
+            label: "run={{ cell.0 }} comp={{ cell.1 }}"
+      always:
+        - name: stallcap | end the capture (capture runs only; the work is done on the bench target)
+          ansible.builtin.import_tasks: tasks/stallcap_exit.yml
 
 - name: Collect bench artefacts
   hosts: cluster
@@ -482,28 +499,6 @@
         executable: /bin/bash
       changed_when: false
 
-    # H2CAP: fold the perf dumps into text, compress, copy the kernel map, check once more for the whole run
-    # (<run>/stallcap-final-check.txt in the artifact), and make every file readable by the user that tars the run.
-    - name: stallcap | fold, kernel map, final teardown check (bench target, capture runs only)
-      become: true
-      ansible.builtin.shell: |
-        python3 -I {{ bench_run_dir }}/stallcap_teardown.py post --run {{ bench_run_dir }} 2>&1 | tee {{ bench_run_dir }}/stallcap-post.log
-      args:
-        executable: /bin/bash
-      register: stallcap_post
-      changed_when: false
-      failed_when: false
-      when:
-        - inventory_hostname == bench_target
-        - "'ph2c' in competitor_set"
-
-    - name: stallcap | the post step and its teardown verdict
-      ansible.builtin.debug:
-        msg: "{{ stallcap_post.stdout_lines | default([]) | select('search', '^STALLCAP-') | list }}"
-      when:
-        - inventory_hostname == bench_target
-        - "'ph2c' in competitor_set"
-
     - name: stallcap | every file of the run readable by the user that tars it (even if the post step failed)
       become: true
       ansible.builtin.shell: chmod -R a+rX {{ bench_run_dir }}
@@ -521,7 +516,18 @@
     - name: Tar bench artefacts on remote
       ansible.builtin.shell: |
         cd {{ bench_run_dir | dirname }}
-        tar czf /tmp/bench-{{ inventory_hostname }}-{{ bench_target }}.tgz --exclude="*.notar" {{ bench_run_dir | basename }}/
+        run={{ bench_run_dir | basename }}
+        # H2CAP stall capture: raw files never go into the tar, and the capture data goes in only when the search for kernel
+        # addresses has finished (stallcap-addrcheck.clear). The check files go in either way.
+        skip=()
+        if [ -f "$run/stallcap_teardown.py" ]; then
+          skip=(--exclude="perf.data*" --exclude="kallsyms*" --exclude="System.map*" --exclude="stallcap-bin")
+          if [ ! -f "$run/stallcap-addrcheck.clear" ]; then
+            echo "STALLCAP the address search did not finish: the capture data is left out of the tar"
+            skip+=(--exclude="stallcap-perf*" --exclude="*.folded.txt" --exclude="*.proc.txt" --exclude="stallcap-helper.log" --exclude="stallcap-fold.log" --exclude="stallcap.page" --exclude="trace-*" --exclude="server.log")
+          fi
+        fi
+        tar czf /tmp/bench-{{ inventory_hostname }}-{{ bench_target }}.tgz "${skip[@]}" "$run/"
       args:
         executable: /bin/bash
       changed_when: true

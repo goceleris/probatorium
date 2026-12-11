@@ -221,9 +221,20 @@ func TestStallcapProcParsing(t *testing.T) {
 	if err != nil || task.Tid != 1240 || task.Comm != "celeris (loop)" || task.State != "R" || task.UTime != 111 || task.STime != 222 || task.CPU != 3 {
 		t.Fatalf("%+v %v", task, err)
 	}
-	got := scStatusFields("Name:\tx\nSigPnd:\t0000000000400000\nShdPnd:\t0\nSigBlk:\t0\nvoluntary_ctxt_switches:\t5\nnonvoluntary_ctxt_switches:\t7\n")
-	if got != "sigpnd=0000000000400000 shdpnd=0 sigblk=0 vol=5 invol=7" {
+	got := scStatusFields("Name:\tx\nSigPnd:\t0000000000400000\nShdPnd:\t0000000000000000\nSigBlk:\tfffffffe7ffbfeff\nvoluntary_ctxt_switches:\t5\nnonvoluntary_ctxt_switches:\t7\n")
+	if !strings.HasPrefix(got, "sigpnd=23 shdpnd=- sigblk=1,2,3,4,5,6,7,8,10,") || !strings.HasSuffix(got, " vol=5 invol=7") || got != scRedact(got) {
 		t.Fatal(got)
+	}
+	// /proc/<tid>/syscall: the number only; the arguments hold values such as -1, which print as sixteen f
+	if n := scSyscallNumber("22 0x4 0x4000 0x400 0xffffffffffffffff 0x0 0x8 0xffffc0 0x4a1b20"); n != "22" {
+		t.Fatal(n)
+	}
+	if scSyscallNumber("running") != "running" || scSyscallNumber("") != "?" {
+		t.Fatal("syscall words")
+	}
+	if !scTracefsMounted("sysfs /sys sysfs rw 0 0\ntracefs /sys/kernel/tracing tracefs rw 0 0\n") ||
+		scTracefsMounted("debugfs /sys/kernel/debug debugfs rw 0 0\nsysfs /sys sysfs rw 0 0\n") || scTracefsMounted("") {
+		t.Fatal("tracefs detection")
 	}
 	if n := scNewFiles([]string{"a"}, []string{"a", "b"}); !slices.Equal(n, []string{"b"}) {
 		t.Fatal(n)

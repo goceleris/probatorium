@@ -151,7 +151,7 @@ func TestH2CAPModule(t *testing.T) {
 	})
 	sort.Strings(extra)
 	want := []string{"stallcap_detect.go", "stallcap_detect_test.go", "stallcap_fold.go", "stallcap_fold_test.go", "stallcap_helper.go",
-		"stallcap_helper_linux.go", "stallcap_main.go", "stallcap_os_linux.go", "stallcap_os_other.go", "stallcap_page.go", "stallcap_page_test.go", "stallcap_sut.go"}
+		"stallcap_helper_linux.go", "stallcap_kmap.go", "stallcap_kmap_test.go", "stallcap_main.go", "stallcap_os_linux.go", "stallcap_os_other.go", "stallcap_page.go", "stallcap_page_test.go", "stallcap_sut.go"}
 	if !slices.Equal(extra, want) {
 		t.Errorf("extra files %v, want %v", extra, want)
 	}

@@ -41,11 +41,11 @@ func TestStallcapParsePerfScript(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 	name := func(ip uint64, leaf bool) []string { return []string{fmt.Sprintf("fn_%x_%t", ip, leaf)} }
-	if st := scStack(s, 100, name); st != "do_notify_resume;0xffff800080099999|fn_4a1b20_true" {
+	if st := scStack(s, 100, name, &scResolver{}); st != "do_notify_resume;[kernel-unnamed]|fn_4a1b20_true" {
 		t.Fatal(st)
 	}
-	// another process: its user frames are not looked up in this binary
-	if st := scStack(s, 999, name); st != "do_notify_resume;0xffff800080099999|celeris_j1xpc:0x4a1b20" {
+	// another process: its user frames are not looked up in this binary, and no address is written
+	if st := scStack(s, 999, name, &scResolver{}); st != "do_notify_resume;[kernel-unnamed]|celeris_j1xpc:[user-unnamed]" {
 		t.Fatal(st)
 	}
 	if got[1].Comm != "kworker/3:1-eve" {
@@ -60,7 +60,7 @@ func TestStallcapUserNames(t *testing.T) {
 	if len(n) != 1 || !strings.HasSuffix(n[0], "scFixtureLoopFunc") {
 		t.Fatalf("%v", n)
 	}
-	if n := scUserName(0x10, true); n[0] != "0x10" {
+	if n := scUserName(0x10, true); n[0] != scUserUnnamed {
 		t.Fatalf("%v", n)
 	}
 }
@@ -81,7 +81,7 @@ STALLCAP exit reason=signal-terminated events=1
 
 func TestStallcapReadHelperLog(t *testing.T) {
 	f := scReadHelperLog(strings.NewReader(scFixtureLog))
-	if f.SUTPid != 100 || f.Mode != "overwrite" || f.ControlSignal != 26e9 || f.ControlFile != "perf.data.ctl" || len(f.ExitFiles) != 1 || len(f.Events) != 1 {
+	if f.SUTPid != 100 || f.Mode != "overwrite" || f.ControlSignal != 26e9 || len(f.Events) != 1 {
 		t.Fatalf("%+v", f)
 	}
 	e := f.Events[0]
@@ -96,7 +96,7 @@ func TestStallcapReadHelperLog(t *testing.T) {
 	}
 	// rolling mode has no dump file per signal, but the control mark must still be read: the control fold is cut around it
 	r := scReadHelperLog(strings.NewReader("STALLCAP perf mode=rolling record_pid=1\nSTALLCAP dump label=control event=0 file=rolling signal_mono_ns=26000000000\n"))
-	if r.ControlSignal != 26e9 || r.ControlFile != "" {
+	if r.ControlSignal != 26e9 {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -141,7 +141,7 @@ func TestStallcapFoldCell(t *testing.T) {
 		return []string{map[uint64]string{0x4a1b20: "runtime.sigtramp", 0x4b0000: "runtime.suspendG"}[ip]}
 	}
 	var logs []string
-	if err := scFoldCell(cell, script, name, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }); err != nil {
+	if err := scFoldCell(cell, script, name, scMaps{}, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(cell, "stallcap-col-1.folded.txt"))
@@ -163,30 +163,10 @@ func TestStallcapFoldCell(t *testing.T) {
 		}
 	}
 	c, err := os.ReadFile(filepath.Join(cell, "stallcap-col-control.folded.txt"))
-	if err != nil || !strings.Contains(string(c), "threads_with_kernel_frames=1 threads_with_named_user_frames=2 kernel_frames_named=1 kernel_frames_raw=0") {
+	if err != nil || !strings.Contains(string(c), "threads_with_kernel_frames=1 threads_with_named_user_frames=2 window_kernel_frames_named=1 window_kernel_frames_unnamed=0") {
 		t.Errorf("control: %v\n%s", err, c)
 	}
-	for _, n := range []string{"perf.data.ctl.notar", "perf.data.exit.notar", "perf.data.d", "perf.data.e"} {
-		if _, err := os.Stat(filepath.Join(perf, n)); err != nil {
-			t.Errorf("%s: %v", n, err)
-		}
-	}
-}
-
-// A dump perf script cannot read: nothing is set aside, so the raw files all travel.
-func TestStallcapFoldKeepsRawWhenADumpFails(t *testing.T) {
-	cell := filepath.Join(t.TempDir(), "00-col")
-	perf := filepath.Join(cell, scPerfDirName)
-	_ = os.MkdirAll(perf, 0o755)
-	_ = os.WriteFile(filepath.Join(cell, scHelperLogName), []byte(scFixtureLog), 0o644)
-	_ = os.WriteFile(filepath.Join(perf, "perf.data.ctl"), nil, 0o644)
-	script := func(string) (io.ReadCloser, func() error, error) {
-		return io.NopCloser(strings.NewReader("")), func() error { return fmt.Errorf("exit 1") }, nil
-	}
-	if err := scFoldCell(cell, script, nil, func(string, ...any) {}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(perf, "perf.data.ctl")); err != nil {
-		t.Fatal("the control dump was set aside although it could not be read")
+	if !strings.Contains(s, "kernel_names=ok ") || strings.Contains(s, "KERNEL-NAMES FAILED") {
+		t.Errorf("every frame was named by perf:\n%s", s)
 	}
 }

@@ -477,6 +477,28 @@ jobs:
           SAMPLER_TAG: bench-${{ github.run_id }}-${{ github.run_attempt }}
         run: mage HostSamplerStop
 
+      # H2CAP stall capture (celeris#1688; throwaway lane): bench.yml ends the capture itself, also when it aborts. When it
+      # could not (a host became unreachable, the run was cancelled), no check file is in the results: end it from here, on this
+      # runner, which is the bench host. A runner that is lost runs neither; then only cleanup.yml in the teardown job is left.
+      - name: End the stall capture if the bench playbook did not (stall capture runs)
+        if: ${{ always() && contains(github.event.inputs.cells, '/ph2c') }}
+        timeout-minutes: 15
+        run: |
+          if find results -name 'stallcap-final-check-*.txt' 2>/dev/null | grep -q .; then
+            echo "the bench playbook ended the capture itself; its check is in the results"
+            exit 0
+          fi
+          mkdir -p results
+          cd ansible
+          ansible-playbook -i inventory.yml stallcap-exit.yml --limit "$BENCH_TARGET" -e "bench_target=$BENCH_TARGET" -e "results_local_dir=$GITHUB_WORKSPACE/results" -e use_lan=true
+
+      # H2CAP stall capture: the artifacts of this repository are public. The bench host already
+      # keeps raw dumps and searches its run folder; this searches exactly what is about to be uploaded once more. An address
+      # found is overwritten before the upload, and this step turns the job red.
+      - name: Search the results for a kernel address (stall capture runs)
+        if: ${{ always() && contains(github.event.inputs.cells, '/ph2c') }}
+        run: python3 -I ansible/files/stallcap_teardown.py scan --dir results
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

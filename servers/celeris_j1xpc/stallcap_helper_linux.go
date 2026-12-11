@@ -27,7 +27,8 @@ import (
 
 var scLog = log.New(os.Stdout, "", 0)
 
-func scSay(format string, a ...any) { scLog.Printf("STALLCAP "+format, a...) }
+// Every line goes through scRedact: perf's stderr is quoted into this log, which reaches the artifact and the job log.
+func scSay(format string, a ...any) { scLog.Print(scRedact(fmt.Sprintf("STALLCAP "+format, a...))) }
 
 // scUTC is the wall clock of a CLOCK_MONOTONIC time.
 func scUTC(mono int64) string {
@@ -292,8 +293,8 @@ func (s *scSampler) sample(kind string, full, host bool) {
 		if !full && (!seen || old == used) {
 			continue
 		}
-		fmt.Fprintf(&s.buf, "tid=%d comm=%q state=%s cpu=%d utime=%d stime=%d read_mono_ns=%d %s wchan=%s syscall=%q\n",
-			t.Tid, t.Comm, t.State, t.CPU, t.UTime, t.STime, stallcapMono(), scStatusFields(scRead(d+"status")), scRead(d+"wchan"), scRead(d+"syscall"))
+		fmt.Fprintf(&s.buf, "tid=%d comm=%q state=%s cpu=%d utime=%d stime=%d read_mono_ns=%d %s wchan=%s syscall_nr=%s\n",
+			t.Tid, t.Comm, t.State, t.CPU, t.UTime, t.STime, stallcapMono(), scStatusFields(scRead(d+"status")), scRead(d+"wchan"), scSyscallNumber(scRead(d+"syscall")))
 		if st := scRead(d + "stack"); st != "?" && st != "" {
 			fmt.Fprintf(&s.buf, "  stack: %s\n", strings.ReplaceAll(st, "\n", " <- "))
 		}
@@ -316,7 +317,7 @@ func (s *scSampler) run(ch <-chan scSampleReq, cell, column string, done chan<- 
 			s.sample(r.kind, r.full, r.host)
 		case "flush":
 			name := fmt.Sprintf("stallcap-%s-%d.proc.txt", column, r.event)
-			if err := os.WriteFile(filepath.Join(cell, name), []byte(s.buf.String()), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(cell, name), []byte(scRedact(s.buf.String())), 0o644); err != nil {
 				scSay("proc file=%s error=%q", name, err)
 			} else {
 				scSay("proc event=%d file=%s bytes=%d", r.event, name, s.buf.Len())
@@ -429,7 +430,13 @@ func stallcapHelper(args []string) int {
 		scSay("perf mode=none: no call stacks in this column")
 	}
 	statPath := filepath.Join(*cell, scPerfStatName)
-	if !h.startStat(scStatArgs(*sutPID, statPath), "full") && !h.startStat(scStatSoftwareArgs(*sutPID, statPath), "software-only") {
+	// perf mounts tracefs itself if it is asked for a tracepoint and tracefs is not mounted. That would change the host, so the
+	// tracepoints are asked for only when it is mounted already.
+	traced := scTracefsMounted(scRead("/proc/mounts"))
+	if !traced {
+		scSay("perfstat tracefs is not mounted: no tracepoint is asked for (the capture mounts nothing), so no SIGURG count in this column")
+	}
+	if !(traced && h.startStat(scStatArgs(*sutPID, statPath), "full")) && !h.startStat(scStatSoftwareArgs(*sutPID, statPath), "software-only") {
 		scSay("perfstat none: no counts in this column")
 	}
 

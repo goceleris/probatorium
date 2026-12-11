@@ -103,8 +103,45 @@ func scStatusFields(s string) string {
 			m[k] = strings.TrimSpace(v)
 		}
 	}
-	return "sigpnd=" + m["SigPnd"] + " shdpnd=" + m["ShdPnd"] + " sigblk=" + m["SigBlk"] +
+	return "sigpnd=" + scSignals(m["SigPnd"]) + " shdpnd=" + scSignals(m["ShdPnd"]) + " sigblk=" + scSignals(m["SigBlk"]) +
 		" vol=" + m["voluntary_ctxt_switches"] + " invol=" + m["nonvoluntary_ctxt_switches"]
+}
+
+// scSignals turns a signal mask into its signal numbers ("23", "1,2,15", "-" for none). A mask printed as 16 hex digits can look
+// like a kernel address, and the check over the upload set would have to let it through.
+func scSignals(mask string) string {
+	v, err := strconv.ParseUint(mask, 16, 64)
+	if err != nil {
+		return "?"
+	}
+	var out []string
+	for i := 0; i < 64; i++ {
+		if v&(1<<i) != 0 {
+			out = append(out, strconv.Itoa(i+1))
+		}
+	}
+	if len(out) == 0 {
+		return "-"
+	}
+	return strings.Join(out, ",")
+}
+
+// scSyscallNumber is the first word of /proc/<tid>/syscall: the number, "running" or "-1". The arguments are left out.
+func scSyscallNumber(s string) string {
+	if f := strings.Fields(s); len(f) > 0 {
+		return f[0]
+	}
+	return "?"
+}
+
+// scTracefsMounted says whether /proc/mounts lists a tracefs.
+func scTracefsMounted(mounts string) bool {
+	for _, ln := range strings.Split(mounts, "\n") {
+		if f := strings.Fields(ln); len(f) >= 3 && f[2] == "tracefs" {
+			return true
+		}
+	}
+	return false
 }
 
 // scNewFiles lists what is in now and not in before.
