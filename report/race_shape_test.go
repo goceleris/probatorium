@@ -13,13 +13,13 @@ func shapedCell() ValidationCellResult {
 	return c
 }
 
-// tier_1.load_shaping is additive and does NOT bump the schema: it validates,
-// round-trips and is omitted when the cell was not shaped, so every other tier's
-// document is byte-identical to before (a bump would re-stamp schema_version in
-// all of them). The field's presence is what marks a shaped cell.
+// tier_1.load_shaping is additive and did not bump the schema: it validates,
+// round-trips and is omitted when the cell was not shaped, so shaping changes no
+// other tier's document. The field's presence is what marks a shaped cell. Later
+// schema versions, bumped by other changes, carry it too.
 func TestLoadShapingRoundTripsAndIsOmittedWhenAbsent(t *testing.T) {
-	if SchemaVersion != "5.24" {
-		t.Fatalf("SchemaVersion %q, want 5.24: shaping must not re-stamp the documents of tiers it does not touch", SchemaVersion)
+	if !SchemaAtLeast(SchemaVersion, "5.24") {
+		t.Fatalf("SchemaVersion %q, want at least 5.24", SchemaVersion)
 	}
 	sch := loadSchema(t)
 	now := time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC)
