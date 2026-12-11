@@ -111,6 +111,48 @@ func TestExactlyOneCellIsShaped(t *testing.T) {
 	}
 }
 
+// The shaped cell, and no other, runs 7/4 as long as the equal share: the same
+// 64-cell table as above, as literals. At the race tier's default of 1h over 32
+// cells that is 196.875s against 112.5s.
+func TestOnlyTheShapedCellRunsLonger(t *testing.T) {
+	const share = time.Hour / 32
+	refapps := []string{"auth_jwt_csrf", "auth_session_ratelimit", "driver_memcached", "driver_postgres",
+		"driver_redis", "kitchen_sink", "observability", "static_swagger_proxy"}
+	longer := 0
+	for _, refapp := range refapps {
+		for _, engine := range []string{"adaptive", "iouring", "epoll", "std"} {
+			for _, raceTier := range []bool{false, true} {
+				want := 112500 * time.Millisecond
+				if refapp == "auth_session_ratelimit" && engine == "adaptive" && raceTier {
+					want = 196875 * time.Millisecond
+				}
+				got := shapedCellBudget(share, refapp, engine, raceTier)
+				if got != want {
+					t.Errorf("refapp=%s engine=%s raceTier=%t: cell budget %v, want %v", refapp, engine, raceTier, got, want)
+				}
+				if got != share {
+					longer++
+				}
+			}
+		}
+	}
+	if longer != 1 {
+		t.Errorf("%d of 64 (refapp, engine, tier) cells run longer, want exactly 1", longer)
+	}
+}
+
+// The matrix hands every cell its budget through shapedCellBudget.
+func TestMatrixRunsEachCellWithItsShapedBudget(t *testing.T) {
+	src, err := os.ReadFile("matrix.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const call = "return runMatrixCell(ctx, cfg, matrix, mc, shapedCellBudget(cellBudget, mc.Refapp, mc.Engine, cfg.RaceTier), idx)"
+	if n := strings.Count(string(src), call); n != 1 {
+		t.Errorf("matrix.go holds %q %d times, want once", call, n)
+	}
+}
+
 // Shaping is a matrix-only, adaptive-only, race-tier-only decision, like
 // cellConcurrencyFloor, and nothing else in the validator may decide it. Read
 // from the syntax tree, not the text, so a later override cannot hide behind a

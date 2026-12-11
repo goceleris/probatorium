@@ -440,7 +440,7 @@ func runMatrix(ctx context.Context, cfg Config, matrix MatrixConfig) error {
 		// absolute gate judges the whole soak (probatorium#376).
 		resume: resume,
 		runCell: func(ctx context.Context, mc matrixCell, idx int) (report.ValidationCellResult, error) {
-			return runMatrixCell(ctx, cfg, matrix, mc, cellBudget, idx)
+			return runMatrixCell(ctx, cfg, matrix, mc, shapedCellBudget(cellBudget, mc.Refapp, mc.Engine, cfg.RaceTier), idx)
 		},
 	}
 	return r.run(ctx)
@@ -808,6 +808,22 @@ const raceAdaptiveMarkovMinPeriod = 6500 * time.Microsecond
 
 // raceShapedRefapp is the one refapp whose adaptive cell is shaped.
 const raceShapedRefapp = "auth_session_ratelimit"
+
+// shapedCellBudget is the time budget of one cell, given the equal share of the
+// matrix. The one cell whose load is shaped gets 7/4 of it; every other cell
+// gets the share. Pacing lowers how many requests the shaped cell starts, so a
+// stall that shows once in so many requests is less likely to show: the cell
+// gets its starts back in time (ruling of 2026-12-11, celeris#871). At the
+// default 1h over 32 cells: 196.875s instead of 112.5s, which after the 30s
+// warm-up predicts about 1.6M starts, against about 1.31M (arm64, measured) to
+// 1.41M (amd64, extrapolated) unshaped. The cell records them:
+// tier_1.requests_sent + tier_1.walker_relogins.
+func shapedCellBudget(share time.Duration, refapp, engine string, raceTier bool) time.Duration {
+	if cellMarkovMinPeriod(refapp, engine, raceTier) > 0 {
+		return share * 7 / 4
+	}
+	return share
+}
 
 // cellMarkovMinPeriod is the Markov walkers' minimum period between request
 // starts for a cell: the race tier's adaptive cell of auth_session_ratelimit
