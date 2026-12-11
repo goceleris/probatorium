@@ -138,6 +138,9 @@ func TestStallcapSchedule(t *testing.T) {
 		t.Fatal(got)
 	}
 	s.onEnd(1, at(1500))
+	if k := s.pendingKeeps(); !slices.Equal(k, []int{1}) {
+		t.Fatal("pending keeps", k)
+	}
 	if got := what(s.due(at(1690), true)); len(got) != 0 {
 		t.Fatal("early", got)
 	}
@@ -181,6 +184,13 @@ func TestStallcapControlWaitsForQuiet(t *testing.T) {
 		}
 		if len(a) != want || a[0].Label != "control" {
 			t.Fatal(trace, a)
+		}
+		// 6 s later the files around the control mark are linked (rolling mode), and that keep belongs to no event
+		if k := s.pendingKeeps(); len(k) != 0 {
+			t.Fatal("pending event keeps", k)
+		}
+		if a := s.due(at(33100), true); len(a) != 1 || a[0].What != "keep" || a[0].Event != 0 {
+			t.Fatal("control keep", a)
 		}
 		if a := s.due(at(40000), true); len(a) != 0 {
 			t.Fatal("twice", a)

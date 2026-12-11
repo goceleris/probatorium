@@ -94,6 +94,11 @@ func TestStallcapReadHelperLog(t *testing.T) {
 	if g.Mode != "rolling" || !g.Events[0].Open || g.Events[0].End != 3300000005 {
 		t.Fatalf("%+v %+v", g, g.Events[0])
 	}
+	// rolling mode has no dump file per signal, but the control mark must still be read: the control fold is cut around it
+	r := scReadHelperLog(strings.NewReader("STALLCAP perf mode=rolling record_pid=1\nSTALLCAP dump label=control event=0 file=rolling signal_mono_ns=26000000000\n"))
+	if r.ControlSignal != 26e9 || r.ControlFile != "" {
+		t.Fatalf("%+v", r)
+	}
 }
 
 func TestStallcapFoldCell(t *testing.T) {

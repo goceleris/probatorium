@@ -167,6 +167,17 @@ func (s *scSchedule) onEnd(n int, now int64) {
 	s.pending = append(s.pending, scPending{now + scKeepAfterEnd, scAction{"keep", "", n}})
 }
 
+// pendingKeeps lists the events whose files are still to be linked.
+func (s *scSchedule) pendingKeeps() []int {
+	var out []int
+	for _, p := range s.pending {
+		if p.a.What == "keep" && p.a.Event > 0 {
+			out = append(out, p.a.Event)
+		}
+	}
+	return out
+}
+
 // due returns what is due at now. quiet is true when the detector follows no silence: the control dump waits for 1 s of that.
 func (s *scSchedule) due(now int64, quiet bool) []scAction {
 	if !quiet {
@@ -185,6 +196,8 @@ func (s *scSchedule) due(now int64, quiet bool) []scAction {
 	if !s.controlDone && s.start != 0 && now-s.start >= scControlAge && quiet && now-s.lastNotIdle >= scControlQuiet {
 		s.controlDone = true
 		out = append(out, scAction{"perf-dump", "control", 0})
+		// rolling mode: the files that cover the control mark must be linked before rotation drops them (nothing to do in overwrite mode)
+		s.pending = append(s.pending, scPending{now + scKeepAfterEnd, scAction{"keep", "", 0}})
 		if s.controlTrace {
 			out = append(out, scAction{"trace-dump", "control", 0})
 		}

@@ -185,7 +185,7 @@ func (h *scHelper) perfDump(label string, event int) bool {
 		return false
 	}
 	if h.mode != scModeOverwrite {
-		scSay("dump label=%s event=%d file=rolling mono_ns=%d", label, event, stallcapMono())
+		scSay("dump label=%s event=%d file=rolling signal_mono_ns=%d", label, event, stallcapMono())
 		return true
 	}
 	before := h.dumps()
@@ -552,6 +552,10 @@ func stallcapHelper(args []string) int {
 	before := h.dumps()
 	rec := h.record.stop(10 * time.Second)
 	st := h.stat.stop(5 * time.Second)
+	// rolling mode: an event that ended less than 6 s ago has not had its files linked yet
+	for _, n := range sch.pendingKeeps() {
+		h.keep(n)
+	}
 	for _, f := range scNewFiles(before, h.dumps()) {
 		var size int64
 		if s, err := os.Stat(filepath.Join(h.perfDir, f)); err == nil {
