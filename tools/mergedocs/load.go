@@ -94,9 +94,6 @@ func LoadDispatch(role, dir, metaPath string) (*Dispatch, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", role, err)
 	}
-	if err := checkInputTree(dir, run); err != nil {
-		return nil, fmt.Errorf("%s: %w", role, err)
-	}
 	d := &Dispatch{Role: role, Dir: run}
 	d.DocRaw, err = os.ReadFile(filepath.Join(run, "results.json"))
 	if err != nil {
@@ -167,6 +164,10 @@ func LoadDispatch(role, dir, metaPath string) (*Dispatch, error) {
 			bd.Columns = append(bd.Columns, cd)
 		}
 		d.BenchDirs = append(d.BenchDirs, bd)
+	}
+	// untrusted input: a link or an unplain name stops the load (inputguard.go)
+	if err := checkInputTree(dir, run); err != nil {
+		return nil, fmt.Errorf("%s: %w", role, err)
 	}
 	d.Meta = loadMeta(run, metaPath, d)
 	return d, nil
