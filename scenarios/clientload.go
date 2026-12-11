@@ -86,6 +86,7 @@ var clientLoadTable = map[string]ClientLoad{
 	// light rows: p90 <= 150k rps and <= 4 Gbit/s on both arches.
 	"get-simple-1c":         LoadLight, // 22k | 9k rps (one connection)
 	"churn-close":           LoadLight, // 140k | 24k rps
+	"srvclose-1698":          LoadHeavy, // LINGERCOST lane: never measured
 	"ws-hub-broadcast-128":  LoadLight, // 127k | 123k frames/s read, server tick bound
 	"sse-fanout-128":        LoadLight, // 122k | 126k events/s read, server tick bound
 	"driver-mc-get":         LoadLight, // 108k | 24k rps, 3.5 | 0.8 Gbit/s

@@ -26,6 +26,9 @@ var expectedRegistry = []string{
 	"get-json-h2",
 	"post-4k-h2",
 
+	// LINGERCOST lane (throwaway): the server-close row
+	"srvclose-1698",
+
 	// concurrency (5)
 	"get-simple-1c",
 	"get-simple-128c",
