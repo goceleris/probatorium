@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -496,5 +497,79 @@ func TestShortfallFallsBackToThePlannedWindow(t *testing.T) {
 	}
 	if rec.Duration != 0 {
 		t.Errorf("duration = %v: the planned window must not be reported as measured", rec.Duration)
+	}
+}
+
+// TestRatedPassRecordCarriesSchedulerWait: each rated pass record carries
+// loadgen's scheduler_wait and scheduler_wait_reason beside loadgen_version,
+// on the runner's record and in the merged document (goceleris/loadgen#102:
+// a calibration reader must see which wait ran). go.mod pins a loadgen whose
+// Result may not have the two fields (v1.4.15 has neither), so the copy reads
+// them by name. With such a loadgen the record leaves both empty and writes no
+// key; with one that has them (v1.4.16 and later, or a lane's pin) the record
+// carries what loadgen returned.
+func TestRatedPassRecordCarriesSchedulerWait(t *testing.T) {
+	const why = "auto: one scheduler goroutine, usable CPUs 32, cgroup CPU quota none, GOMAXPROCS 32"
+	type newerResult struct { // the two fields as loadgen v1.4.16 has them
+		LoadgenVersion      string
+		SchedulerWait       string `json:"scheduler_wait,omitempty"`
+		SchedulerWaitReason string `json:"scheduler_wait_reason,omitempty"`
+	}
+	for _, c := range []struct {
+		name      string
+		res       any
+		wait, why string
+	}{
+		{"pointer", &newerResult{SchedulerWait: "spin", SchedulerWaitReason: why}, "spin", why},
+		{"value", newerResult{SchedulerWait: "timer", SchedulerWaitReason: "forced by the flag"}, "timer", "forced by the flag"},
+		{"nil pointer", (*newerResult)(nil), "", ""},
+		{"nil", nil, "", ""},
+		{"not a struct", "spin", "", ""},
+		{"a field of another type", &struct{ SchedulerWait int }{SchedulerWait: 1}, "", ""},
+	} {
+		if w, r := loadgenSchedulerWait(c.res); w != c.wait || r != c.why {
+			t.Errorf("%s: loadgenSchedulerWait = %q, %q; want %q, %q", c.name, w, r, c.wait, c.why)
+		}
+	}
+
+	// The real path: newRatedPassRecord on the pinned loadgen's Result.
+	start := time.Unix(1_700_000_000, 0)
+	res := &loadgen.Result{Requests: 1000, RequestsPerSec: 1000, Duration: time.Second, LoadgenVersion: "v1.4.x"}
+	rv := reflect.ValueOf(res).Elem()
+	_, has := rv.Type().FieldByName("SchedulerWait")
+	wantWait, wantWhy := "", ""
+	if has {
+		rv.FieldByName("SchedulerWait").SetString("spin")
+		rv.FieldByName("SchedulerWaitReason").SetString(why)
+		wantWait, wantWhy = "spin", why
+	} else {
+		t.Logf("the pinned loadgen's Result has no SchedulerWait: the record must leave it empty")
+	}
+	rec := newRatedPassRecord(0.25, 1000, time.Second, res, nil, false, start, start.Add(time.Second))
+	if rec.SchedulerWait != wantWait || rec.SchedulerWaitReason != wantWhy {
+		t.Fatalf("record scheduler_wait = %q (%q), want %q (%q)", rec.SchedulerWait, rec.SchedulerWaitReason, wantWait, wantWhy)
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has && strings.Contains(string(b), "scheduler_wait") {
+		t.Errorf("a pass from a loadgen without the field writes %s, want no scheduler_wait key", b)
+	}
+
+	// The wire names, on the runner's record and in the merged document.
+	rec.SchedulerWait, rec.SchedulerWaitReason = "spin", why
+	for name, v := range map[string]any{"record": rec, "merged": report.RatedPassResult{Run: 0, RatedPassRecord: rec}} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		if str(m, "scheduler_wait") != "spin" || str(m, "scheduler_wait_reason") != why || str(m, "loadgen_version") != "v1.4.x" {
+			t.Errorf("%s: scheduler_wait/scheduler_wait_reason/loadgen_version = %v/%v/%v", name, m["scheduler_wait"], m["scheduler_wait_reason"], m["loadgen_version"])
+		}
 	}
 }

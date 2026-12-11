@@ -1,0 +1,1 @@
+ctl-ca-kimm-after-pg-native-bare norace TestKPG HM_DRIVER=k-pg HM_MODE=bare HM_API=native HM_ADDR=hm-pg:5432 HM_KIND=commit,exec,insert-returning,query50-simple,query50-ext,query500-simple,query500-ext,queryrow HM_ITERS=120 HM_KAFTER=1 HM_KAFTER_MODE=gate HM_CALLS=1 HM_SECS=1 HM_KAFTER_IMMEDIATE=1

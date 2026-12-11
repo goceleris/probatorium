@@ -357,7 +357,17 @@ import (
 //     latency_at_slo and rated_mode_p99_at_target_rps are built from the
 //     kept passes exactly as before: nothing published changes value.
 //     Additive; older readers ignore both fields.
-const SchemaVersion = "5.24"
+//   - 5.25 — each rated pass records which wait loadgen used between ticks
+//     (goceleris/loadgen#102). loadgen v1.4.16 adds a choice of wait (spin
+//     or timer, -sched-wait); its default spins only on a large client, so a
+//     pass's latency depends on which wait ran. Adds RatedPassRecord
+//     scheduler_wait ("spin" or "timer") and scheduler_wait_reason ("auto:
+//     ..." with the usable CPUs, quota and GOMAXPROCS loadgen read, or
+//     "forced by the flag"), copied from loadgen's result beside
+//     loadgen_version. Empty for a pass run by a loadgen that predates them
+//     (v1.4.15 and earlier). Nothing is gated and nothing published changes
+//     value. Additive; older readers ignore both fields.
+const SchemaVersion = "5.25"
 
 // SchemaAtLeast reports whether version (a "major.minor" string as
 // emitted in SchemaVersion) is at least want. Malformed input is

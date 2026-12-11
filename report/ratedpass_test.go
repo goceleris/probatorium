@@ -2,7 +2,9 @@ package report
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -189,8 +191,8 @@ func TestCellWithOnlyLostPassesKeepsItsRecordsAndNoRatedNumbers(t *testing.T) {
 // round-trip, survive SplitDocument into summary.json, and are absent from a
 // document that has none, so every older document and reader is unaffected.
 func TestSchema524RatedPasses(t *testing.T) {
-	if SchemaVersion != "5.24" {
-		t.Fatalf("SchemaVersion %q, want 5.24", SchemaVersion)
+	if !SchemaAtLeast(SchemaVersion, "5.24") {
+		t.Fatalf("SchemaVersion %q, want at least 5.24", SchemaVersion)
 	}
 	sch := loadSchema(t)
 	t0 := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)
@@ -198,6 +200,7 @@ func TestSchema524RatedPasses(t *testing.T) {
 	full.Errors, full.ConnectErrors, full.DialRetries, full.CloseAborts = 7, 2, 1, 3
 	full.ShortfallRequests, full.Duration, full.P50, full.P999, full.Max = 300000, 30*time.Second, time.Millisecond, 40*time.Millisecond, 90*time.Millisecond
 	full.Start, full.End, full.LoadgenVersion = t0, t0.Add(50*time.Second), "v1.4.14"
+	full.SchedulerWait, full.SchedulerWaitReason = "spin", "auto: one scheduler goroutine, usable CPUs 16, cgroup CPU quota none, GOMAXPROCS 16" // 5.25
 	lost := lostPass(0.9, 360000, RatedPassSkipped, RatedReasonRunError)
 	lost.Detail = "pass aborted"
 
@@ -265,5 +268,41 @@ func TestSchema524RejectsAnUnknownStatus(t *testing.T) {
 	_ = json.Unmarshal(raw, &v)
 	if err := sch.Validate(v); err == nil {
 		t.Fatal("the schema accepted status \"lost\"")
+	}
+}
+
+// TestSchema525SchedulerWait: schema_v5.json's ratedPass lists the two 5.25
+// fields as optional strings, and the version is at least 5.25. The schema
+// does not forbid unknown properties, so a document validates without them;
+// this keeps the published description of a record complete.
+func TestSchema525SchedulerWait(t *testing.T) {
+	if !SchemaAtLeast(SchemaVersion, "5.25") {
+		t.Fatalf("SchemaVersion %q, want at least 5.25", SchemaVersion)
+	}
+	raw, err := os.ReadFile("schema_v5.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sch struct {
+		Defs struct {
+			RatedPass struct {
+				Required   []string `json:"required"`
+				Properties map[string]struct {
+					Type string `json:"type"`
+				} `json:"properties"`
+			} `json:"ratedPass"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(raw, &sch); err != nil {
+		t.Fatal(err)
+	}
+	rp := sch.Defs.RatedPass
+	for _, f := range []string{"scheduler_wait", "scheduler_wait_reason"} {
+		if p, ok := rp.Properties[f]; !ok || p.Type != "string" {
+			t.Errorf("ratedPass.%s: %+v (present %v), want a string property", f, p, ok)
+		}
+		if slices.Contains(rp.Required, f) {
+			t.Errorf("ratedPass.%s is required, want optional (absent from an older loadgen)", f)
+		}
 	}
 }

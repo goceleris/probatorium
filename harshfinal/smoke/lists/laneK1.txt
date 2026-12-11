@@ -1,0 +1,1 @@
+k-mc-text-bare norace TestKMC HM_DRIVER=k-mc HM_MODE=bare HM_PROTO=text HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,incr,multiget-big HM_ITERS=300 HM_CALLS=1 HM_SECS=1

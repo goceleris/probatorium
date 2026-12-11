@@ -165,7 +165,9 @@
         "max": { "type": "integer" },
         "start": { "type": "string", "format": "date-time" },
         "end": { "type": "string", "format": "date-time" },
-        "loadgen_version": { "type": "string" }
+        "loadgen_version": { "type": "string" },
+        "scheduler_wait": { "type": "string", "description": "The wait loadgen used between ticks of the pass (v5.25, goceleris/loadgen#102): spin (a timer, then a clock poll for the last 1.5 ms) or timer (a timer alone, which an idle Linux runtime can end up to about 1 ms late). Absent on a pass run by a loadgen that predates it (v1.4.15 and earlier). Compare rated passes only between the same loadgen_version and scheduler_wait." },
+        "scheduler_wait_reason": { "type": "string", "description": "Why loadgen used that wait (v5.25): 'forced by the flag', or 'auto: ' and the rule's reading (scheduler goroutines, usable CPUs, cgroup CPU quota, GOMAXPROCS). Absent when scheduler_wait is." }
       }
     },
     "nic_irq_affinity": {

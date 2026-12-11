@@ -459,6 +459,14 @@ host), `python3 -I ansible/tests/test_os_upgrade_judge.py` (the real Jinja judge
 `python3 -I ansible/tests/test_os_upgrade_play.py` (the whole playbook on local connections, Linux only); the last two run
 in the ansible CI job.
 
+### Bare-metal idle cell (celeris#1485)
+
+[`Idle Cell (bare metal)`](.github/workflows/idle-cell-baremetal.yml) measures the idle CPU, wake-ups, instructions and energy of the celeris
+epoll engine, and the first request after an idle gap, on msr1 and msa2-server (one workflow, `tools/idlecell/`; [docs/IDLE-CELL.md](docs/IDLE-CELL.md)
+has the dispatch lines, the stages and their minutes, what the host must offer and the decision rule the reader prints). It is a cluster workflow like the
+tiers: its one `cluster` job holds `matrix-tier-cluster`, behind two `guard -idle` looks that refuse while any other cluster run holds or waits in the
+group, and `mode=guard-probe` shows the refusal without building or queueing anything. Dispatch it only from `main`, and only when the cluster is idle.
+
 ## Bench tier
 
 ### The field
@@ -820,6 +828,7 @@ data, from 0: it is not the cell's run index (a DNF run takes no number), so it 
 | `requests`, `errors`, `connect_errors`, `dial_retries`, `close_aborts` | loadgen's counts. `requests` are successes, `errors` failed requests, `connect_errors` the dial/handshake failures (TCP connect, TLS, WS/SSE upgrade, H1 reconnect dials). In loadgen v1.4.14 each also fails the request and is counted in `errors`, so `connect_errors` sits inside `errors`, give or take a few attempts cut off at phase boundaries (loadgen's own description: counted at the driver, it can differ from the matching `errors` increments by a few); `errors` close to `connect_errors` means the server was unreachable, not misbehaving |
 | `shortfall_requests` | target x duration - requests - errors: the slots of the schedule loadgen did not fill |
 | `p99` (ns), `p50`, `p99_9`, `max`, `duration`, `start`, `end`, `loadgen_version` | the pass's latency, window and loadgen build (`start`/`end` are on the loadgen host's clock, warmup included, the same clock as `load_windows`) |
+| `scheduler_wait`, `scheduler_wait_reason` (schema 5.25) | loadgen's wait between ticks for the pass (`spin` or `timer`) and why it was picked (`auto: ...` or `forced by the flag`); loadgen v1.4.16 and later, empty from an older loadgen. Compare rated passes only between the same `loadgen_version` and `scheduler_wait` |
 | `status` | `ok`: counted in `latency_at_slo` and the headline. `skipped`: the pass ran and produced nothing usable. `not_run`: it never started |
 | `reason`, `detail` | for a pass that is not `ok` (and `interrupted` on a cut-short `ok` one): `loadgen_new` (loadgen would not build), `run_error`, `nil_result`, `zero_requests`, `interrupted` (the run was cancelled: any pass after the cancel, and also an `ok` pass cut short, which loadgen returns as a short, error-free result and which stays `ok` and kept, as it always was, with the measured window in `detail`), `cell_flagged` (the cell's saturation pass was flagged suspect, so no sweep ran), `no_saturation_rate`, `non_positive_target`; and the error text |
 
