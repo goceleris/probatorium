@@ -162,6 +162,9 @@ func TestOverlapVerdictBoundTo(t *testing.T) {
 // formed (the freeze rewrites its content, never its form).
 func TestCommittedCriteriaHashParses(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", OverlapCriteriaFile))
+	if os.IsNotExist(err) {
+		t.Skip("the criteria hash file is committed by the publish gate change (the root package test requires it there)")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
