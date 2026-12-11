@@ -183,6 +183,8 @@ func TestBothArchRunStampsVerdictIntoBothDocuments(t *testing.T) {
 // refuses it with the way out, BENCH_PUBLISH_FORCE=1 overrides, and the same
 // run under the default policy is not refused for its policy.
 func TestPublishGateRefusesAHeavyDocument(t *testing.T) {
+	// no recorded verdict (the table of mage_overlap_verdict_test.go has the rest).
+	useVerdictFiles(t, filepath.Join(t.TempDir(), "absent.env"), filepath.Join(t.TempDir(), "absent.sha256"))
 	dir := t.TempDir()
 	writeArchRun(t, dir, 160)
 	mergeBoth(t, dir, "heavy")
