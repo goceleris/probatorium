@@ -27,10 +27,11 @@ func sepCheckLine(line string) error {
 func TestSepColumns(t *testing.T) {
 	// the environment of each arm, spelled out (not derived from SepEnv)
 	wantEnv := map[string]map[string]string{
-		"base":  {J1IRQEnv: "1"},
-		"x":     {J1IRQEnv: "1"},
-		"xp4":   {J1IRQEnv: "1", "GOMAXPROCS": "16", "PROBATORIUM_CELERIS_WORKERS": "12"},
-		"x8mix": {J1IRQEnv: "1", "GOMAXPROCS": "12", "PROBATORIUM_CELERIS_WORKERS": "8", "PROBATORIUM_SEP_PLAN_CPUS": "0-5+10-11"},
+		"base":     {J1IRQEnv: "1"},
+		"x":        {J1IRQEnv: "1"},
+		"xp4":      {J1IRQEnv: "1", "GOMAXPROCS": "16", "PROBATORIUM_CELERIS_WORKERS": "12"},
+		"x8mixg12": {J1IRQEnv: "1", "GOMAXPROCS": "12", "PROBATORIUM_CELERIS_WORKERS": "8", "PROBATORIUM_SEP_PLAN_CPUS": "0-5+10-11"},
+		"x8mixg8":  {J1IRQEnv: "1", "GOMAXPROCS": "8", "PROBATORIUM_CELERIS_WORKERS": "8", "PROBATORIUM_SEP_PLAN_CPUS": "0-5+10-11"},
 	}
 	plan := SepPlan()
 	cc := 0
@@ -67,33 +68,33 @@ func TestSepColumns(t *testing.T) {
 			t.Fatalf("%s: cells %v", c.Name, c.Cells)
 		}
 	}
-	if !sort.StringsAreSorted(names) || cc != 72 || len(plan) != 24 {
-		t.Fatalf("%d cell-columns in %d columns, want 72 in 24 (sorted names: %v)", cc, len(plan), sort.StringsAreSorted(names))
+	if !sort.StringsAreSorted(names) || cc != 90 || len(plan) != 30 {
+		t.Fatalf("%d cell-columns in %d columns, want 90 in 30 (sorted names: %v)", cc, len(plan), sort.StringsAreSorted(names))
 	}
-	// the knob the x8mix column sets is the one the module reads
+	// the knob the x8mix columns set is the one the module reads
 	b, err := os.ReadFile(filepath.Join("celeris_j1x", "sepplan.go"))
 	if err != nil || !strings.Contains(string(b), `"`+SepPlanEnvName+`"`) {
 		t.Fatalf("celeris_j1x/sepplan.go does not read %s: %v", SepPlanEnvName, err)
 	}
 }
 
-// TestSepRotation: six windows of the four arms; every pair of arms in each order three times; equal mean slot; each arm in each
-// position once or twice; no arm twice in a row.
+// TestSepRotation: six windows of the five arms; every pair of arms in each order three times; equal mean slot; no arm in a position
+// more than twice; no arm twice in a row.
 func TestSepRotation(t *testing.T) {
 	plan := SepPlan()
-	if len(plan) != 24 {
+	if len(plan) != 30 {
 		t.Fatalf("%d columns", len(plan))
 	}
 	var rows [6][]string
 	slot := map[string]int{}
 	for i, c := range plan {
-		rows[i/4] = append(rows[i/4], c.Arm)
+		rows[i/5] = append(rows[i/5], c.Arm)
 		slot[c.Arm] += i
 		if i > 0 && plan[i-1].Arm == c.Arm {
 			t.Fatalf("%s runs twice in a row at column %d", c.Arm, i+1)
 		}
 	}
-	arms := []string{"base", "x", "x8mix", "xp4"}
+	arms := []string{"base", "x", "x8mixg12", "x8mixg8", "xp4"}
 	for w, r := range rows {
 		s := slices.Clone(r)
 		sort.Strings(s)
@@ -105,14 +106,14 @@ func TestSepRotation(t *testing.T) {
 		if slot[a] != slot["base"] {
 			t.Fatalf("mean slot differs: %v", slot)
 		}
-		for p := range 4 {
+		for p := range 5 {
 			n := 0
 			for _, r := range rows {
 				if r[p] == a {
 					n++
 				}
 			}
-			if n < 1 || n > 2 {
+			if n > 2 {
 				t.Fatalf("%s takes position %d %d times", a, p+1, n)
 			}
 		}
@@ -155,14 +156,16 @@ func TestSepQueueFileNegative(t *testing.T) {
 		t.Fatal(err)
 	}
 	bads := map[string]string{
-		"swapped column": strings.Replace(good, "ws-echo/psep-001-epoll-lr-base", "ws-echo/psep-001-epoll-lr-x", 1),
-		"dropped cell":   strings.Replace(good, "driver-redis-get/psep-002-epoll-lr-x,", "", 1),
-		"missing module": strings.ReplaceAll(good, "celeris_j1base,", ""),
-		"changed ref":    strings.Replace(good, SepRef, "ab/job1split-20261209", 1),
-		"extra field":    strings.Replace(good, "-f publish=false", "-f publish=false -f sampler_interval=0.05", 1),
-		"x8mix as x":     strings.ReplaceAll(good, "psep-004-epoll-lr-x8mix", "psep-004-epoll-lr-x"),
-		"other target":   strings.Replace(good, "target=msr1", "target=msa2-server", 1),
-		"renamed label":  strings.Replace(good, SepLabel, "SEP1581arm64-r2", 1),
+		"swapped column":   strings.Replace(good, "ws-echo/psep2-001-epoll-lr-base", "ws-echo/psep2-001-epoll-lr-x", 1),
+		"dropped cell":     strings.Replace(good, "driver-redis-get/psep2-002-epoll-lr-x,", "", 1),
+		"missing module":   strings.ReplaceAll(good, "celeris_j1base,", ""),
+		"changed ref":      strings.Replace(good, SepRef, "ab/job1split-20261209", 1),
+		"extra field":      strings.Replace(good, "-f publish=false", "-f publish=false -f sampler_interval=0.05", 1),
+		"arm 5 as arm 4":   strings.ReplaceAll(good, "psep2-005-epoll-lr-x8mixg8", "psep2-005-epoll-lr-x8mixg12"),
+		"r1 columns":       strings.ReplaceAll(good, "psep2-", "psep-"),
+		"other target":     strings.Replace(good, "target=msr1", "target=msa2-server", 1),
+		"the r1 label":     strings.Replace(good, SepLabel, "SEP1581arm64-r1", 1),
+		"a window dropped": good[:strings.Index(good, ",driver-mc-get/psep2-026-")] + "\n",
 	}
 	for name, line := range bads {
 		if line == good {

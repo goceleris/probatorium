@@ -1,39 +1,40 @@
 package servers
 
-// SEP1581: the separating run for #1581's loss (11 Dec 2026; bot msg_a42a703fdc8a; addendum CUT/SEP1581-20261211/
-// SEP1581-ADDENDUM-20261211.md); throwaway branch ab/sep1581-20261211 = ab/job1split-20261209 plus this file, its test and
-// servers/celeris_j1x/sepplan*.go. Not for merge.
+// SEP1581: the separating run for #1581's loss (11 Dec 2026; bot msg_a42a703fdc8a, then msg_d1e476115b88 and msg_8c3c3ffc102b: five
+// arms, six windows; addendum CUT/SEP1581-20261211/SEP1581-R2-ADDENDUM-20261211.md); throwaway branch ab/sep1581-20261211 =
+// ab/job1split-20261209 plus this file, its test and servers/celeris_j1x/sepplan*.go. Not for merge.
 //
-// Question: J1CTLSPLIT showed the whole loss is the four extra loops. Is it that they take the free Go processors, or that they sit on
-// the four slow cores (msr1 CPUs 2-5)? Arms, all as the J1INT loss rows (interrupt map on, no process mask):
+// Question: J1CTLSPLIT showed the whole loss is the four extra loops. Is it the loops on the four slow cores (msr1 CPUs 2-5), the free
+// Go processors, or the free CPUs (cores no loop holds)? Arms, all as the J1INT loss rows (interrupt map on, no process mask):
 //
-//	base   celeris f821e8c6 ("main": #1581's tree without #1581), servers/celeris_j1base: GOMAXPROCS 12, 8 loops on 0-1,6-11
-//	x      celeris ed45d14e (#1581), servers/celeris_j1x: GOMAXPROCS 12, 12 loops on 0-11
-//	xp4    the x binary, GOMAXPROCS 16, Workers 12: 12 loops on 0-11, four Ps free (the gate's XP4 environment)
-//	x8mix  the x binary, GOMAXPROCS 12, Workers 8, PROBATORIUM_SEP_PLAN_CPUS=0-5+10-11 (celeris_j1x/sepplan.go: only the thread that
-//	       plans the loops is masked): 8 loops on the four slow CPUs 2-5 and the fast CPUs 0,1,10,11, four Ps free
+//	base     (1) celeris f821e8c6 ("main": #1581's tree without #1581), servers/celeris_j1base: GOMAXPROCS 12, 8 loops on 0-1,6-11
+//	x        (2) celeris ed45d14e (#1581), servers/celeris_j1x: GOMAXPROCS 12, 12 loops on 0-11
+//	xp4      (3) the x binary, GOMAXPROCS 16, Workers 12: 12 loops on 0-11 (the gate's XP4 environment)
+//	x8mixg12 (4) the x binary, GOMAXPROCS 12, Workers 8, PROBATORIUM_SEP_PLAN_CPUS=0-5+10-11 (celeris_j1x/sepplan.go: only the thread
+//	             that plans the loops is masked): 8 loops on the four slow CPUs 2-5 and the fast CPUs 0,1,10,11
+//	x8mixg8  (5) the same as (4) at GOMAXPROCS 8
 //
-// Cells driver-mc-get, driver-redis-get, ws-echo in ONE column, epoll only (both engines would be 144 cell-columns), six windows
-// outermost. Columns psep-<seq>-<engine>-lr-<arm>; the sorted name is the run order.
+// Cells driver-mc-get, driver-redis-get, ws-echo in ONE column, epoll only, six windows outermost. Columns
+// psep2-<seq>-<engine>-lr-<arm>; the sorted name is the run order.
 
 import (
 	"fmt"
 	"strings"
 )
 
-// SepArms are the arm keys in SepRows' index order.
-var SepArms = [4]string{"base", "x", "xp4", "x8mix"}
+// SepArms are the arm keys in SepRows' index order: the order's arms (1) to (5).
+var SepArms = [5]string{"base", "x", "xp4", "x8mixg12", "x8mixg8"}
 
-// SepRows is the arm order of each of the six windows: three orders and their three reverses, so each arm runs before each other arm in
-// exactly three windows and all four have the same mean slot; each arm takes each position once or twice, and no arm runs twice in a
-// row, window boundaries included (TestSepRotation).
-var SepRows = [6][4]int{
-	{0, 1, 2, 3},
-	{0, 2, 3, 1},
-	{3, 2, 1, 0},
-	{2, 1, 0, 3},
-	{1, 3, 2, 0},
-	{3, 0, 1, 2},
+// SepRows is the arm order of each of the six windows: each arm runs before each other arm in exactly three windows (so all five have
+// the same mean slot), no arm runs twice in a row (window boundaries included) and no arm takes a position more than twice
+// (TestSepRotation). With that pair balance, five arms cannot all take all five positions: (4) and (5) never run third.
+var SepRows = [6][5]int{
+	{0, 1, 2, 3, 4},
+	{1, 3, 0, 4, 2},
+	{4, 0, 2, 3, 1},
+	{4, 3, 1, 2, 0},
+	{3, 2, 1, 0, 4},
+	{2, 4, 0, 1, 3},
 }
 
 // SepEngines are the engines run.
@@ -43,15 +44,15 @@ var SepEngines = []string{"epoll"}
 var SepCells = []string{"driver-mc-get", "driver-redis-get", "ws-echo"}
 
 const (
-	SepLabel  = "SEP1581arm64-r1"
+	SepLabel  = "SEP1581arm64-r2"
 	SepRef    = "ab/sep1581-20261211"
 	SepTarget = "msr1"
-	// SepPlanEnvName is celeris_j1x/sepplan.go's switch; SepPlanCPUs the CPUs x8mix plans its loops on.
+	// SepPlanEnvName is celeris_j1x/sepplan.go's switch; SepPlanCPUs the CPUs arms (4) and (5) plan their loops on.
 	SepPlanEnvName = "PROBATORIUM_SEP_PLAN_CPUS"
 	SepPlanCPUs    = "0-5+10-11"
 )
 
-// SepArm maps an arm key to the module and pin it runs: x, xp4 and x8mix are one binary.
+// SepArm maps an arm key to the module and pin it runs: every arm but base is the one x binary.
 func SepArm(arm string) J1Arm {
 	if arm == "base" {
 		return J1Arms["base"]
@@ -66,8 +67,11 @@ func SepEnv(arm string) map[string]string {
 	case "xp4":
 		e["GOMAXPROCS"] = "16"
 		e["PROBATORIUM_CELERIS_WORKERS"] = "12"
-	case "x8mix":
+	case "x8mixg12", "x8mixg8":
 		e["GOMAXPROCS"] = "12"
+		if arm == "x8mixg8" {
+			e["GOMAXPROCS"] = "8"
+		}
 		e["PROBATORIUM_CELERIS_WORKERS"] = "8"
 		e[SepPlanEnvName] = SepPlanCPUs
 	}
@@ -81,7 +85,7 @@ func SepPlan() []J1Col {
 		for _, e := range SepEngines {
 			for _, ai := range row {
 				arm := SepArms[ai]
-				plan = append(plan, J1Col{Name: fmt.Sprintf("psep-%03d-%s-lr-%s", len(plan)+1, e, arm), Queue: "sep", Engine: e, Part: "lr", Arm: arm,
+				plan = append(plan, J1Col{Name: fmt.Sprintf("psep2-%03d-%s-lr-%s", len(plan)+1, e, arm), Queue: "sep", Engine: e, Part: "lr", Arm: arm,
 					Base: "celeris-" + e + "-h1-async", Env: SepEnv(arm), Cells: SepCells})
 			}
 		}
