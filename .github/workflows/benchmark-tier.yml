@@ -237,6 +237,11 @@ jobs:
     timeout-minutes: ${{ fromJSON('{"heavy":6600,"off":6600,"single":6600,"all":7080}')[(github.event.inputs.target || 'both') != 'both' && 'single' || github.event.inputs.arch_exclusive || 'all'] }}
     env:
       BENCH_PROFILE: ${{ github.event.inputs.profile || 'full' }}
+      # LANE ONLY (probatorium#589 check run, never for main): a longer
+      # saturation window, so eight driver-pg-write columns insert more rows
+      # than the old fixture could hold.
+      BENCH_DURATION: 70s
+      BENCH_WARMUP: 10s
       # Job-level so BOTH `mage Deploy` and `mage BenchTier` see it. Deploy uses
       # it to scope its ansible --limit; without that an amd64-only bench still
       # CONNECTED to the arm64 host, and unrelated maintenance there aborted a
