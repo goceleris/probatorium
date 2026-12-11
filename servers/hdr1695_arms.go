@@ -12,7 +12,7 @@ import "fmt"
 //	                                        hdr1695-h2 (ten more headers: every response goes through encodeHeaders).
 //	block h1, engine epoll-h1-sync:        cell get-simple (HTTP/1.1, whose code the change does not touch).
 //
-// Roles, both blocks: base = twin = the merge base, cand = the PR head, ctl = the PR head with the scan compiled in and never run.
+// Roles, both blocks: base = twin = the merge base, cand = the PR head, ctl = the PR head with the new check compiled in and never called.
 // Columns pr95-<seq>-<block>-<role>, sorted name = run order.
 
 const (
@@ -30,11 +30,11 @@ type HDR1695Arm struct{ Dir, Pin string }
 // HDR1695ArmOrder is the order of deploy_competitors.
 var HDR1695ArmOrder = []string{"base", "cand", "ctl"}
 
-// HDR1695Arms: base = celeris a7958eea (merge base of #1697); cand = 81ba1bf1 (#1697 head); ctl = 645b422d (81ba1bf1 with the scan never run).
+// HDR1695Arms: base = celeris a7958eea (merge base of #1697); cand = 81ba1bf1 (#1697 head); ctl = 330f43cb (81ba1bf1 with connectionSpecific never called; placed as cand).
 var HDR1695Arms = map[string]HDR1695Arm{
 	"base": {"servers/celeris_h95base", "v1.5.12-0.20261211145822-a7958eea171a"},
 	"cand": {"servers/celeris_h95cand", "v1.5.12-0.20261211163235-81ba1bf153d1"},
-	"ctl":  {"servers/celeris_h95ctl", "v1.5.12-0.20261211164757-645b422d5e11"},
+	"ctl":  {"servers/celeris_h95ctl", "v1.5.12-0.20261211165308-330f43cb860f"},
 }
 
 // HDR1695Block is one server shape: its engine and the cells of each of its columns (in the runner's own alphabetical order).
