@@ -747,6 +747,17 @@ func run(cfg Config) error {
 		fmt.Fprintf(os.Stderr, "[%d/%d] run=%d scenario=%s server=%s\n",
 			i+1, len(schedule), cell.RunIdx, cell.Scenario.Name(), cell.Server.Name())
 
+		// Services this process started (-services local): the cell that
+		// writes bench_writes starts from an empty table. On the cluster
+		// (-services none) handles is nil and ansible does it per column.
+		if rerr := resetWritesBefore(rootCtx, handles, cell.Scenario.Name()); rerr != nil {
+			msg := "pg-tmpfs-guard: bench_writes was not emptied before this cell: " + rerr.Error()
+			fmt.Fprintf(os.Stderr, "  %s\n", msg)
+			writeSkippedCellFile(cfg, cell, msg)
+			sink.recordRun(cell, cellOutcome{Status: report.CellDNF, ErrorMsg: msg}, cfg.RatedMode)
+			continue
+		}
+
 		res, cerr := executeCell(rootCtx, cfg, cell)
 		// recordRun keeps per-run statuses (schema v5.4) so a later OK
 		// run can never erase this run's evidence; suspect outcomes keep
@@ -805,6 +816,20 @@ func run(cfg Config) error {
 		time.Since(manifestStart).Round(time.Millisecond),
 		cfg.Out)
 	return firstErr
+}
+
+// writeResetter is what resetWritesBefore needs of *services.Handles.
+type writeResetter interface {
+	ResetWrites(ctx context.Context) error
+}
+
+// resetWritesBefore empties the write table before a cell of a scenario that
+// writes it, and does nothing for any other scenario.
+func resetWritesBefore(ctx context.Context, w writeResetter, scenario string) error {
+	if scenario != scenarios.DriverPGWrite {
+		return nil
+	}
+	return w.ResetWrites(ctx)
 }
 
 // cellOutcome bundles the artefacts of one cell run for the orchestrator.
