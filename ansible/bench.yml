@@ -116,6 +116,25 @@
         state: directory
         mode: '0755'
 
+    # H2CAP STALL CAPTURE (celeris#1688; throwaway lane): the teardown script, staged into the run folder, and the host settings as
+    # they are before anything of the capture runs (every teardown check compares with this record).
+    - name: stallcap | stage the teardown script in the run folder (bench target, capture runs only)
+      ansible.builtin.copy:
+        src: stallcap_teardown.py
+        dest: "{{ bench_run_dir }}/stallcap_teardown.py"
+        mode: '0755'
+      when:
+        - inventory_hostname == bench_target
+        - "'ph2c' in competitor_set"
+
+    - name: stallcap | record the host settings before the first column
+      become: true
+      ansible.builtin.shell: python3 -I {{ bench_run_dir }}/stallcap_teardown.py start --run {{ bench_run_dir }}
+      changed_when: false
+      when:
+        - inventory_hostname == bench_target
+        - "'ph2c' in competitor_set"
+
     # Standing NIC interrupt placement (msr1: the enp1s0 TX-completion vector on
     # CPU 1, a host-tuning choice; goceleris/celeris#1036, rationale in inventory.yml). Bench target only, and only
     # when nic_irq_placement is a non-empty dict (inventory.yml). A readback that
@@ -463,6 +482,37 @@
         executable: /bin/bash
       changed_when: false
 
+    # H2CAP: fold the perf dumps into text, compress, copy the kernel map, check once more for the whole run
+    # (<run>/stallcap-final-check.txt in the artifact), and make every file readable by the user that tars the run.
+    - name: stallcap | fold, kernel map, final teardown check (bench target, capture runs only)
+      become: true
+      ansible.builtin.shell: |
+        python3 -I {{ bench_run_dir }}/stallcap_teardown.py post --run {{ bench_run_dir }} 2>&1 | tee {{ bench_run_dir }}/stallcap-post.log
+      args:
+        executable: /bin/bash
+      register: stallcap_post
+      changed_when: false
+      failed_when: false
+      when:
+        - inventory_hostname == bench_target
+        - "'ph2c' in competitor_set"
+
+    - name: stallcap | the post step and its teardown verdict
+      ansible.builtin.debug:
+        msg: "{{ stallcap_post.stdout_lines | default([]) | select('search', '^STALLCAP-') | list }}"
+      when:
+        - inventory_hostname == bench_target
+        - "'ph2c' in competitor_set"
+
+    - name: stallcap | every file of the run readable by the user that tars it (even if the post step failed)
+      become: true
+      ansible.builtin.shell: chmod -R a+rX {{ bench_run_dir }}
+      changed_when: false
+      failed_when: false
+      when:
+        - inventory_hostname == bench_target
+        - "'ph2c' in competitor_set"
+
     # We avoid `ansible.builtin.synchronize` here because it requires
     # rsync on both ends and the cluster nodes ship without it. tar +
     # fetch + local extract works with just `tar` (always present) plus
@@ -471,7 +521,7 @@
     - name: Tar bench artefacts on remote
       ansible.builtin.shell: |
         cd {{ bench_run_dir | dirname }}
-        tar czf /tmp/bench-{{ inventory_hostname }}-{{ bench_target }}.tgz {{ bench_run_dir | basename }}/
+        tar czf /tmp/bench-{{ inventory_hostname }}-{{ bench_target }}.tgz --exclude="*.notar" {{ bench_run_dir | basename }}/
       args:
         executable: /bin/bash
       changed_when: true

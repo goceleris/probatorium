@@ -209,6 +209,8 @@
     {
       echo "== rule-inputs.pre $(date +%s.%N)"
       echo "== boot_id"; cat /proc/sys/kernel/random/boot_id 2>&1
+      echo "== processes of the stall capture and any perf, before the server starts"
+      if [ -f {{ bench_run_dir }}/stallcap_teardown.py ]; then python3 -I {{ bench_run_dir }}/stallcap_teardown.py procs; fi
       echo "== end of rule-inputs.pre"
     } > $d/rule-inputs.pre 2>&1
     {
@@ -460,6 +462,47 @@
   when:
     - inventory_hostname == bench_target
     - cell_bound | bool
+
+# H2CAP STALL CAPTURE (celeris#1688; throwaway lane ab/h2cap-20261211). Only a column whose env has PROBATORIUM_STALLCAP=1. The
+# helper is a second copy of the SUT binary in helper mode, run as root (the same passwordless become the host sampler and the
+# observer use), because kernel call stacks need root. Nothing is installed and no setting is changed: the first command records the
+# settings so that the teardown can show it. The binary is copied INTO THE RUN FOLDER first: the harness sweeps kill every command
+# line under the competitors folder, and the helper must outlive the server long enough to end perf. Before any load, so that warm-up
+# is covered. Best effort: a capture that does not start never fails the column (the reader sees it in stallcap-helper.log).
+- name: "{{ cell.1 }} run={{ cell.0 }} | stallcap: start the capture helper as root (capture columns only)"
+  become: true
+  ansible.builtin.shell: |
+    d={{ cell_dir }}
+    r={{ bench_run_dir }}
+    python3 -I $r/stallcap_teardown.py start --run $r --cell $d >> $d/stallcap-teardown.txt 2>&1
+    if [ ! -x $r/stallcap-bin ]; then
+      cp {{ bench_root }}/competitors/{{ cell_bin }} $r/stallcap-bin
+      chmod 0755 $r/stallcap-bin
+      sha256sum $r/stallcap-bin > $r/stallcap-bin.sha256
+    fi
+    cd $d
+    setsid nohup $r/stallcap-bin -stallcap-helper -cell $d -sut-pid $(cat $d/server.pid) -max-life {{ cell_guard_seconds }} -control-trace {{ cell_col_env.PROBATORIUM_STALLCAP_CONTROL_TRACE | default("0") }} > $d/stallcap-helper.log 2>&1 < /dev/null &
+    for i in $(seq 1 60); do
+      grep -q "^STALLCAP ready" $d/stallcap-helper.log 2>/dev/null && break
+      sleep 0.25
+    done
+    head -c 4000 $d/stallcap-helper.log
+  args:
+    executable: /bin/bash
+  register: stallcap_start
+  changed_when: false
+  failed_when: false
+  when:
+    - inventory_hostname == bench_target
+    - cell_bound | bool
+    - cell_col_env.PROBATORIUM_STALLCAP | default("") == "1"
+
+- name: "{{ cell.1 }} run={{ cell.0 }} | stallcap: what the helper said at start"
+  ansible.builtin.debug:
+    msg: "{{ stallcap_start.stdout_lines | default([]) }}"
+  when:
+    - inventory_hostname == bench_target
+    - cell_col_env.PROBATORIUM_STALLCAP | default("") == "1"
 
 - name: "{{ cell.1 }} run={{ cell.0 }} | start mpstat sampler (server side)"
   # S_TIME_FORMAT=ISO + TZ=UTC pin the log's wall-clock to an unambiguous
@@ -721,6 +764,20 @@
   failed_when: false
   when: inventory_hostname == bench_target
 
+# H2CAP: end the helper FIRST. On SIGTERM it ends its two perf processes (perf writes its last dump) and exits.
+- name: "{{ cell.1 }} run={{ cell.0 }} | stallcap: stop the helper and perf (capture columns only)"
+  become: true
+  ansible.builtin.shell: |
+    python3 -I {{ bench_run_dir }}/stallcap_teardown.py stop --cell {{ cell_dir }} >> {{ cell_dir }}/stallcap-teardown.txt 2>&1
+    true
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false
+  when:
+    - inventory_hostname == bench_target
+    - cell_col_env.PROBATORIUM_STALLCAP | default("") == "1"
+
 - name: "{{ cell.1 }} run={{ cell.0 }} | stop server"
   # Three-layer teardown — argv-pattern pkill alone is NOT enough. bun/python
   # adapters exec into a language runtime whose argv is e.g. "bun run
@@ -787,3 +844,27 @@
   # "stop any prior server" + bind-failure isolation handle any leftover.
   failed_when: false
   when: inventory_hostname == bench_target
+
+# H2CAP: after the server is gone, kill anything of the capture that is left, then CHECK and write the result into the artifact
+# (<cell>/stallcap-teardown.txt): nothing running, nothing written outside the run folder, no setting changed, nothing installed.
+# The same run also gives the capture files to the ansible user (perf writes them 0600 as root, and the tar runs as that user).
+- name: "{{ cell.1 }} run={{ cell.0 }} | stallcap: teardown check (capture columns only)"
+  become: true
+  ansible.builtin.shell: |
+    python3 -I {{ bench_run_dir }}/stallcap_teardown.py check --run {{ bench_run_dir }} --cell {{ cell_dir }} >> {{ cell_dir }}/stallcap-teardown.txt 2>&1
+    grep "^STALLCAP-TEARDOWN" {{ cell_dir }}/stallcap-teardown.txt | tail -1
+  args:
+    executable: /bin/bash
+  register: stallcap_check
+  changed_when: false
+  failed_when: false
+  when:
+    - inventory_hostname == bench_target
+    - cell_col_env.PROBATORIUM_STALLCAP | default("") == "1"
+
+- name: "{{ cell.1 }} run={{ cell.0 }} | stallcap: teardown verdict"
+  ansible.builtin.debug:
+    msg: "{{ stallcap_check.stdout | default('NO VERDICT: read stallcap-teardown.txt') }}"
+  when:
+    - inventory_hostname == bench_target
+    - cell_col_env.PROBATORIUM_STALLCAP | default("") == "1"

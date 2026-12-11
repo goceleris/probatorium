@@ -173,7 +173,18 @@ func validateSUTEnvMap(env map[string]string) error {
 		if sutEnvForbiddenKeys[k] {
 			return fmt.Errorf("key %q is not allowed through the SUT env passthrough", k)
 		}
-		if v := env[k]; !sutEnvValueRE.MatchString(v) {
+		v := env[k]
+		// GODEBUG is a comma-separated list. In a column's map the comma is not an entry separator (it is only in the
+		// BENCH_SUT_ENV string, which parseSUTEnv splits and which stays as strict as it was), and it travels as one JSON string.
+		if k == "GODEBUG" {
+			for _, part := range strings.Split(v, ",") {
+				if part == "" || !sutEnvValueRE.MatchString(part) {
+					return fmt.Errorf("value of %s (%q) must be a comma-separated list of parts matching %s", k, v, sutEnvValueRE)
+				}
+			}
+			continue
+		}
+		if !sutEnvValueRE.MatchString(v) {
 			return fmt.Errorf("value of %s (%q) must match %s (no whitespace, quotes or shell metacharacters)", k, v, sutEnvValueRE)
 		}
 	}

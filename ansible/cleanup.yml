@@ -43,6 +43,9 @@
         done
         pkill -f "[c]ompetitors/" 2>/dev/null
         pkill -f "[/]tmp/celeris-bench/competitors-src/" 2>/dev/null
+        # H2CAP stall capture: for a run that was aborted before its own teardown. Bracketed so that this shell does not match.
+        pkill -KILL -f "[s]tallcap-bin -stallcap" 2>/dev/null
+        pkill -KILL -f "[s]tallcap-perf" 2>/dev/null
         true
       changed_when: false
 
