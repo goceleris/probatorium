@@ -383,6 +383,198 @@ class RetentionTest(Base):
         self.assertNotIn("c0=", first, "an idle CPU is not listed")
 
 
+BOND0 = """Ethernet Channel Bonding Driver: v6.8.0
+
+Bonding Mode: IEEE 802.3ad Dynamic link aggregation
+Transmit Hash Policy: layer3+4 (1)
+MII Status: up
+MII Polling Interval (ms): 100
+
+802.3ad info
+LACP active: on
+
+Slave Interface: enp5s0f0np0
+MII Status: up
+Speed: %(s0)s Mbps
+Duplex: full
+Link Failure Count: 4
+Permanent HW addr: 3a:92:3d:2d:ef:5a
+Aggregator ID: 1
+
+Slave Interface: enp5s0f1np1
+MII Status: up
+Speed: 10000 Mbps
+Duplex: full
+Link Failure Count: 4
+Aggregator ID: 1
+"""
+
+NETDEV_HEAD = """Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+"""
+
+
+class NetsTest(Base):
+    """The bond members: read only, from the fixture /proc; the host with no bond is unchanged (SeriesTest)."""
+
+    def setup_bond(self, s0="10000", dev=None):
+        os.makedirs(os.path.join(self.proc, "net", "bonding"), exist_ok=True)
+        with open(os.path.join(self.proc, "net", "bonding", "bond0"), "w") as f:
+            f.write(BOND0 % {"s0": s0})
+        self.dev = dev or {"lo": (0, 0, 0, 0, 0, 0), "enp5s0f0np0": (0, 0, 0, 0, 0, 0), "enp5s0f1np1": (0, 0, 0, 0, 0, 0), "bond0": (0, 0, 0, 0, 0, 0), "tailscale0": (5, 5, 0, 5, 5, 0)}
+        self.write_dev()
+        with open(os.path.join(self.proc, "interrupts"), "w") as f:
+            f.write("           CPU0       CPU1\n  33:  1 2  PCI-MSIX  i40e-enp5s0f0np0-TxRx-0\n  34:  1 2  PCI-MSIX  i40e-enp5s0f0np0-TxRx-1\n"
+                    "  40:  1 2  PCI-MSIX  i40e-enp5s0f1np1-TxRx-0\n  41:  1 2  PCI-MSIX  nvme0q1\n")
+        for n, cpus in (("33", "0"), ("34", "1"), ("40", "1-3"), ("41", "0")):
+            os.makedirs(os.path.join(self.proc, "irq", n), exist_ok=True)
+            with open(os.path.join(self.proc, "irq", n, "effective_affinity_list"), "w") as f:
+                f.write(cpus + "\n")
+
+    def write_dev(self):
+        lines = NETDEV_HEAD
+        for n, v in self.dev.items():
+            lines += "%6s: %d %d 0 %d 0 0 0 0 %d %d 0 %d 0 0 0 0\n" % (n, v[0], v[1], v[2], v[3], v[4], v[5])
+        os.makedirs(os.path.join(self.proc, "net"), exist_ok=True)
+        with open(os.path.join(self.proc, "net", "dev"), "w") as f:  # in place: the sampler holds the descriptor
+            f.write(lines)
+
+    def test_parsers(self):
+        info = fine.parse_bonding(BOND0 % {"s0": "10000"})
+        self.assertEqual((info["mode"], info["hash"], info["mii"]), ("IEEE 802.3ad Dynamic link aggregation", "layer3+4 (1)", "up"))
+        self.assertEqual([(x["name"], x["speed"], x["mii"], x["agg"]) for x in info["slaves"]],
+                         [("enp5s0f0np0", "10000", "up", "1"), ("enp5s0f1np1", "10000", "up", "1")])
+        self.assertEqual(fine.parse_cpulist("0-3,8"), {0, 1, 2, 3, 8})
+        self.assertEqual(fine.format_cpulist({0, 1, 2, 3, 8}), "0-3,8")
+        dev = fine.parse_netdev((NETDEV_HEAD + "  eth0: 10 2 0 3 0 0 0 0 40 5 0 6 0 0 0 0\n").encode())
+        self.assertEqual(dev["eth0"], (10, 2, 3, 40, 5, 6))
+
+    def test_members_are_discovered_and_the_header_names_them(self):
+        fp = FakeProc(self.proc, ncpu=4)
+        self.setup_bond()
+        clock = Clock()
+        s = fine.Sampler(fine.Config(self.env()), host="h1", wall=clock.wall, mono=clock.mono, cpu_time=lambda: 0.0)
+        s.tick()
+        clock.advance(1.0)
+        s.tick()
+        s.close()
+        got = self.lines()
+        self.assertEqual(got[1], "# net ncpu=4 tracked=enp5s0f0np0,enp5s0f1np1,bond0")
+        self.assertTrue(got[2].startswith("# net bond=bond0 mode=IEEE_802.3ad_Dynamic_link_aggregation hash=layer3+4_(1) mii=up members=enp5s0f0np0,enp5s0f1np1"), got[2])
+        self.assertEqual(got[3], "# net member=enp5s0f0np0 bond=bond0 speed_mbps=10000 mii=up aggregator=1 irqs=2 irq_cpus=0-1")
+        self.assertEqual(got[4], "# net member=enp5s0f1np1 bond=bond0 speed_mbps=10000 mii=up aggregator=1 irqs=1 irq_cpus=1-3")
+
+    def test_tick_tokens_are_deltas_of_the_members_only(self):
+        fp, clock, s = None, Clock(), None
+        fp = FakeProc(self.proc, ncpu=2)
+        self.setup_bond()
+        s = fine.Sampler(fine.Config(self.env()), host="h1", wall=clock.wall, mono=clock.mono, cpu_time=lambda: 0.0)
+        s.tick()
+        clock.advance(1.0)
+        self.dev["enp5s0f0np0"] = (1_000_000_000, 700_000, 3, 2_000, 30, 0)
+        self.dev["bond0"] = (1_000_000_000, 700_000, 3, 2_000, 30, 0)
+        self.dev["tailscale0"] = (999, 9, 0, 999, 9, 0)  # not tracked
+        self.write_dev()
+        s.tick()
+        clock.advance(1.0)
+        s.tick()  # nothing moved: no n: token
+        s.close()
+        body = [x for x in self.lines() if not x.startswith("#")]
+        self.assertEqual(body[0], "1761400001.000 1000.0 run=1 l1=0.25 psi=0 | n:enp5s0f0np0=1000000000,700000,3,2000,30,0 n:bond0=1000000000,700000,3,2000,30,0")
+        self.assertEqual(body[1], "1761400002.000 1000.0 run=1 l1=0.25 psi=0 | ")
+
+    def test_a_counter_that_goes_backwards_is_not_a_negative_delta(self):
+        FakeProc(self.proc, ncpu=1)
+        self.setup_bond()
+        clock = Clock()
+        s = fine.Sampler(fine.Config(self.env()), host="h1", wall=clock.wall, mono=clock.mono, cpu_time=lambda: 0.0)
+        self.dev["enp5s0f0np0"] = (500, 5, 0, 500, 5, 0)
+        self.write_dev()
+        s.tick()
+        clock.advance(1.0)
+        self.dev["enp5s0f0np0"] = (100, 6, 0, 600, 6, 0)
+        self.write_dev()
+        s.tick()
+        s.close()
+        self.assertIn("n:enp5s0f0np0=0,1,0,100,1,0", self.lines()[-1])
+
+    def test_the_check_line_is_written_at_the_end_and_names_the_conditions(self):
+        FakeProc(self.proc, ncpu=2)
+        self.setup_bond()
+        clock = Clock()
+        s = fine.Sampler(fine.Config(self.env()), host="h1", wall=clock.wall, mono=clock.mono, cpu_time=lambda: 0.0)
+        s.tick()
+        clock.advance(1.0)
+        self.dev["enp5s0f1np1"] = (4000, 4, 1, 8000, 8, 2)
+        self.write_dev()
+        s.tick()
+        s.close()
+        ev = self.lines("fine-events.log")
+        chk = [x for x in ev if " net_check " in x]
+        self.assertEqual(len(chk), 1, ev)
+        self.assertIn("bond=SAME irq_cpus=SAME tracked=enp5s0f0np0,enp5s0f1np1,bond0", chk[0])
+        self.assertIn("subprocesses=0 installed=0 settings_changed=0", chk[0])
+        self.assertIn("writes_only=%s,%s" % (self.out, self.run_dir), chk[0])
+        tot = [x for x in ev if " net_total if=enp5s0f1np1 " in x]
+        self.assertTrue(tot[0].endswith("rx_bytes=4000 rx_packets=4 rx_drop=1 tx_bytes=8000 tx_packets=8 tx_drop=2"), tot)
+
+    def test_a_bond_that_changed_during_the_run_says_so(self):
+        FakeProc(self.proc, ncpu=2)
+        self.setup_bond()
+        clock = Clock()
+        s = fine.Sampler(fine.Config(self.env()), host="h1", wall=clock.wall, mono=clock.mono, cpu_time=lambda: 0.0)
+        s.tick()
+        clock.advance(1.0)
+        s.tick()
+        with open(os.path.join(self.proc, "net", "bonding", "bond0"), "w") as f:
+            f.write(BOND0 % {"s0": "1000"})
+        s.close()
+        chk = [x for x in self.lines("fine-events.log") if " net_check " in x][0]
+        self.assertIn("bond=CHANGED", chk)
+
+    def test_off_and_a_name_list_and_a_bad_value(self):
+        FakeProc(self.proc, ncpu=1)
+        self.setup_bond()
+        clock = Clock()
+        s = fine.Sampler(fine.Config(self.env(SAMPLER_FINE_NETS="off")), host="h1", wall=clock.wall, mono=clock.mono, cpu_time=lambda: 0.0)
+        s.tick()
+        clock.advance(1.0)
+        s.tick()
+        s.close()
+        self.assertEqual(len(self.lines()), 2)
+        self.assertNotIn("n:", self.lines()[1])
+        self.assertFalse([x for x in self.lines("fine-events.log") if "net_" in x])
+        s = fine.Sampler(fine.Config(self.env(SAMPLER_FINE_NETS="tailscale0")), host="h1", wall=clock.wall, mono=clock.mono, cpu_time=lambda: 0.0)
+        s.tick()
+        clock.advance(1.0)
+        self.dev["tailscale0"] = (105, 6, 0, 110, 6, 0)
+        self.write_dev()
+        s.tick()
+        s.close()
+        self.assertIn("n:tailscale0=100,1,0,105,1,0", self.lines()[-1])
+        with self.assertRaises(fine.ConfigError):
+            fine.Config(self.env(SAMPLER_FINE_NETS="eth0; rm -rf /"))
+
+    def test_the_sampler_writes_only_its_own_files_and_the_proc_fixture_is_untouched(self):
+        FakeProc(self.proc, ncpu=1)
+        self.setup_bond()
+        before = {}
+        for root, _, files in os.walk(self.proc):
+            for f in files:
+                p = os.path.join(root, f)
+                before[p] = os.stat(p).st_mtime_ns
+        clock = Clock()
+        s = fine.Sampler(fine.Config(self.env()), host="h1", wall=clock.wall, mono=clock.mono, cpu_time=lambda: 0.0)
+        s.tick()
+        clock.advance(1.0)
+        s.tick()
+        s.close()
+        for p, m in before.items():
+            self.assertEqual(os.stat(p).st_mtime_ns, m, p)
+        for n in os.listdir(self.out):
+            self.assertTrue(fine.OWN_FILES.match(n), n)
+
+
 class SchedulingTest(unittest.TestCase):
     class FakeOS:
         SCHED_IDLE = 5
