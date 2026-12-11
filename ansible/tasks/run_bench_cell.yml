@@ -198,6 +198,35 @@
   changed_when: false
   when: inventory_hostname == bench_target
 
+# ---------- driver-pg fixture: the same start state for every column ----------
+- name: "{{ cell.1 }} run={{ cell.0 }} | pg fixture: empty bench_writes before this column"
+  # All columns share one Postgres container with its data on a tmpfs, and
+  # driver-pg-write only inserts: without this the tmpfs fills and later
+  # columns collapse (probatorium#589). Runs after the stop task above (no
+  # server of an earlier column is connected) and before the server of this one
+  # starts, for EVERY column, whatever it serves. Never fails the play: a failed
+  # per-cell task drops the bench target and with it every later column. A
+  # failure is written to the pg-tmpfs-guard.json of the column instead, which
+  # fails its driver-pg cells at merge time.
+  become: true
+  ansible.builtin.shell: |
+    PG_EPHEMERAL={{ (bench_db_ephemeral | default(true) | bool) | ternary("true", "false") }} {{ bench_root }}/pg_writes.sh reset {{ cell_dir }}
+  args:
+    executable: /bin/bash
+  register: pg_reset
+  changed_when: true
+  failed_when: false
+  when:
+    - inventory_hostname == bench_target
+    - bench_needs_dbservices | default(false) | bool
+
+- name: "{{ cell.1 }} run={{ cell.0 }} | pg fixture: reset result"
+  ansible.builtin.debug:
+    msg: "{{ pg_reset.stdout | default('pg-writes reset: no output') }}"
+  when:
+    - inventory_hostname == bench_target
+    - bench_needs_dbservices | default(false) | bool
+
 - name: "{{ cell.1 }} run={{ cell.0 }} | start competitor server in background"
   # Root ONLY for the celeris SUT — see the privilege-gate fact above.
   become: "{{ cell_needs_root | bool }}"
@@ -496,6 +525,26 @@
     - inventory_hostname == bench_target
     - cell_bound | bool
 
+- name: "{{ cell.1 }} run={{ cell.0 }} | pg fixture: start the tmpfs sampler"
+  # One statfs of the data tmpfs of the container every 2s, into
+  # pg-tmpfs.log. Sampled during the column and not read once at its end:
+  # bench_writes is UNLOGGED, so a Postgres that ran out of space comes back
+  # from crash recovery with the table empty. Bounded by the hang guard like
+  # the mpstat sampler.
+  become: true
+  ansible.builtin.shell: |
+    nohup {{ bench_root }}/pg_writes.sh watch {{ cell_dir }} {{ cell_guard_seconds }} \
+      > {{ cell_dir }}/pg-watch.log 2>&1 &
+    disown
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false
+  when:
+    - inventory_hostname == bench_target
+    - bench_needs_dbservices | default(false) | bool
+    - cell_bound | bool
+
 # ---------- loadgen side: mpstat + runner ----------
 - name: "{{ cell.1 }} run={{ cell.0 }} | start mpstat sampler (loadgen side)"
   # Distinct filenames from the server-side sampler ON PURPOSE. bench.yml
@@ -638,6 +687,29 @@
   changed_when: false
   failed_when: false
   when: inventory_hostname == "msa2-client"
+
+- name: "{{ cell.1 }} run={{ cell.0 }} | pg fixture: stop the sampler and write the tmpfs guard record"
+  # Writes pg-tmpfs-guard.json (tripped when the use passed 80%, when the table
+  # was not emptied, or when the use was never read) and keeps the Postgres log
+  # of this column in pg-container.log.
+  become: true
+  ansible.builtin.shell: |
+    PG_EPHEMERAL={{ (bench_db_ephemeral | default(true) | bool) | ternary("true", "false") }} {{ bench_root }}/pg_writes.sh verdict {{ cell_dir }}
+  args:
+    executable: /bin/bash
+  register: pg_guard
+  changed_when: false
+  failed_when: false
+  when:
+    - inventory_hostname == bench_target
+    - bench_needs_dbservices | default(false) | bool
+
+- name: "{{ cell.1 }} run={{ cell.0 }} | pg fixture: tmpfs guard result"
+  ansible.builtin.debug:
+    msg: "{{ pg_guard.stdout | default('pg-tmpfs-guard: no output') }}"
+  when:
+    - inventory_hostname == bench_target
+    - bench_needs_dbservices | default(false) | bool
 
 - name: "{{ cell.1 }} run={{ cell.0 }} | stop observer (server side)"
   # Drain the observer's SQLite write buffer before killing it. The

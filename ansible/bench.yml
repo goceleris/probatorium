@@ -207,6 +207,17 @@
         - inventory_hostname == bench_target
         - bench_needs_dbservices | default(false) | bool
 
+    - name: dbservices | stage the per-column postgres fixture script
+      # tasks/run_bench_cell.yml runs it before, during and after every column:
+      # it empties bench_writes and watches the data tmpfs (probatorium#589).
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/pg_writes.sh"
+        dest: "{{ bench_root }}/pg_writes.sh"
+        mode: '0755'
+      when:
+        - inventory_hostname == bench_target
+        - bench_needs_dbservices | default(false) | bool
+
     - name: dbservices | start postgres + redis + memcached (fixed ports)
       ansible.builtin.shell: |
         docker rm -f -v probatorium-pg probatorium-redis probatorium-mc 2>/dev/null
@@ -368,6 +379,8 @@
         # Competitors only ever run on the SUT and each pass has a distinct
         # bench_target, so this stays host-scoped without a filter.
         pkill -f "[c]ompetitors/" 2>/dev/null
+        # A per-column tmpfs sampler left over from an aborted cell.
+        pkill -f "[p]g_writes.sh watch" 2>/dev/null
         pkill -KILL -f "[u]vicorn" 2>/dev/null
         pkill -KILL -f "[g]unicorn" 2>/dev/null
         # Final port-holder sweep: kill EVERY pid still bound to the bench port,

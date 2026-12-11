@@ -351,6 +351,40 @@ func (h *Handles) Seed(ctx context.Context) error {
 	return VerifySeed(ctx, pgDSN, redisAddr, mcAddr)
 }
 
+// ResetWrites empties bench_writes, the only table a scenario grows, and
+// restarts its id sequence, so every cell that writes it starts from the same
+// empty table (probatorium#589). TRUNCATE gives the files of the table and its
+// index back at once; the CHECKPOINT lets Postgres drop what it still keeps for
+// them. The runner calls it for the services it started itself; on the cluster,
+// where the runner has no route to the database, ansible/files/pg_writes.sh does
+// the same before every column.
+//
+// Safe to call with a nil receiver or without Postgres (no-op).
+func (h *Handles) ResetWrites(ctx context.Context) error {
+	if h == nil || h.Postgres == nil {
+		return nil
+	}
+	conn, err := pgx.Connect(ctx, h.Postgres.DSN)
+	if err != nil {
+		return fmt.Errorf("reset %s: %w", FixtureWritesTable, err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	for _, q := range ResetWritesStatements {
+		if _, err := conn.Exec(ctx, q); err != nil {
+			return fmt.Errorf("reset %s: %s: %w", FixtureWritesTable, q, err)
+		}
+	}
+	return nil
+}
+
+// ResetWritesStatements are the statements of ResetWrites, in order.
+// ansible/files/pg_writes.sh runs the same ones (workflow_pg_writes_test.go
+// holds the two together).
+var ResetWritesStatements = []string{
+	"TRUNCATE TABLE " + FixtureWritesTable + " RESTART IDENTITY",
+	"CHECKPOINT",
+}
+
 // startPostgres runs a Postgres container on a random loopback port and
 // waits for it to finish initialising.
 func startPostgres(ctx context.Context) (*PGService, error) {
