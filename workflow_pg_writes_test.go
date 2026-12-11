@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goceleris/probatorium/services"
 )
@@ -447,5 +448,213 @@ func TestBenchCellCallsThePGFixtureScript(t *testing.T) {
 	// 4g did not hold one column's rows (probatorium#589).
 	if !strings.Contains(bench, "--tmpfs /var/lib/postgresql/data:rw,size=16g -e PGDATA=/var/lib/postgresql/data/pgdata") {
 		t.Error("bench.yml: the bench Postgres data tmpfs is not 16g")
+	}
+}
+
+// A reading that could not be taken may have been the one over the limit: a
+// column with ANY unreadable reading fails, as a whole, never passes silently.
+func TestPGWritesPartlyUnreadableReadingsTrip(t *testing.T) {
+	// column: reset and one sampler pass with everything readable, then `break`
+	// takes one reading away for the verdict's final sample.
+	column := func(t *testing.T, s *pgStub, breakIt func()) map[string]any {
+		t.Helper()
+		s.used(20)
+		if out, err := s.run("reset", s.dir); err != nil {
+			t.Fatalf("reset: %v\n%s", err, out)
+		}
+		if out, err := s.run("watch", s.dir, "1"); err != nil {
+			t.Fatalf("watch: %v\n%s", err, out)
+		}
+		breakIt()
+		if out, err := s.run("verdict", s.dir); err != nil {
+			t.Fatalf("verdict: %v\n%s", err, out)
+		}
+		return s.record()
+	}
+	t.Run("one tmpfs reading", func(t *testing.T) {
+		s := newPGStub(t)
+		r := column(t, s, func() { _ = os.Remove(filepath.Join(s.stub, "free")) })
+		if r["tripped"] != true || !strings.Contains(r["reason"].(string), "tmpfs readings could not be read") ||
+			r["tmpfs_unreadable_samples"] != 1.0 || r["first_over_limit_unix"] != 0.0 || r["mem_tripped"] != false {
+			t.Fatalf("a partly unreadable tmpfs series passed: %v", r)
+		}
+	})
+	t.Run("one tmpfs reading in durable mode", func(t *testing.T) {
+		s := newPGStub(t, "PG_EPHEMERAL=false")
+		r := column(t, s, func() { _ = os.Remove(filepath.Join(s.stub, "free")) })
+		if r["tripped"] != false {
+			t.Fatalf("the tmpfs guard is off without a tmpfs: %v", r)
+		}
+	})
+	t.Run("one memory reading", func(t *testing.T) {
+		s := newPGStub(t)
+		r := column(t, s, func() { _ = os.Remove(filepath.Join(s.stub, "meminfo")) })
+		if r["mem_tripped"] != true || !strings.Contains(r["mem_reason"].(string), "MemAvailable readings could not be read") ||
+			r["mem_unreadable_samples"] != 1.0 || r["mem_low_from_unix"] != 0.0 || r["mem_low_to_unix"] != 0.0 || r["tripped"] != false {
+			t.Fatalf("a partly unreadable memory series passed: %v", r)
+		}
+	})
+	t.Run("a dip and an unreadable memory reading", func(t *testing.T) {
+		s := newPGStub(t)
+		s.used(20)
+		if out, err := s.run("reset", s.dir); err != nil {
+			t.Fatalf("reset: %v\n%s", err, out)
+		}
+		s.mem(3 * gibKB)
+		if out, err := s.run("watch", s.dir, "1"); err != nil {
+			t.Fatalf("watch: %v\n%s", err, out)
+		}
+		_ = os.Remove(filepath.Join(s.stub, "meminfo"))
+		if out, err := s.run("verdict", s.dir); err != nil {
+			t.Fatalf("verdict: %v\n%s", err, out)
+		}
+		r := s.record()
+		reason, _ := r["mem_reason"].(string)
+		if r["mem_tripped"] != true || !strings.Contains(reason, "could not be read") || !strings.Contains(reason, "fell to 3.0 GiB") || r["mem_low_from_unix"] != 0.0 {
+			t.Fatalf("%v", r)
+		}
+	})
+}
+
+// cleanupShell returns the shell block of the cleanup task that stops a sampler
+// left by a cancelled run, with the results root filled in.
+func cleanupShell(t *testing.T, resultsRoot string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("ansible", "cleanup.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(b), "\n")
+	start := -1
+	for i, l := range lines {
+		if strings.Contains(l, "name: Stop a pg fixture sampler left by a cancelled run") {
+			start = i
+		}
+	}
+	if start < 0 {
+		t.Fatal("cleanup.yml has no task that stops a left-over pg fixture sampler")
+	}
+	var body []string
+	shellAt := -1
+	for i := start; i < len(lines); i++ {
+		if strings.HasSuffix(strings.TrimSpace(lines[i]), "ansible.builtin.shell: |") {
+			shellAt = i
+			break
+		}
+	}
+	if shellAt < 0 {
+		t.Fatal("the cleanup task has no shell block")
+	}
+	indent := len(lines[shellAt]) - len(strings.TrimLeft(lines[shellAt], " "))
+	for _, l := range lines[shellAt+1:] {
+		if strings.TrimSpace(l) != "" && len(l)-len(strings.TrimLeft(l, " ")) <= indent {
+			break
+		}
+		if len(l) > indent+2 {
+			body = append(body, l[indent+2:])
+		} else {
+			body = append(body, "")
+		}
+	}
+	return strings.ReplaceAll(strings.Join(body, "\n"), "{{ results_root }}", resultsRoot)
+}
+
+// After a cancelled run, cleanup.yml stops a sampler it finds through its own
+// pid file, and nothing else: not a process a pid file points at by mistake,
+// not a sampler of another directory.
+func TestCleanupStopsAStaleSamplerByItsPidFileOnly(t *testing.T) {
+	s := newPGStub(t)
+	s.used(20)
+	root := t.TempDir()
+	cell := func(name string) string {
+		d := filepath.Join(root, "20261212T000000-bench-test", name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	script := filepath.Join("ansible", "files", "pg_writes.sh")
+	start := func(dir string, argv ...string) *exec.Cmd {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env = s.env
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return cmd
+	}
+	waitFile := func(p string) {
+		t.Helper()
+		for i := 0; i < 100; i++ {
+			if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("%s never appeared", p)
+	}
+	alive := func(c *exec.Cmd, done chan struct{}) bool {
+		select {
+		case <-done:
+			return false
+		default:
+			return true
+		}
+	}
+	wait := func(c *exec.Cmd) chan struct{} {
+		ch := make(chan struct{})
+		go func() { _ = c.Wait(); close(ch) }()
+		return ch
+	}
+
+	// A: a real stale sampler of its own directory, found by its own pid file.
+	dirA := cell("00-a")
+	a := start(dirA, "bash", script, "watch", dirA, "60")
+	waitFile(filepath.Join(dirA, "pg-watch.pid"))
+	doneA := wait(a)
+
+	// B: its pid file names an unrelated process.
+	dirB := cell("00-b")
+	b := start(dirB, "sleep", "60")
+	if err := os.WriteFile(filepath.Join(dirB, "pg-watch.pid"), []byte(strconv.Itoa(b.Process.Pid)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doneB := wait(b)
+
+	// C: a real sampler of directory C, named by the pid file of directory D.
+	dirC, dirD := cell("00-c"), cell("00-d")
+	c := start(dirC, "bash", script, "watch", dirC, "60")
+	waitFile(filepath.Join(dirC, "pg-watch.pid"))
+	if err := os.Remove(filepath.Join(dirC, "pg-watch.pid")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirD, "pg-watch.pid"), []byte(strconv.Itoa(c.Process.Pid)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doneC := wait(c)
+
+	// E: a pid file with garbage in it.
+	if err := os.WriteFile(filepath.Join(cell("00-e"), "pg-watch.pid"), []byte("not a pid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := exec.Command("bash", "-c", cleanupShell(t, root)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("cleanup block: %v\n%s", err, out)
+	}
+	select {
+	case <-doneA:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stale sampler of its own directory was not stopped")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if !alive(b, doneB) {
+		t.Error("an unrelated process named by a pid file was killed")
+	}
+	if !alive(c, doneC) {
+		t.Error("a sampler of another directory was killed through a pid file that is not its own")
+	}
+	if strings.Contains(strings.ToLower(cleanupShell(t, root)), "pkill") {
+		t.Error("the cleanup block matches by name")
 	}
 }

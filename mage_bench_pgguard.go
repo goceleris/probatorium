@@ -80,6 +80,12 @@ func readPGGuard(resultsDir, benchDir, host, column string) (*pgGuardRecord, err
 	return nil, nil
 }
 
+// isDeadSUTError reports whether a cell's error is the runner's dead-SUT verdict.
+// The publish integrity gate refuses a run with such cells (mage_publish.go).
+func isDeadSUTError(msg string) bool {
+	return strings.HasPrefix(msg, "server-died") || strings.HasPrefix(msg, "server-down:")
+}
+
 // tmpfsHits reports whether the tmpfs guard fails this cell: a driver-pg cell
 // that had not completed before the last reading still under the limit (less the
 // clock margin).
@@ -142,7 +148,13 @@ func applyPGGuard(g *pgGuardRecord, recs []cellRecord) int {
 			continue
 		}
 		msg := strings.Join(why, "; ")
-		if r.Error != "" {
+		switch {
+		case isDeadSUTError(r.Error):
+			// A SUT the runner found dead stays a dead SUT to the publish
+			// integrity gate, which counts the prefix: the runner's verdict
+			// stays first, and the guard is named after it.
+			msg = fmt.Sprintf("%s (also failed by the guard: %s)", r.Error, msg)
+		case r.Error != "":
 			msg += fmt.Sprintf(" (the runner recorded: %s)", r.Error)
 		}
 		r.Status = string(report.CellDNF)

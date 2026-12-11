@@ -17,11 +17,12 @@
 #
 #   tmpfs   "tripped": the tmpfs use passed PG_LIMIT_PCT (80), bench_writes could
 #           not be emptied, or the use was not watched (the sampler never ran, or
-#           no reading succeeded). Fails the column's driver-pg-* cells. reset
+#           any reading could not be read). Fails the column's driver-pg-* cells. reset
 #           writes a tripped record first, so a column that never reaches its
 #           verdict fails too.
 #   memory  "mem_tripped": MemAvailable of the host fell under PG_MEM_FLOOR_BYTES
-#           (8 GiB), or was not watched. The tmpfs lives in that memory, and so
+#           (8 GiB), or was not watched (the sampler never ran, or any reading
+#           could not be read). The tmpfs lives in that memory, and so
 #           does the server under test. Fails every cell, of any scenario, that
 #           was running while it was under the floor.
 #
@@ -213,6 +214,12 @@ verdict)
 	elif [ "$EPHEMERAL" = true ] && [ "$samples" -eq 0 ]; then
 		tripped=true
 		reason="the tmpfs use was never read during this column"
+	elif [ "$EPHEMERAL" = true ] && [ "$unreadable" -gt 0 ]; then
+		# A reading that could not be taken may have been the one over the
+		# limit: no silent pass on partly unreadable data. Whole column.
+		tripped=true
+		reason="$unreadable of $((samples + unreadable)) tmpfs readings could not be read during this column"
+		[ "$first_over" -gt 0 ] && reason="$reason; the use also reached $(pct "$peak" "$size")%, past the ${LIMIT}% limit"
 	elif [ "$EPHEMERAL" = true ] && [ "$first_over" -gt 0 ]; then
 		tripped=true
 		by_limit=true
@@ -234,6 +241,13 @@ verdict)
 	elif [ "$sampler" = 0 ]; then
 		mem_tripped=true
 		mem_reason="the memory sampler did not run during this column"
+		low_from=0 low_to=0
+	elif [ "$mem_unreadable" -gt 0 ]; then
+		# Same rule as the tmpfs: a reading that could not be taken may have been
+		# the low one. Whole column.
+		mem_tripped=true
+		mem_reason="$mem_unreadable of $((mem_samples + mem_unreadable)) MemAvailable readings could not be read during this column"
+		[ "$dipped" = 1 ] && mem_reason="$mem_reason; it also fell to $(gib "$mem_min") GiB, under the $(gib "$MEM_FLOOR") GiB floor"
 		low_from=0 low_to=0
 	elif [ "$dipped" = 1 ]; then
 		mem_tripped=true

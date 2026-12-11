@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/goceleris/loadgen"
+	"github.com/goceleris/probatorium/report"
 )
 
 func writeTimedPGCell(t *testing.T, cellDir, scenario, server string, completed time.Time) {
@@ -197,5 +198,78 @@ func TestAggregateAppliesThePGTmpfsGuard(t *testing.T) {
 	}
 	if seen != len(want) {
 		t.Errorf("document: %d of %d cells found", seen, len(want))
+	}
+}
+
+// A SUT that a memory squeeze killed is still a dead SUT to the publish
+// integrity gate, whichever guard also failed the cell: the runner's verdict
+// stays first in the error, and the gate (and its refusal) still sees it.
+func TestGuardKeepsADeadSUTVisibleToThePublishGate(t *testing.T) {
+	resultsDir := t.TempDir()
+	benchDir := filepath.Join(resultsDir, "20261211T000000-bench-msr1")
+	trip := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	col := filepath.Join(benchDir, "00-hertz-h1")
+	// Squeezed from 10 s before trip to the end of the column; the SUT died in
+	// two cells, a third one only failed.
+	writeTimedPGCell(t, col, "get-json", "hertz-h1", trip.Add(time.Minute))
+	writeTimedPGCell(t, col, "post-4k", "hertz-h1", trip.Add(2*time.Minute))
+	writeTimedPGCell(t, col, "get-simple", "hertz-h1", trip.Add(3*time.Minute))
+	// The runner's own verdicts for two of them, as the per-cell JSON holds them.
+	for scenario, msg := range map[string]string{
+		"get-json": "server-died-mid-cell: post-cell probe: connection refused (requests=312 errors=500)",
+		"post-4k":  "server-down: pre-cell probe: connection refused",
+	} {
+		p := filepath.Join(col, "run0", scenario, "hertz-h1.json")
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cell map[string]any
+		if err := json.Unmarshal(data, &cell); err != nil {
+			t.Fatal(err)
+		}
+		cell["status"], cell["error"] = "dnf", msg
+		delete(cell, "result")
+		if data, err = json.Marshal(cell); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeGuard(t, col, fmt.Sprintf(`{"tripped":false,"reason":"","mem_tripped":true,"mem_reason":"MemAvailable on the Postgres host fell to 2.1 GiB","mem_low_from_unix":%d,"mem_low_to_unix":0}`,
+		trip.Add(-10*time.Second).Unix()))
+
+	if err := aggregatePerCellResults(resultsDir, 0); err != nil {
+		t.Fatalf("aggregatePerCellResults: %v", err)
+	}
+	pi := collectPublishIntegrity(resultsDir, &report.Document{})
+	if len(pi.ServerDied) != 2 {
+		t.Fatalf("the publish gate counts %d dead-SUT cells, want 2: %v", len(pi.ServerDied), pi.ServerDied)
+	}
+	if v := strings.Join(pi.violations(), "; "); !strings.Contains(v, "dead SUT") {
+		t.Errorf("the gate does not refuse the run: %q", v)
+	}
+	data, err := os.ReadFile(filepath.Join(resultsDir, "raw", "msr1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Cells []cellRecord `json:"cells"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range payload.Cells {
+		switch r.Scenario {
+		case "get-json", "post-4k":
+			if !isDeadSUTError(r.Error) || !strings.Contains(r.Error, "pg-memavail-guard: ") {
+				t.Errorf("%s: the dead-SUT verdict must come first and the guard be named: %q", r.Scenario, r.Error)
+			}
+		case "get-simple":
+			if !strings.HasPrefix(r.Error, "pg-memavail-guard: ") {
+				t.Errorf("get-simple: the guard names its own failure: %q", r.Error)
+			}
+		}
 	}
 }
