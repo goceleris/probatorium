@@ -73,6 +73,7 @@ var clientLoadTable = map[string]ClientLoad{
 	"get-simple-256c":       LoadHeavy, // 1.15M | 423k rps
 	"get-simple-512c":       LoadHeavy, // 1.32M | 427k rps
 	"get-simple-1024c":      LoadHeavy, // 1.39M | 422k rps
+	"hdr1695-h2":            LoadHeavy, // HDR1695 lane: get-json-h2's shape, never measured
 	"ws-echo":               LoadHeavy, // 796k | 224k rps
 	"ws-hub-broadcast-1024": LoadHeavy, // 961k | 324k frames/s read
 	"sse-fanout-1024":       LoadHeavy, // 997k | 872k events/s read

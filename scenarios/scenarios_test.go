@@ -26,6 +26,9 @@ var expectedRegistry = []string{
 	"get-json-h2",
 	"post-4k-h2",
 
+	// HDR1695 lane (throwaway): the header-heavy HTTP/2 row
+	"hdr1695-h2",
+
 	// concurrency (5)
 	"get-simple-1c",
 	"get-simple-128c",
