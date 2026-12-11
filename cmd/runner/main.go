@@ -381,6 +381,22 @@ type cellResultFile struct {
 	// and each rated pass attempted, kept or skipped. The cross-arch overlap
 	// check reads them (report.CheckArchOverlap).
 	PassWindows []passWindowFile `json:"pass_windows,omitempty"`
+
+	// YMIX lane (throwaway branch ab/ymix-*): a row with a companion (scenarios.Companion) runs a SECOND
+	// loadgen beside the first, released together, same warm-up and window. Additive fields: readers that
+	// predate them (mage's runnerCellFile, report ingestion) ignore them, and the headline fields above
+	// stay the primary's. CompanionError is the companion's own failure or classification (zero
+	// requests, error ratio over its budget); the cell's error/status stay the primary's, so a reader
+	// MUST check companion_error. connect_errors and dial_retries of BOTH Results are unreliable in a
+	// mixed cell: loadgen keeps them in package-level counters that the two runs share (and each Run
+	// resets/swaps them), so read errors, not connect errors. Both loadgens share one client process:
+	// cpu_pct_p95 of either Result is the whole process (both workloads).
+	CompanionScenario     string          `json:"companion_scenario,omitempty"`
+	CompanionResult       *loadgen.Result `json:"companion_result,omitempty"`
+	CompanionHistogramB64 string          `json:"companion_hdr_histogram_b64,omitempty"`
+	CompanionError        string          `json:"companion_error,omitempty"`
+	CompanionWorkers      int             `json:"companion_workers,omitempty"`
+	PrimaryWorkers        int             `json:"primary_workers,omitempty"`
 }
 
 // passWindowFile is one load pass's interval on the loadgen host's clock: from
@@ -1328,10 +1344,38 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		cellRes.Error = "loadgen.New: " + err.Error()
 		return cellOutcome{}, err
 	}
+	// YMIX lane: a row with a companion (scenarios.Companion) builds the companion's loadgen exactly as
+	// a cell of the companion row would be built (buildCellConfig: Workers = Connections, CPU sampler,
+	// the same warm-up and window), and both Runs are released together below.
+	companion, hasCompanion := scenarios.CompanionOf(cell.Scenario)
+	var cbm *loadgen.Benchmarker
+	if hasCompanion {
+		ccfg := buildCellConfig(interleave.Cell{RunIdx: cell.RunIdx, Scenario: companion, Server: cell.Server}, lgURL, cfg)
+		cellRes.CompanionScenario = companion.Name()
+		cellRes.PrimaryWorkers, cellRes.CompanionWorkers = lgCfg.Workers, ccfg.Workers
+		if cbm, err = loadgen.New(ccfg); err != nil {
+			cellRes.Error = "companion loadgen.New: " + err.Error()
+			return cellOutcome{}, err
+		}
+	}
 	satStart := time.Now().UTC()
-	res, err := bm.Run(cellCtx)
+	var res, cres *loadgen.Result
+	var cerr error
+	if hasCompanion {
+		res, err, cres, cerr = runWithCompanion(cellCtx, bm, cbm)
+	} else {
+		res, err = bm.Run(cellCtx)
+	}
 	cellRes.PassWindows = append(cellRes.PassWindows, passWindowFile{
 		Kind: report.LoadKindSaturation, Start: satStart, End: time.Now().UTC()})
+	if hasCompanion {
+		// Recorded whatever the primary did, so a cell never hides one side.
+		cellRes.CompanionResult = cres
+		if cres != nil && len(cres.Histogram) > 0 {
+			cellRes.CompanionHistogramB64 = string(cres.Histogram)
+		}
+		cellRes.CompanionError = companionVerdict(parent, cell, companion, cres, cerr, probeAddr)
+	}
 	if err != nil {
 		cellRes.Error = loadgenRunCellError(parent, err, probeAddr)
 		return cellOutcome{}, errors.New(cellRes.Error)
@@ -1392,9 +1436,19 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		// just flagged. A cell in the rated scope records each pass it did
 		// not run (probatorium#441): the skip is never silent.
 		fmt.Fprintf(os.Stderr, "  cell flagged: %s\n", v.ErrMsg)
-		if cfg.ratesCell(cell.Scenario.Name() + "/" + cell.Server.Name()) {
+		if !hasCompanion && cfg.ratesCell(cell.Scenario.Name()+"/"+cell.Server.Name()) {
 			oc.RatedPasses = notRunRatedPasses(cfg, report.RatedReasonCellFlagged, v.ErrMsg)
 			cellRes.RatedPassesNotKept = oc.RatedPasses
+		}
+		return oc, nil
+	}
+	// YMIX lane: the rated sweep is off for a mixed row (it would rate the primary alone), and a
+	// companion that failed or ran over its error budget marks the cell suspect (data kept): the cell
+	// status never says ok while one of its two sides did not run cleanly.
+	if hasCompanion {
+		if cellRes.CompanionError != "" {
+			cellRes.Error = "suspect: companion " + cellRes.CompanionScenario + ": " + cellRes.CompanionError
+			fmt.Fprintf(os.Stderr, "  cell flagged: %s\n", cellRes.Error)
 		}
 		return oc, nil
 	}
@@ -1420,6 +1474,59 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		cellRes.RatedPassesNotKept = oc.RatedPasses
 	}
 	return oc, nil
+}
+
+// runWithCompanion runs the primary and the companion loadgen at the same time (YMIX lane): both
+// Benchmarkers are already built (loadgen.New dials), both goroutines wait on one channel that is
+// closed once, so their warm-ups and windows start together; it returns when both have returned.
+func runWithCompanion(ctx context.Context, bm, cbm *loadgen.Benchmarker) (res *loadgen.Result, err error, cres *loadgen.Result, cerr error) {
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		res, err = bm.Run(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		cres, cerr = cbm.Run(ctx)
+	}()
+	close(start)
+	wg.Wait()
+	return res, err, cres, cerr
+}
+
+// companionVerdict classifies the companion's own outcome with the rules a cell of the companion row
+// gets (classifyCompletedCell: interrupted, server died, zero requests, capability lie, error ratio over
+// the row's budget). Empty means the companion ran cleanly. ConnectErrors is left out on purpose: the
+// counter is package-level in loadgen and shared by the two runs, so it is not the companion's own.
+func companionVerdict(parent context.Context, cell interleave.Cell, cs scenarios.Scenario, cres *loadgen.Result, cerr error, probeAddr string) string {
+	if cerr != nil {
+		return loadgenRunCellError(parent, cerr, probeAddr)
+	}
+	if cres == nil {
+		return "loadgen.Run: returned nil result"
+	}
+	in := completedCell{
+		ScenarioName: cs.Name(),
+		ServerName:   cell.Server.Name(),
+		Category:     cs.Category(),
+		Requests:     cres.Requests,
+		Errors:       cres.Errors,
+		Duration:     cres.Duration,
+		Interrupted:  parent.Err() != nil,
+		ServerAlive:  true,
+		ErrorBudget:  scenarios.ErrorBudgetFor(cs),
+	}
+	if !in.Interrupted && probeAddr != "" && (in.Requests == 0 || errorRatio(in.Requests, in.Errors) > 0.5) {
+		if perr := probeSUT(parent, probeAddr); perr != nil {
+			in.ServerAlive = false
+			in.ProbeErr = perr.Error()
+		}
+	}
+	return classifyCompletedCell(in).ErrMsg
 }
 
 // orderSchedule applies -cell-order to the schedule: forward (or empty) keeps
@@ -2081,7 +2188,16 @@ func matchCellGlob(include, exclude []string, id string) bool {
 // the docker service kinds the orchestrator must provision.
 func requiredServiceKinds(scs []scenarios.Scenario) []string {
 	need := map[string]bool{}
+	// YMIX lane: a mixed row (scenarios.Companion) needs its companion row's services too (the
+	// ws-echo+driver-pg-read row is category ws but its companion reads Postgres).
+	withCompanions := make([]scenarios.Scenario, 0, len(scs))
 	for _, s := range scs {
+		withCompanions = append(withCompanions, s)
+		if cs, ok := scenarios.CompanionOf(s); ok {
+			withCompanions = append(withCompanions, cs)
+		}
+	}
+	for _, s := range withCompanions {
 		if s.Category() != scenarios.CategoryDriver {
 			continue
 		}

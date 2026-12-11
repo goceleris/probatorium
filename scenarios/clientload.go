@@ -74,8 +74,13 @@ var clientLoadTable = map[string]ClientLoad{
 	"get-simple-512c":       LoadHeavy, // 1.32M | 427k rps
 	"get-simple-1024c":      LoadHeavy, // 1.39M | 422k rps
 	"ws-echo":               LoadHeavy, // 796k | 224k rps
+	"ws-echo-32":            LoadHeavy, // YIELDDIAG lane row, not measured: heavy until a run says otherwise (an unclassified row is heavy anyway)
 	"ws-hub-broadcast-1024": LoadHeavy, // 961k | 324k frames/s read
 	"sse-fanout-1024":       LoadHeavy, // 997k | 872k events/s read
+
+	// YMIX lane rows (throwaway branch): two workloads at once, one of them ws-echo (heavy): heavy.
+	"ymix-ws-echo+get-simple":     LoadHeavy,
+	"ymix-ws-echo+driver-pg-read": LoadHeavy,
 
 	// not scheduled on the cluster today (no TLS terminator, -tls-terminator
 	// empty), so never measured: heavy until a run says otherwise.
