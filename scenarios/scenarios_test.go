@@ -26,6 +26,10 @@ var expectedRegistry = []string{
 	"get-json-h2",
 	"post-4k-h2",
 
+	// ROWS56 lane (throwaway): requests for a path no route matches
+	"r56-miss",
+	"r56-miss-h2",
+
 	// concurrency (5)
 	"get-simple-1c",
 	"get-simple-128c",
