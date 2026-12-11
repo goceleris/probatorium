@@ -982,6 +982,14 @@ byte-identical to before. Promotion is still gated in every default race run
 (`VALIDATE_GATE_EXPECT_ADAPTIVE_SWITCH`); a shaped cell that misses it says it was shaped, and a shaped cell
 without a `-race` build (`I-RACE`) fails the gate.
 
+**The shaped cell runs 7/4 as long as the others.** Pacing lowers how many requests the cell starts, and a
+stall that shows once in so many requests is then less likely to show, so the cell gets its starts back in
+time: its budget is 7/4 of the equal share of the run (196.875 s instead of 112.5 s at the default `1h`
+over 32 cells, about 167 s of load instead of 82 after the 30 s warm-up). Every other cell keeps the equal
+share, so a default race run is about 85 s longer. The cell records its starts, `tier_1.requests_sent` +
+`tier_1.walker_relogins`. Notes read from these cells say "no stall at the shaped load over N starts", with
+N that sum over the shaped cells read; they say nothing about the unshaped rate.
+
 The period is derived, not picked: the controller refuses to promote on a tick whose bytes per request are
 at or above 8192, which sets a floor on the engine's request rate while a healthy 64 KiB echo runs, and the
 period is the longest one whose fleet ceiling stays 15% above that floor (and clearly below the rate that
