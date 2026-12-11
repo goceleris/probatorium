@@ -1,0 +1,2 @@
+# the overlap verdict cases are byte exact (CRLF, no final newline): never convert
+report/testdata/overlapverdict/* -text

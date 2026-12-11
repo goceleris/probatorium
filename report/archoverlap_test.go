@@ -217,21 +217,25 @@ func TestArchExclusionPeerThatDroveNoLoadDoesNotRefuseTheSurvivor(t *testing.T) 
 }
 
 // TestPublishProblemRefusesPolicyHeavyOnly: a document of the heavy policy is
-// data only since the validation read of 2026-10-21 (P6 failed on arm64); the
-// default policy, the control and an absent record are not refused by it.
+// data only unless the caller found a passed verdict that covers it (nil
+// verdictErr); the default policy, the control and an absent record are not
+// refused by it, whatever the verdict says.
 func TestPublishProblemRefusesPolicyHeavyOnly(t *testing.T) {
 	heavy := &ArchExclusion{Policy: ExclusionHeavy, Checked: 3, PeerChecked: 3}
 	if heavy.Problem() != "" {
 		t.Fatalf("the heavy record is clean for Problem: %q", heavy.Problem())
 	}
-	if p := heavy.PublishProblem(); !strings.Contains(p, "policy heavy") || !strings.Contains(p, "publish=false") {
-		t.Errorf("PublishProblem(heavy) = %q, want the refusal with the way out", p)
+	if p := heavy.PublishProblem(ErrNoOverlapVerdict); !strings.Contains(p, "policy heavy") || !strings.Contains(p, "publish=false") || !strings.Contains(p, "no overlap validation verdict is recorded") {
+		t.Errorf("PublishProblem(heavy, no verdict) = %q, want the refusal with the reason and the way out", p)
+	}
+	if p := heavy.PublishProblem(nil); p != "" {
+		t.Errorf("PublishProblem(heavy, passed verdict) = %q, want none", p)
 	}
 	for name, e := range map[string]*ArchExclusion{
 		"all": {Policy: ExclusionAll, Checked: 3, PeerChecked: 3}, "off": {Policy: ExclusionOff}, "nil": nil,
 	} {
-		if p := e.PublishProblem(); p != "" {
-			t.Errorf("%s: PublishProblem = %q, want none", name, p)
+		if p := e.PublishProblem(ErrNoOverlapVerdict); p != "" {
+			t.Errorf("%s: PublishProblem = %q, want none (the verdict is about heavy only)", name, p)
 		}
 	}
 }

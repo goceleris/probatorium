@@ -273,13 +273,18 @@ func (e *ArchExclusion) Problem() string {
 // client with the other arch's light cells and a light cell's rated passes run
 // under its heavy cells, and the validation read of 2026-10-21 found that
 // exemption does not hold (P6 failed on arm64, docs/ARCH-EXCLUSION-VALIDATION.md).
-// A heavy document is data, not a publishable result; the default policy (all)
-// and a single-arch run are not affected. BENCH_PUBLISH_FORCE=1 overrides it
-// like the other publish checks. The text avoids the words Problem uses so a
-// caller can tell the two apart.
-func (e *ArchExclusion) PublishProblem() string {
-	if e != nil && e.Policy == ExclusionHeavy {
-		return "client-lock policy heavy: not publishable since the validation read of 2026-10-21 (P6 failed on arm64: a heavy cell under the other arch's light rows lost up to 17%); rerun with the default policy (all), or dispatch with publish=false for data only"
+// A heavy document is data, not a publishable result, until the re-validation
+// of that page has been read and its verdict recorded as passed
+// (OverlapVerdict, docs/arch-exclusion-heavy-verdict.env). verdictErr is what
+// the caller found out about that record for this document: nil only when the
+// verdict file is present, well formed, says passed and covers the document
+// (OverlapVerdict.Covers); the refusal names the reason otherwise. The default
+// policy (all) and a single-arch run are not affected. BENCH_PUBLISH_FORCE=1
+// overrides it like the other publish checks. The text avoids the words
+// Problem uses so a caller can tell the two apart.
+func (e *ArchExclusion) PublishProblem(verdictErr error) string {
+	if e != nil && e.Policy == ExclusionHeavy && verdictErr != nil {
+		return "client-lock policy heavy: not publishable without a recorded passed overlap validation verdict (" + verdictErr.Error() + "; P6 failed on arm64 in the read of 2026-10-21: a heavy cell under the other arch's light rows lost up to 17%); rerun with the default policy (all), or dispatch with publish=false for data only"
 	}
 	return ""
 }

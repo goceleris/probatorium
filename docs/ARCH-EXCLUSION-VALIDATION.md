@@ -46,9 +46,11 @@ Cost of the new default, from the planner and the budget model (`go test ./budge
 (58.1 h under `heavy`); with `baseline=true` it projects 130.9 h under `all` (the planner says 128.0 h), above the
 7200 minute (120 h) job limit, so the setup job refuses that dispatch before any runner is provisioned: run it as
 two single-arch dispatches (`target=msa2-server`, then `target=msr1`; 65.5 h each). `arch_exclusive=heavy`
-(74.6 h) is not an alternative for a published run: policy `heavy` failed P6, so its documents are refused at
-publish (`BENCH_PUBLISH_FORCE=1` overrides) and the workflow refuses a `heavy` dispatch that would publish; it
-stays available with `publish=false` for data-only runs.
+(74.6 h) is an alternative for a published run only when the overlap re-validation's verdict is recorded as
+passed (last section, "The recorded verdict and the publish gate"). Policy `heavy` failed P6 in the read of
+2026-10-21, and until that record exists its documents are refused at publish (`BENCH_PUBLISH_FORCE=1`
+overrides) and the workflow refuses a `heavy` dispatch that would publish; it stays available with
+`publish=false` for data-only runs.
 
 The default policy when this page was written, `heavy`, keeps heavy cells of the two arches apart and leaves three exposures
 unmeasured (README, "What it does not do"): an x86 heavy cell sharing the client with the arm64 light rows
@@ -219,3 +221,51 @@ say so in the verdict, and a backlog clock that remains is then not evidence abo
 
 Everything above; also an amd64 native timing of the runner and a real both-arch run of the full grid, whose
 wall-clock the PR estimates at about 54 h (a model, README "A both-arch run"). The arms C and D are optional.
+
+## The recorded verdict and the publish gate
+
+The sections "Pre-registered criteria" and "What the verdicts do" above are unchanged: they are the criteria the
+re-validation is read against. This section says how a passed re-validation reaches the publish gate.
+
+A document of policy `heavy` publishes only when the verdict of the overlap re-validation is recorded as passed
+in `docs/arch-exclusion-heavy-verdict.env`, a file that does not exist until a reviewed change adds it after the
+re-validation has been read against its pre-registered criteria. One `key=value` per line, `#` and empty lines
+are comments, no whitespace, no repeated or unknown key, all four keys:
+
+```
+verdict=passed
+validation_runs=<run ids of the validation legs, comma separated>
+criteria_sha256=<sha256 of the pre-registered criteria file the verdict was read against, 64 lowercase hex digits>
+validation_finished_at=<UTC time the last validation run ended, 2026-12-13T04:00:00Z>
+```
+
+Any other `verdict` (`failed`, `inconclusive`) is a recorded verdict that does not open the gate. The rule is read
+the same way in four places: `report.ParseOverlapVerdict` (Go), the `setup` job of `benchmark-tier.yml` (bash,
+before any runner is provisioned), `mage BenchTier` (before the bench, `publishPolicyGate`) and the publish gate
+(`checkDataCompleteness`, through `ArchExclusion.PublishProblem`). The publish gate also requires the document's
+`benchmark_config.started_at` to be at or after `validation_finished_at`, so a heavy document written before the
+validation (the 21 October runs among them) stays refused. Nothing else about the policy changes: `all` is
+never refused for its policy, `off` is still refused at publish, a single-arch run ignores the policy, the arch
+overlap check (`ArchExclusion.Problem`: violations, windows without timestamps, nothing compared) applies to a
+heavy document exactly as before, and `BENCH_PUBLISH_FORCE=1` overrides the Go gates as before (the workflow has
+no force input).
+
+What the gates refuse, for a run that publishes (`target=both`, profile `headline` or `full`, `publish` not
+`false`). A dispatch with `publish=false`, a `fast` profile or a single-arch target publishes nothing and is
+never refused for its policy.
+
+| policy | verdict record | `BENCH_PUBLISH_FORCE` | workflow `setup` job | `mage BenchTier` start | publish gate on the document |
+|---|---|---|---|---|---|
+| `all` | any | any | accepted | accepted | accepted for its policy |
+| `off` | any | unset | refused | refused | refused |
+| `off` | any | `1` | refused (no force input) | accepted | accepted |
+| `heavy` | passed, document starts after `validation_finished_at` | any | accepted | accepted | accepted |
+| `heavy` | passed, document starts before `validation_finished_at` | unset | accepted (no document yet) | accepted | refused |
+| `heavy` | passed, document starts before `validation_finished_at` | `1` | accepted | accepted | accepted |
+| `heavy` | absent, `failed`, `inconclusive` or malformed | unset | refused | refused | refused |
+| `heavy` | absent, `failed`, `inconclusive` or malformed | `1` | refused (no force input) | accepted | accepted |
+
+`TestOverlapVerdictGatesAgree` runs the workflow's script and the Go gates over the same table, and over the same
+set of verdict files, and fails when they differ. The one difference it cannot close: the workflow checks only
+the form of `validation_finished_at`, Go also reads it as a time, so an impossible date passes the `setup` job
+and is refused at the start of `mage BenchTier`, still before the bench.
