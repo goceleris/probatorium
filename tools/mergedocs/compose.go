@@ -370,6 +370,13 @@ func checkPair(rf *refusals, c, p *Dispatch, opt Options) {
 	if rf.need("candidate", "schema_version", cd.SchemaVersion) && rf.need("peers", "schema_version", pd.SchemaVersion) && cd.SchemaVersion != pd.SchemaVersion {
 		rf.add("R2", "schema_version %q (candidate) != %q (peers)", cd.SchemaVersion, pd.SchemaVersion)
 	}
+	for _, x := range []struct{ side, v string }{{"candidate", cd.SchemaVersion}, {"peers", pd.SchemaVersion}} {
+		if x.v != "" {
+			if why := schemaUnknown(x.v); why != "" {
+				rf.add("R2", "%s: schema_version %s", x.side, why)
+			}
+		}
+	}
 	if rf.need("candidate", "host_arch_pair", cd.HostArchPair) && rf.need("peers", "host_arch_pair", pd.HostArchPair) && cd.HostArchPair != pd.HostArchPair {
 		rf.add("R1", "host_arch_pair %q (candidate) != %q (peers): one composition is one architecture", cd.HostArchPair, pd.HostArchPair)
 	}

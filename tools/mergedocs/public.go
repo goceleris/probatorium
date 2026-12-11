@@ -130,6 +130,9 @@ func Install(composed, docs, version string) (string, error) {
 	if err := json.Unmarshal(b, &pc); err != nil {
 		return "", err
 	}
+	if err := checkCellPath(version, pc.PublishDate, pc.Arch); err != nil {
+		return "", err
+	}
 	cell := filepath.Join(docs, "results", version, pc.PublishDate, pc.Arch)
 	rb, err := os.ReadFile(filepath.Join(composed, "results.json"))
 	if err != nil {

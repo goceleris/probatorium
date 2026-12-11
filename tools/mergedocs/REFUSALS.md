@@ -20,7 +20,11 @@ General rule (R19): a value that is missing on EITHER side is a refusal, never
 tag (x86_64 / arm64), or differs between the two sidecars (study case C4).
 
 ## R2 schema version
-`schema_version` differs between the documents.
+`schema_version` differs between the documents; or, on either side, is not
+`major.minor`, or is newer than the `report.SchemaVersion` of the composer
+checkout (a newer document has fields this checkout would drop at decode; two
+halves that both say "9.99" are refused too). An older version is accepted
+only if R20 proves that the document still fits the checkout.
 
 ## R3 harness commit
 The probatorium commit that ran the dispatch (gh run `headSha`, the `head=`
@@ -314,6 +318,23 @@ A results.json does not survive a decode into `report.Document` and an encode
 back to the same bytes (the way mage wrote it). It means the composer checkout
 and the run disagree on the schema, so keys would be silently dropped. Compose
 from a checkout at the SHA that ran the dispatches.
+
+## Input that is not read (load-time stop, exit 64, nothing written, no ID)
+The run directories are downloaded artifacts and are untrusted. Before anything
+is read the composer stops, naming every finding, when under a run directory
+(its own entries, `raw/`, the `<TS>-bench-<host>` directories and their column
+directories) or on the path from the given directory down to it there is a
+symbolic link (the reads and the copy into the output follow links, so a link
+would publish a file of another place), or when a name that becomes a path of
+the output or of a lookup (bench directory and SUT host, column directory, raw
+file) is not a plain name (`..`, a separator or backslash, a control character,
+or a first character other than a letter, digit or underscore). A truncated or
+empty results.json is not this item: it is R20, and an input that does not
+decode is refused with exit 2. `mergedocs install` validates the three
+components of the cell it writes (`--version`, the `publish_date` and `arch` of
+the composed directory) the same way. A write that fails half way leaves
+`--out` as it was: the output is built beside it and moved into place by one
+rename.
 
 ## R21 expected columns
 Only with `--expect-columns FILE`: a column listed in the file (one per line,

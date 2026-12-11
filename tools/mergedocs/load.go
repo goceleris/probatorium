@@ -94,6 +94,9 @@ func LoadDispatch(role, dir, metaPath string) (*Dispatch, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", role, err)
 	}
+	if err := checkInputTree(dir, run); err != nil {
+		return nil, fmt.Errorf("%s: %w", role, err)
+	}
 	d := &Dispatch{Role: role, Dir: run}
 	d.DocRaw, err = os.ReadFile(filepath.Join(run, "results.json"))
 	if err != nil {

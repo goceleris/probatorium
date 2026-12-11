@@ -30,13 +30,53 @@ func sha256Hex(b []byte) string {
 //	                                   with --twin=separate): `mergedocs install` puts them
 //	                                   next to summary.json in the docs cell
 //	twin-comparison.json, twin-rows.json  with --twin=separate
+//
+// The directory is built beside --out and moved into place by one rename, so a
+// write that fails half way (full disk, a source file that vanished) leaves
+// --out as it was (absent, or the empty directory it was): a results.json
+// without its COMPOSITION.json is never left behind for a publish to pick up.
 func WriteOutput(res *Result, out string) error {
 	if es, err := os.ReadDir(out); err == nil && len(es) > 0 {
 		return fmt.Errorf("--out %s exists and is not empty", out)
 	}
-	if err := os.MkdirAll(out, 0o755); err != nil {
+	out = filepath.Clean(out)
+	parent := filepath.Dir(out)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
+	tmp, err := os.MkdirTemp(parent, ".mergedocs-"+filepath.Base(out)+"-")
+	if err != nil {
+		return err
+	}
+	if err := writeOutputInto(res, tmp); err != nil {
+		_ = os.RemoveAll(tmp) // the composer's own scratch directory, never an input
+		return err
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		_ = os.RemoveAll(tmp)
+		return err
+	}
+	// os.Rename refuses to replace a directory, even an empty one; os.Remove
+	// removes an empty directory only (the check above saw it empty).
+	_, existed := os.Stat(out)
+	if existed == nil {
+		if err := os.Remove(out); err != nil {
+			_ = os.RemoveAll(tmp)
+			return err
+		}
+	}
+	if err := os.Rename(tmp, out); err != nil {
+		_ = os.RemoveAll(tmp)
+		if existed == nil {
+			_ = os.Mkdir(out, 0o755) // give the operator back the empty directory
+		}
+		return err
+	}
+	return nil
+}
+
+// writeOutputInto writes the layout of WriteOutput into out, an existing empty directory.
+func writeOutputInto(res *Result, out string) error {
 	if err := os.WriteFile(filepath.Join(out, "results.json"), res.ResultsJSON, 0o644); err != nil {
 		return err
 	}
