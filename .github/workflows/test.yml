@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.5"
           cache: true
       - name: go test
         run: go test -count=1 -race -timeout=10m ./...
@@ -64,7 +64,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.5"
           cache: true
           cache-dependency-path: servers/${{ matrix.adapter }}/go.sum
       - name: go test
@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.5"
           cache: true
           cache-dependency-path: validation/refapp/internal/debugvars/go.sum
       - name: go test (internal/debugvars)
@@ -115,7 +115,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.5"
           cache: true
       - name: go test -tags mage
         run: go test -count=1 -race -tags mage -timeout=10m ./...
@@ -139,7 +139,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.5"
           cache: true
       - name: go test -race -v, tallied
         run: |
@@ -225,7 +225,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.5"
           cache: true
           cache-dependency-path: |
             go.sum
@@ -303,7 +303,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
@@ -390,6 +390,19 @@ jobs:
       # fine/, a start without one retires a stale one, a cadence out of bounds is refused.
       - name: ansible/tests/test_host_sampler_play.sh
         run: bash ansible/tests/test_host_sampler_play.sh
+      # The release CPU governor (record / set performance / restore / compare; ansible/cpu-power.yml,
+      # ansible/files/cpu_power.py, .github/scripts/cpu-governor.sh): the script against a fake sysfs,
+      # the real playbook on a local connection, the step script end to end against per-host fake
+      # trees, and the mutation check that a restore which skips a CPU, EPP, an idle flag or a limit,
+      # or a compare that ignores a field, is caught.
+      - name: ansible/tests/test_cpu_power.py
+        run: python3 -I ansible/tests/test_cpu_power.py
+      - name: ansible/tests/test_cpu_power_play.sh
+        run: bash ansible/tests/test_cpu_power_play.sh
+      - name: ansible/tests/test_cpu_governor.sh
+        run: bash ansible/tests/test_cpu_governor.sh
+      - name: ansible/tests/test_cpu_power_mutations.py
+        run: python3 -I -B ansible/tests/test_cpu_power_mutations.py
       # The sanctioned OS survey and upgrade (ansible/os-upgrade.yml): the script against a
       # fake host with stub grub/apt/dkms commands, the real Jinja judgement (every refusal) and the
       # whole playbook on local connections, under the cluster's ansible pin.

@@ -3,8 +3,8 @@
 #
 # Installed on ALL THREE hosts and invoked by apccontrol as
 # /etc/apcupsd/{onbattery,offbattery,doshutdown}. Each host handles its own
-# event locally: every host runs apcupsd (msa2-client over USB, the other two
-# as NIS slaves), so all three observe ONBATT independently. That is
+# event locally: every host runs apcupsd as a NIS slave of the MS-03, which
+# holds the UPS's USB cable, so all three observe ONBATT independently. That is
 # deliberate — an SSH fan-out from the master would add a network dependency
 # at exactly the moment the network may be going away.
 #

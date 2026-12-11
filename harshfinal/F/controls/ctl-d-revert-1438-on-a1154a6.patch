@@ -1,0 +1,17 @@
+diff --git a/driver/memcached/state.go b/driver/memcached/state.go
+index 8f4b0f7..6576864 100644
+--- a/driver/memcached/state.go
++++ b/driver/memcached/state.go
+@@ -213,9 +213,9 @@ func putRequest(r *mcRequest) {
+ //
+ // A nil req (the conn was already closed, nothing was enqueued) is a no-op.
+ func releaseRequest(conn *memcachedConn, req *mcRequest, err error) {
+-	if err != nil || conn == nil || conn.closed.Load() {
+-		return
+-	}
++	// POSITIVE CONTROL (FINAL harness, 28 Nov 2026): the #1438 fix reverted: every request goes back to the pool, whatever happened (as before #1438's third commit).
++	_ = conn
++	_ = err
+ 	putRequest(req)
+ }
+ 

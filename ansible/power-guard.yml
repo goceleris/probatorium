@@ -9,10 +9,11 @@
 #   mage PowerGuard          (or)
 #   ansible-playbook -i ansible/inventory.yml ansible/power-guard.yml
 #
-# Assumes apcupsd is already installed and configured: msa2-client owns the
-# UPS over USB and serves NIS on 3551; msr1 and msa2-server are net slaves
-# with HIGHER shutdown thresholds so they power down first and the
-# cable-holder is last. See ops/power/README.md.
+# Assumes apcupsd is already installed and configured: the MS-03 (ms03,
+# 192.168.50.66, not a cluster host) owns the UPS over USB and serves NIS on
+# 3551; all three cluster hosts are net slaves of it with HIGHER shutdown
+# thresholds so they power down first and the cable-holder is last. See
+# ops/power/README.md.
 - name: Install the cluster power-loss guard
   hosts: cluster
   become: true
@@ -127,9 +128,9 @@
         create: false
       failed_when: false
 
-    # Only the UPS master evaluates resume. Running it on all three would
+    # Only one host (the loadgen, msa2-client) evaluates resume. Running it on all three would
     # race three dispatches for the same interrupted run.
-    - name: Install the resume timer and its unit (UPS master only)
+    - name: Install the resume timer and its unit (loadgen only)
       ansible.builtin.copy:
         src: "../ops/power/{{ item }}"
         dest: "/etc/systemd/system/{{ item }}"
@@ -142,7 +143,7 @@
       when: inventory_hostname in groups['loadgen']
       notify: reload systemd
 
-    - name: Enable the resume timer (UPS master only)
+    - name: Enable the resume timer (loadgen only)
       ansible.builtin.systemd:
         name: celeris-power-resume.timer
         enabled: true

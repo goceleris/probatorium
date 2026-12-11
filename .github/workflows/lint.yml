@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.5"
           cache: true
       - name: go vet
         run: go vet ./...
@@ -47,9 +47,12 @@ jobs:
       # gofmt -l prints offending files and emits no output on success.
       # Fail the job if anything appears on stdout — preserves the
       # "any drift breaks the build" invariant the SDD calls out.
+      # harshfinal/F holds the frozen harsh test suite files byte for byte (harshfinal/README.md); one of them is not gofmt-clean and none may be edited.
+      # harshfinal/supp/hmx/k_test.go is that file with the declared hunks of the supplementary run (harshfinal/supp/check.py proves they are the only
+      # difference), so it is not gofmt-clean for the same reason and is left as it is.
       - name: gofmt
         run: |
-          out=$(gofmt -l .)
+          out=$(gofmt -l . | grep -v -e '^harshfinal/F/' -e '^harshfinal/supp/hmx/k_test.go$' || true)
           if [ -n "$out" ]; then
             echo "::error::gofmt found unformatted files:"
             echo "$out"

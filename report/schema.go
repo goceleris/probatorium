@@ -357,7 +357,17 @@ import (
 //     latency_at_slo and rated_mode_p99_at_target_rps are built from the
 //     kept passes exactly as before: nothing published changes value.
 //     Additive; older readers ignore both fields.
-const SchemaVersion = "5.24"
+//   - 5.25 — each rated pass records which wait loadgen used between ticks
+//     (goceleris/loadgen#102). loadgen v1.4.16 adds a choice of wait (spin
+//     or timer, -sched-wait); its default spins only on a large client, so a
+//     pass's latency depends on which wait ran. Adds RatedPassRecord
+//     scheduler_wait ("spin" or "timer") and scheduler_wait_reason ("auto:
+//     ..." with the usable CPUs, quota and GOMAXPROCS loadgen read, or
+//     "forced by the flag"), copied from loadgen's result beside
+//     loadgen_version. Empty for a pass run by a loadgen that predates them
+//     (v1.4.15 and earlier). Nothing is gated and nothing published changes
+//     value. Additive; older readers ignore both fields.
+const SchemaVersion = "5.25"
 
 // SchemaAtLeast reports whether version (a "major.minor" string as
 // emitted in SchemaVersion) is at least want. Malformed input is
@@ -1255,6 +1265,15 @@ type Tier1Summary struct {
 	// run and not only a stall-capture one. Omitted when no refapp pid was
 	// seen. See RefappSched for what it can and cannot say.
 	RefappSched *RefappSched `json:"refapp_sched,omitempty"`
+	// LoadShaping records that the cell's walkers were paced below their
+	// closed-loop rate, and by how much (probatorium#481, celeris#871). Omitted
+	// when nothing was shaped, which is every cell outside the race tier's
+	// adaptive cell. Additive WITHOUT a schema bump, on purpose: the bump would
+	// re-stamp schema_version in every nightly, checkptr, weekend and bench
+	// document, which this change is meant to leave byte-identical; the field's
+	// presence is what tells a shaped cell from an unshaped one, in any 5.24
+	// document. See LoadShaping.
+	LoadShaping *LoadShaping `json:"load_shaping,omitempty"`
 	// ReadyAt is the UTC instant (RFC3339Nano) the refapp announced its
 	// bound address, i.e. the origin of every SlowFire.SinceReadyMs and
 	// of the mod-60 phase histogram the design computes offline.
@@ -1322,6 +1341,25 @@ type EventSpan struct {
 	Count int64      `json:"count"`
 	First EventStamp `json:"first"`
 	Last  EventStamp `json:"last"`
+}
+
+// LoadShaping is the pacing a cell's Markov walkers ran under. It exists so a
+// reader of a race-tier cell can see that its load was shaped, and by how much,
+// without reading the validator's source.
+//
+// Walkers is the whole fleet's count (Config.ConcurrencyFloor applied) and
+// MarkovWalkers the part of it that was paced; both are the counts the cell ran
+// with, so a shaped cell can be compared walker for walker with an unshaped one.
+// MarkovMinPeriodUs is the pacing, in microseconds: the least time between the
+// STARTS of two requests of one Markov walker (open loop: a slow response does
+// not make the next start earlier, and nothing is caught up afterwards). The
+// fleet therefore offers at most MarkovWalkers / MarkovMinPeriodUs requests per
+// microsecond, whatever the response time.
+type LoadShaping struct {
+	Reason            string `json:"reason"`
+	Walkers           int    `json:"walkers"`
+	MarkovWalkers     int    `json:"markov_walkers"`
+	MarkovMinPeriodUs int64  `json:"markov_min_period_us"`
 }
 
 // RefappSched is what the validator read of the refapp's CPU placement.

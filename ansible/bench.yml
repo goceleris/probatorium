@@ -176,11 +176,16 @@
     # --tmpfs world-writable (1777) and postgres refuses to start on a data
     # directory that isn't u=rwx,go= — initdb creates the subdir with correct
     # permissions itself.
+    # The postgres tmpfs is 16g because one column of the full profile can write
+    # several GiB into bench_writes on the faster host, and 4g did not hold it
+    # (probatorium#589). It is a limit, not a reservation. Two guards watch it
+    # per column (files/pg_writes.sh): its use must not pass 80%, and
+    # MemAvailable of the host must not fall under 8 GiB.
     - name: dbservices | resolve fixture-container storage + durability flags
       ansible.builtin.set_fact:
         db_log_caps: "--log-opt max-size=10m --log-opt max-file=1"
         db_pg_store: >-
-          {{ '--tmpfs /var/lib/postgresql/data:rw,size=4g -e PGDATA=/var/lib/postgresql/data/pgdata'
+          {{ '--tmpfs /var/lib/postgresql/data:rw,size=16g -e PGDATA=/var/lib/postgresql/data/pgdata'
              if (bench_db_ephemeral | default(true) | bool) else '' }}
         db_pg_args: >-
           {{ '-c synchronous_commit=off -c fsync=off -c full_page_writes=off'
@@ -203,6 +208,18 @@
           in durable mode' if (bench_db_ephemeral | default(true) | bool)
           else 'DURABLE (on-disk data dirs, pg fsync on) — legacy behaviour,
           writes land on the SUT NVMe' }}
+      when:
+        - inventory_hostname == bench_target
+        - bench_needs_dbservices | default(false) | bool
+
+    - name: dbservices | stage the per-column postgres fixture script
+      # tasks/run_bench_cell.yml runs it before, during and after every column:
+      # it empties bench_writes and watches the data tmpfs and the host memory
+      # (probatorium#589).
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/pg_writes.sh"
+        dest: "{{ bench_root }}/pg_writes.sh"
+        mode: '0755'
       when:
         - inventory_hostname == bench_target
         - bench_needs_dbservices | default(false) | bool
@@ -368,6 +385,8 @@
         # Competitors only ever run on the SUT and each pass has a distinct
         # bench_target, so this stays host-scoped without a filter.
         pkill -f "[c]ompetitors/" 2>/dev/null
+        # A per-column tmpfs sampler left over from an aborted cell.
+        pkill -f "[p]g_writes.sh watch" 2>/dev/null
         pkill -KILL -f "[u]vicorn" 2>/dev/null
         pkill -KILL -f "[g]unicorn" 2>/dev/null
         # Final port-holder sweep: kill EVERY pid still bound to the bench port,

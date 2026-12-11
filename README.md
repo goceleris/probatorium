@@ -459,6 +459,14 @@ host), `python3 -I ansible/tests/test_os_upgrade_judge.py` (the real Jinja judge
 `python3 -I ansible/tests/test_os_upgrade_play.py` (the whole playbook on local connections, Linux only); the last two run
 in the ansible CI job.
 
+### Bare-metal idle cell (celeris#1485)
+
+[`Idle Cell (bare metal)`](.github/workflows/idle-cell-baremetal.yml) measures the idle CPU, wake-ups, instructions and energy of the celeris
+epoll engine, and the first request after an idle gap, on msr1 and msa2-server (one workflow, `tools/idlecell/`; [docs/IDLE-CELL.md](docs/IDLE-CELL.md)
+has the dispatch lines, the stages and their minutes, what the host must offer and the decision rule the reader prints). It is a cluster workflow like the
+tiers: its one `cluster` job holds `matrix-tier-cluster`, behind two `guard -idle` looks that refuse while any other cluster run holds or waits in the
+group, and `mode=guard-probe` shows the refusal without building or queueing anything. Dispatch it only from `main`, and only when the cluster is idle.
+
 ## Bench tier
 
 ### The field
@@ -820,6 +828,7 @@ data, from 0: it is not the cell's run index (a DNF run takes no number), so it 
 | `requests`, `errors`, `connect_errors`, `dial_retries`, `close_aborts` | loadgen's counts. `requests` are successes, `errors` failed requests, `connect_errors` the dial/handshake failures (TCP connect, TLS, WS/SSE upgrade, H1 reconnect dials). In loadgen v1.4.14 each also fails the request and is counted in `errors`, so `connect_errors` sits inside `errors`, give or take a few attempts cut off at phase boundaries (loadgen's own description: counted at the driver, it can differ from the matching `errors` increments by a few); `errors` close to `connect_errors` means the server was unreachable, not misbehaving |
 | `shortfall_requests` | target x duration - requests - errors: the slots of the schedule loadgen did not fill |
 | `p99` (ns), `p50`, `p99_9`, `max`, `duration`, `start`, `end`, `loadgen_version` | the pass's latency, window and loadgen build (`start`/`end` are on the loadgen host's clock, warmup included, the same clock as `load_windows`) |
+| `scheduler_wait`, `scheduler_wait_reason` (schema 5.25) | loadgen's wait between ticks for the pass (`spin` or `timer`) and why it was picked (`auto: ...` or `forced by the flag`); loadgen v1.4.16 and later, empty from an older loadgen. Compare rated passes only between the same `loadgen_version` and `scheduler_wait` |
 | `status` | `ok`: counted in `latency_at_slo` and the headline. `skipped`: the pass ran and produced nothing usable. `not_run`: it never started |
 | `reason`, `detail` | for a pass that is not `ok` (and `interrupted` on a cut-short `ok` one): `loadgen_new` (loadgen would not build), `run_error`, `nil_result`, `zero_requests`, `interrupted` (the run was cancelled: any pass after the cancel, and also an `ok` pass cut short, which loadgen returns as a short, error-free result and which stays `ok` and kept, as it always was, with the measured window in `detail`), `cell_flagged` (the cell's saturation pass was flagged suspect, so no sweep ran), `no_saturation_rate`, `non_positive_target`; and the error text |
 
@@ -954,6 +963,40 @@ What a race run records about itself (schema 5.23, record only, nothing new is g
 - **The race tier runs the host sampler** (`HostSamplerStart` / `HostSamplerStop`, tag
   `race-<run id>`, lifetime fixed at 150m inside the job's 180 minute limit, each step bounded to 5 minutes), as the weekend soak does.
   The bench tier runs it too, with a 1 s fine series by default (tag `bench-<run id>`; [details](#the-host-sampler-beside-a-bench)).
+
+**The race tier shapes the load of ONE cell (no schema bump).** The adaptive cell is sized 2 workers x
+110 walkers so the controller's promotion fires, and under the race detector's slowdown the closed-loop
+walker fleet of the `auth_session_ratelimit` adaptive cell saturated its two engine loops (a fourth
+`SLOW_CLASS` echo, now and then a reset-type counter). With `-race-tier`, in that cell only (both arches),
+each Markov walker now starts a request at most once per `raceAdaptiveMarkovMinPeriod`
+(`cmd/validator/matrix.go`, which carries the derivation): open loop, so the fleet offers at most
+67 walkers / period requests a second whatever the response time, where it had sent about 16.6k when the
+cell saturated. The worker, walker and connection counts are unchanged, no threshold, N or timeout moves,
+and every other cell is closed-loop exactly as before: the other seven refapps' adaptive cells (green at
+full load; they run 77 Markov walkers), every pure engine and every non-race tier. Shaping costs
+race-detector coverage, so another refapp's adaptive cell joins only if a run shows a SLOW or reset-type
+counter in that cell with the loops busy, never pre-emptively. The cell says so: `tier_1.load_shaping` has
+the reason, `walkers`, `markov_walkers` and `markov_min_period_us`, and is omitted everywhere else. The
+field is additive in schema 5.24 and does not bump it, so the documents of every other tier are
+byte-identical to before. Promotion is still gated in every default race run
+(`VALIDATE_GATE_EXPECT_ADAPTIVE_SWITCH`); a shaped cell that misses it says it was shaped, and a shaped cell
+without a `-race` build (`I-RACE`) fails the gate.
+
+**The shaped cell runs 7/4 as long as the others.** Pacing lowers how many requests the cell starts, and a
+stall that shows once in so many requests is then less likely to show, so the cell gets its starts back in
+time: its budget is 7/4 of the equal share of the run (196.875 s instead of 112.5 s at the default `1h`
+over 32 cells, about 167 s of load instead of 82 after the 30 s warm-up). Every other cell keeps the equal
+share, so a default race run is about 85 s longer. The cell records its starts, `tier_1.requests_sent` +
+`tier_1.walker_relogins`. Notes read from these cells say "no stall at the shaped load over N starts", with
+N that sum over the shaped cells read; they say nothing about the unshaped rate.
+
+The period is derived, not picked: the controller refuses to promote on a tick whose bytes per request are
+at or above 8192, which sets a floor on the engine's request rate while a healthy 64 KiB echo runs, and the
+period is the longest one whose fleet ceiling stays 15% above that floor (and clearly below the rate that
+saturated). `go run ./tools/raceshape repin <celeris commit>` re-derives both at another celeris commit and
+moves the celeris pin of the refapps to it in one step; it stops, changing nothing, if the controller there
+no longer matches what the derivation assumes. `go run ./tools/raceshape check` verifies the repository
+agrees with its pin.
 
 The two streaming slices are **routed**. Once per cell, the tier probes `/ws` and `/events` with the
 exact request its walker sends, and skips the slice when the reference app answers 404; only

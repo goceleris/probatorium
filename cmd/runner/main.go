@@ -69,6 +69,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -746,6 +747,17 @@ func run(cfg Config) error {
 		fmt.Fprintf(os.Stderr, "[%d/%d] run=%d scenario=%s server=%s\n",
 			i+1, len(schedule), cell.RunIdx, cell.Scenario.Name(), cell.Server.Name())
 
+		// Services this process started (-services local): the cell that
+		// writes bench_writes starts from an empty table. On the cluster
+		// (-services none) handles is nil and ansible does it per column.
+		if rerr := resetWritesBefore(rootCtx, handles, cell.Scenario.Name()); rerr != nil {
+			msg := "pg-tmpfs-guard: bench_writes was not emptied before this cell: " + rerr.Error()
+			fmt.Fprintf(os.Stderr, "  %s\n", msg)
+			writeSkippedCellFile(cfg, cell, msg)
+			sink.recordRun(cell, cellOutcome{Status: report.CellDNF, ErrorMsg: msg}, cfg.RatedMode)
+			continue
+		}
+
 		res, cerr := executeCell(rootCtx, cfg, cell)
 		// recordRun keeps per-run statuses (schema v5.4) so a later OK
 		// run can never erase this run's evidence; suspect outcomes keep
@@ -804,6 +816,20 @@ func run(cfg Config) error {
 		time.Since(manifestStart).Round(time.Millisecond),
 		cfg.Out)
 	return firstErr
+}
+
+// writeResetter is what resetWritesBefore needs of *services.Handles.
+type writeResetter interface {
+	ResetWrites(ctx context.Context) error
+}
+
+// resetWritesBefore empties the write table before a cell of a scenario that
+// writes it, and does nothing for any other scenario.
+func resetWritesBefore(ctx context.Context, w writeResetter, scenario string) error {
+	if scenario != scenarios.DriverPGWrite {
+		return nil
+	}
+	return w.ResetWrites(ctx)
 }
 
 // cellOutcome bundles the artefacts of one cell run for the orchestrator.
@@ -1764,6 +1790,31 @@ func runRatedSweep(parent context.Context, cfg Config, base loadgen.Config, satu
 	return sw
 }
 
+// loadgenSchedulerWait reads loadgen's Result.SchedulerWait and
+// SchedulerWaitReason (scheduler_wait, scheduler_wait_reason: the rated wait
+// between ticks and why, loadgen v1.4.16 and later) by field name, so the
+// runner still builds against a loadgen that has neither (v1.4.15: both read
+// empty). Once go.mod pins v1.4.16 or later this can be a plain field copy.
+func loadgenSchedulerWait(res any) (wait, reason string) {
+	v := reflect.ValueOf(res)
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return "", ""
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return "", ""
+	}
+	field := func(name string) string {
+		if f := v.FieldByName(name); f.IsValid() && f.Kind() == reflect.String {
+			return f.String()
+		}
+		return ""
+	}
+	return field("SchedulerWait"), field("SchedulerWaitReason")
+}
+
 // newRatedPassRecord turns what loadgen returned for one rated pass into its
 // record. A pass is kept (status ok) exactly when loadgen returned no error and
 // a result with requests: the condition under which the runner has always kept
@@ -1787,6 +1838,7 @@ func newRatedPassRecord(frac, target float64, window time.Duration, res *loadgen
 		rec.ShortfallRequests = int64(math.Round(target*d.Seconds())) - res.Requests - res.Errors
 		rec.P50, rec.P999, rec.Max = res.Latency.P50, res.Latency.P999, res.Latency.Max
 		rec.LoadgenVersion = res.LoadgenVersion
+		rec.SchedulerWait, rec.SchedulerWaitReason = loadgenSchedulerWait(res)
 	}
 	switch {
 	case runErr != nil:

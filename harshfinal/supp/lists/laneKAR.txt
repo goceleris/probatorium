@@ -1,0 +1,4 @@
+kimm-after-redis-bare norace TestKRedis HM_DRIVER=k-redis HM_MODE=bare HM_ADDR=hm-redis:6379 HM_KIND=get,set,incr,pipeline,tx,mget-big,hgetall-big HM_ITERS=40 HM_KAFTER=1 HM_KAFTER_MODE=recorded HM_CALLS=1 HM_SECS=1 HM_KAFTER_IMMEDIATE=1
+kimm-after-redis-unstarted norace TestKRedis HM_DRIVER=k-redis HM_MODE=unstarted HM_ADDR=hm-redis:6379 HM_KIND=get,set,incr,pipeline,tx,mget-big,hgetall-big HM_ITERS=40 HM_KAFTER=1 HM_KAFTER_MODE=recorded HM_CALLS=1 HM_SECS=1 HM_KAFTER_IMMEDIATE=1
+kimm-after-redis-std norace TestKRedis HM_DRIVER=k-redis HM_MODE=std HM_ADDR=hm-redis:6379 HM_KIND=get,set,incr,pipeline,tx,mget-big,hgetall-big HM_ITERS=40 HM_KAFTER=1 HM_KAFTER_MODE=recorded HM_CALLS=1 HM_SECS=1 HM_KAFTER_IMMEDIATE=1
+kimm-after-redis-epoll norace TestKRedis HM_DRIVER=k-redis HM_MODE=epoll HM_ADDR=hm-redis:6379 HM_KIND=get,set,incr,pipeline,tx,mget-big,hgetall-big HM_ITERS=40 HM_KAFTER=1 HM_KAFTER_MODE=recorded HM_CALLS=1 HM_SECS=1 HM_KAFTER_IMMEDIATE=1
