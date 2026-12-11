@@ -21,7 +21,7 @@ var netsNames = regexp.MustCompile(`SAMPLER_FINE_NETS|sampler_nets|sampler_fine_
 // TestSamplerNetsEveryWorkflowIsListed until it is placed here.
 var workflowTiers = map[string]string{
 	"benchmark-tier.yml":              "benchmark (the only one with the input)",
-	"matrix-pr-tier.yml":              "screen / PR tier",
+	"matrix-pr-tier.yml":              "PR tier (the screen runs are benchmark-tier dispatches)",
 	"matrix-nightly-tier.yml":         "nightly",
 	"matrix-checkptr-tier.yml":        "checkptr",
 	"matrix-race-tier.yml":            "race",
