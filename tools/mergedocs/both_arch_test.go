@@ -1,0 +1,215 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The composer takes the two halves of ONE architecture from two BENCH_TARGET=both
+// dispatches (the plan of the overlap re-validation: half 1 = celeris + twin +
+// anchors, half 2 = the other frameworks, both under arch_exclusive=heavy). A
+// both-arch dispatch writes one document per arch, so the tool runs once per arch
+// with --arch. These tests pin what is accepted and what is still refused.
+
+// TestBothArchHeavyHalvesCompose: heavy and heavy, each half the document of one
+// arch of its dispatch, composes under a passed verdict, for both architectures;
+// nothing of the other arch's host reaches the composition, the composed
+// document's arch_exclusion is the sum of the two halves, and the composition
+// says which policy and which verdict it was composed under.
+func TestBothArchHeavyHalvesCompose(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Run(arch, func(t *testing.T) {
+			f := newFixture()
+			f.makeBoth(arch, "heavy")
+			res, err := f.compose(t)
+			if err != nil {
+				t.Fatalf("heavy/heavy both-arch halves must compose: %v", err)
+			}
+			ae := res.Doc.Environment.ArchExclusion
+			if ae == nil || ae.Policy != "heavy" || ae.Checked != 124 || ae.PeerChecked != 124 || ae.HeavyLightOverlaps != 189 ||
+				ae.Violations != 0 || ae.MissingTimestamps != 0 || ae.LockWaitSeconds != 601.75 {
+				t.Errorf("composed arch_exclusion = %+v, want the two halves added (checked 63+61, heavy_light 102+87, lock wait 321.5+280.25)", ae)
+			}
+			if c := f.C.Environment.ArchExclusion; c.Checked != 63 {
+				t.Errorf("composing changed the candidate's own record: %+v", c)
+			}
+			rec := res.Comp.ArchExclusion
+			if rec == nil || rec.Policy != "heavy" || rec.Verdict == nil || !reflect.DeepEqual(rec.Verdict.ValidationRuns, []string{"39600000001", "39600000002"}) ||
+				rec.Verdict.CriteriaSHA256 != "76c14e3e28b4531b22b4e2ce34576d31eeb894f3dace9eb659078c827f6b6e21" {
+				t.Errorf("composition arch_exclusion = %+v", rec)
+			}
+			if got := res.Comp.Public().ArchExclusion; got != rec {
+				t.Errorf("the published composition does not carry the arch policy: %+v", got)
+			}
+			// the other arch's host: no bench dir, no raw file in the output.
+			out := filepath.Join(t.TempDir(), "out")
+			if err := WriteOutput(res, out); err != nil {
+				t.Fatal(err)
+			}
+			host, other := archSUTHost[arch], archSUTHost["arm64"]
+			if arch == "arm64" {
+				other = archSUTHost["amd64"]
+			}
+			var seen []string
+			must(t, filepath.Walk(out, func(p string, info os.FileInfo, err error) error {
+				if err == nil {
+					seen = append(seen, strings.TrimPrefix(p, out))
+				}
+				return err
+			}))
+			sort.Strings(seen)
+			all := strings.Join(seen, "\n")
+			if strings.Contains(all, "-bench-"+other) || strings.Contains(all, "foreign") || strings.Contains(all, other+".json") {
+				t.Errorf("the other arch's host %s reached the composition:\n%s", other, all)
+			}
+			if !strings.Contains(all, "-bench-"+host) || !strings.Contains(all, "d1-"+host+".json") || !strings.Contains(all, "d2-"+host+".json") {
+				t.Errorf("this arch's host %s is missing from the composition:\n%s", host, all)
+			}
+			if res.Comp.Dispatches["candidate"].SUTHost != host {
+				t.Errorf("SUT host = %q, want %q", res.Comp.Dispatches["candidate"].SUTHost, host)
+			}
+		})
+	}
+}
+
+// TestBothArchAllHalvesCompose: policy all needs no verdict.
+func TestBothArchAllHalvesCompose(t *testing.T) {
+	f := newFixture()
+	f.makeBoth("amd64", "all")
+	res, err := f.compose(t)
+	if err != nil {
+		t.Fatalf("all/all both-arch halves must compose without a verdict: %v", err)
+	}
+	if rec := res.Comp.ArchExclusion; rec == nil || rec.Policy != "all" || rec.Verdict != nil {
+		t.Errorf("composition arch_exclusion = %+v, want policy all and no verdict", rec)
+	}
+}
+
+// TestSingleArchDispatchesAreUnchanged: documents with no arch_exclusion (a
+// single-arch dispatch has none) compose as before and the composition has no
+// arch_exclusion record.
+func TestSingleArchDispatchesAreUnchanged(t *testing.T) {
+	res, err := newFixture().compose(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Comp.ArchExclusion != nil || res.Doc.Environment.ArchExclusion != nil {
+		t.Error("a single-arch composition grew an arch_exclusion")
+	}
+	b, _ := json.Marshal(res.Comp.Public())
+	if strings.Contains(string(b), "arch_exclusion") {
+		t.Errorf("the published composition of a single-arch run mentions arch_exclusion: %s", b)
+	}
+}
+
+// TestMixedPoliciesAreRefused: the policy of the two halves must be the same.
+func TestMixedPoliciesAreRefused(t *testing.T) {
+	for _, c := range [][2]string{{"heavy", "all"}, {"all", "heavy"}, {"heavy", "off"}, {"off", "heavy"}, {"all", "off"}} {
+		f := newFixture()
+		f.makeBoth("amd64", c[0])
+		f.P.Environment.ArchExclusion.Policy = c[1]
+		f.Opt.OverlapVerdict = mustVerdict("passed", t0.Add(-48*time.Hour)) // a verdict is not what refuses a mixed pair
+		_, err := f.compose(t)
+		var re *RefusalError
+		if !errors.As(err, &re) || !contains(re.IDs(), "R11") {
+			t.Errorf("%s/%s: want R11, got %v", c[0], c[1], err)
+		}
+	}
+	// one half with the verdict and one without.
+	f := newFixture()
+	f.makeBoth("amd64", "heavy")
+	f.P.Environment.ArchExclusion = nil
+	_, err := f.compose(t)
+	var re *RefusalError
+	if !errors.As(err, &re) || !reflect.DeepEqual(re.IDs(), []string{"R11", "R23"}) {
+		t.Errorf("a half with no arch_exclusion: %v", err)
+	}
+}
+
+// TestBothArchNeedsTheArchFlagAndItsFiles: a both-arch run directory has no
+// results.json; without --arch the tool cannot read it, and --arch on a
+// single-arch directory finds nothing. Neither falls back to the other layout.
+func TestBothArchNeedsTheArchFlagAndItsFiles(t *testing.T) {
+	f := newFixture()
+	f.makeBoth("amd64", "heavy")
+	root := t.TempDir()
+	cr := writeDispatchArch(t, filepath.Join(root, "c"), f.C, f.CTS, f.CMeta, f.CBench, "amd64")
+	if _, err := LoadDispatch("candidate", cr, ""); err == nil || !strings.Contains(err.Error(), "no results.json") {
+		t.Errorf("both-arch directory without --arch: %v", err)
+	}
+	if _, err := LoadDispatchArch("candidate", cr, "", "arm64"); err == nil || !strings.Contains(err.Error(), "results-arm64.json") {
+		t.Errorf("--arch arm64 on a directory with only the amd64 document: %v", err)
+	}
+	if _, err := LoadDispatchArch("candidate", cr, "", "sparc"); err == nil || !strings.Contains(err.Error(), "--arch") {
+		t.Errorf("--arch sparc: %v", err)
+	}
+	single := writeDispatch(t, filepath.Join(root, "s"), newFixture().C, newFixture().CTS, nil, "20261122T060000-bench-msa2-server")
+	if _, err := LoadDispatchArch("candidate", single, "", "amd64"); err == nil {
+		t.Error("--arch amd64 on a single-arch directory must not fall back to results.json")
+	}
+	if d, err := LoadDispatchArch("candidate", cr, "", "x86_64"); err != nil || d.Arch != "amd64" {
+		t.Errorf("x86_64 is amd64: %v %v", d, err)
+	}
+}
+
+// TestCLIHeavyBothArch drives the command: --arch and --overlap-verdict.
+func TestCLIHeavyBothArch(t *testing.T) {
+	f := newFixture()
+	f.makeBoth("arm64", "heavy")
+	f.Opt.OverlapVerdict = nil
+	root := t.TempDir()
+	cdir, pdir := filepath.Join(root, "c"), filepath.Join(root, "p")
+	cr := writeDispatchArch(t, cdir, f.C, f.CTS, f.CMeta, f.CBench, "arm64")
+	pr := writeDispatchArch(t, pdir, f.P, f.PTS, f.PMeta, f.PBench, "arm64")
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	must(t, err)
+	defer devnull.Close()
+	verdict := func(name, body string) string {
+		p := filepath.Join(root, name)
+		must(t, os.WriteFile(p, []byte(body), 0o644))
+		return p
+	}
+	good := "verdict=passed\nvalidation_runs=1,2\ncriteria_sha256=76c14e3e28b4531b22b4e2ce34576d31eeb894f3dace9eb659078c827f6b6e21\nvalidation_finished_at=2026-11-20T00:00:00Z\n"
+	args := func(out string, extra ...string) []string {
+		return append([]string{"--candidate", cr, "--peers", pr, "--out", out, "--date", "20261122", "--arch", "arm64",
+			"--meta-candidate", filepath.Join(cdir, "meta.txt"), "--meta-peers", filepath.Join(pdir, "meta.txt")}, extra...)
+	}
+	for name, c := range map[string]struct {
+		extra []string
+		rc    int
+	}{
+		"no --overlap-verdict":        {nil, 2},
+		"verdict file does not exist": {[]string{"--overlap-verdict", filepath.Join(root, "absent.env")}, 2},
+		"verdict failed":              {[]string{"--overlap-verdict", verdict("failed.env", strings.Replace(good, "passed", "failed", 1))}, 2},
+		"verdict malformed":           {[]string{"--overlap-verdict", verdict("bad.env", "verdict=passed\n")}, 2},
+		"verdict passed":              {[]string{"--overlap-verdict", verdict("ok.env", good)}, 0},
+	} {
+		out := filepath.Join(t.TempDir(), "out")
+		if rc := run(args(out, c.extra...), devnull, devnull); rc != c.rc {
+			t.Errorf("%s: exit %d, want %d", name, rc, c.rc)
+		}
+		if _, err := os.Stat(out); (err == nil) != (c.rc == 0) {
+			t.Errorf("%s: output exists = %v, want %v", name, err == nil, c.rc == 0)
+		}
+	}
+	// the written composition says the policy and the verdict.
+	out := filepath.Join(t.TempDir(), "out")
+	if rc := run(args(out, "--overlap-verdict", verdict("ok2.env", good)), devnull, devnull); rc != 0 {
+		t.Fatalf("exit %d", rc)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "publish-extras", "composition.json"))
+	must(t, err)
+	var pc PublicComposition
+	must(t, json.Unmarshal(b, &pc))
+	if pc.Arch != "arm64" || pc.ArchExclusion == nil || pc.ArchExclusion.Policy != "heavy" || pc.ArchExclusion.CellOrder != "reverse" ||
+		pc.ArchExclusion.Verdict == nil || pc.ArchExclusion.Verdict.ValidationFinishedAt != "2026-11-20T00:00:00Z" {
+		t.Errorf("published composition: %s", b)
+	}
+}

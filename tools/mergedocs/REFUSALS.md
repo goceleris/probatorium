@@ -9,7 +9,11 @@ Every item has a stable ID, one mutation test in `refusals_test.go`
 A refusal prints `REFUSE Rn: ...` on stderr for every violated item (all of
 them, not only the first), writes nothing, and exits with status 2. There is
 no override flag for any item. Composition is "A = candidate + twin
-dispatch, B = frameworks dispatch, both of ONE architecture".
+dispatch, B = frameworks dispatch, both of ONE architecture". A dispatch of
+`target=both` holds one document per architecture (`results-<arch>.json`);
+`--arch amd64|arm64` reads that architecture's document, sidecar, SUT host
+directory and raw file from each of the two dispatches, and the other
+architecture is composed by a second run of the tool.
 
 General rule (R19): a value that is missing on EITHER side is a refusal, never
 "equal". Empty == empty never passes a check.
@@ -259,10 +263,14 @@ recorded in COMPOSITION.json.
 
 ## R11 environment
 `environment` differs in `fabric`, `fabric_line_rate_bits_per_sec`,
-`loadgen_host`, `sut_env`, `kernel_sysctls_applied`, `arch_exclusion` or the
-configuration of `nic_irq_placement` (host, interface, vector, binding, cpu).
-The kernel readbacks (`irqs`, `at_end`, `changed`, `verified`) are not compared:
-they are measurements, not configuration.
+`loadgen_host`, `sut_env`, `kernel_sysctls_applied`, the configuration of
+`arch_exclusion` (`policy`, `peer_arch`, `cell_order`: a document with the
+record and one without differ too) or the configuration of `nic_irq_placement`
+(host, interface, vector, binding, cpu).
+The kernel readbacks (`irqs`, `at_end`, `changed`, `verified`) and the counters
+of `arch_exclusion` (windows checked, overlaps, lock wait) are not compared:
+they are measurements of one dispatch, not configuration; R23 reads each
+document's own.
 
 ## R12 run identity and date
 One published cell is ONE document under ONE date (the docs build silently
@@ -343,3 +351,20 @@ Only with `--expect-columns FILE`: a column listed in the file (one per line,
 ## R22 composed input
 An input directory already carries a COMPOSITION.json (composing a composed
 output would hide the drift anchors of the first composition).
+
+## R23 arch exclusion verdict
+A document of a both-arch dispatch (`--arch`) carries no
+`environment.arch_exclusion`; or the verdict of a document is not clean
+(`report.ArchExclusion.Problem`: an overlapping window pair, a window without a
+usable time, no window of either arch compared, or policy `off`); or a document
+is of the client-lock policy `heavy` and no recorded overlap validation verdict
+(`--overlap-verdict FILE`, docs/arch-exclusion-heavy-verdict.env of probatorium,
+parsed by `report.ParseOverlapVerdict`) is given, does not parse, does not say
+`passed`, or the document started before the validation ended
+(`validation_finished_at`). A document of policy `all` needs no verdict. Under
+a verdict that passed, two heavy documents compose: R11 requires the same
+policy in both (heavy and all, or heavy and off, refuse), the composed
+`environment.arch_exclusion` holds the counters of the two halves added, and
+COMPOSITION.json and the published composition.json record the policy and the
+verdict (`arch_exclusion.overlap_verdict`: validation runs, criteria sha256,
+finish time).
