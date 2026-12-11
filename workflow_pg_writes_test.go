@@ -580,7 +580,8 @@ func TestCleanupStopsAStaleSamplerByItsPidFileOnly(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		// Only kill here: wait() below owns the one Wait on this command.
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
 		return cmd
 	}
 	waitFile := func(p string) {
