@@ -1,5 +1,5 @@
-github.com/goceleris/celeris v1.5.12-0.20261211193834-3f257b636446 h1:e/kqnrz0dZea+GHKUimsh/PmMUKjnbvfUF6bS4yeAAk=
-github.com/goceleris/celeris v1.5.12-0.20261211193834-3f257b636446/go.mod h1:zWbjKI/xOx4uzRUBGGVmr5CTaLG9QgxACrnqRZzj6lU=
+github.com/goceleris/celeris v1.5.12-0.20261211213526-fc7144aa4b3d h1:SgBLRzjnaq3BFrYiMYMQ3xd9dGAIW/n4ZKg27n9gAzo=
+github.com/goceleris/celeris v1.5.12-0.20261211213526-fc7144aa4b3d/go.mod h1:zWbjKI/xOx4uzRUBGGVmr5CTaLG9QgxACrnqRZzj6lU=
 golang.org/x/net v0.64.0 h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=
 golang.org/x/net v0.64.0/go.mod h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=
 golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=

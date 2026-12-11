@@ -36,10 +36,10 @@ type LCArm struct{ Dir, Pin string }
 // LCArms maps an arm to its module and pin.
 var LCArms = map[string]LCArm{
 	"main":  {Dir: "servers/celeris_lcmain", Pin: "v1.5.12-0.20261211174434-b5f791d99ef5"},
-	"held":  {Dir: "servers/celeris_lcheld", Pin: "v1.5.12-0.20261211193834-c36666172969"},
-	"cand":  {Dir: "servers/celeris_lccand", Pin: "v1.5.12-0.20261211193654-0040789de6f4"},
-	"ctlka": {Dir: "servers/celeris_lcctlka", Pin: "v1.5.12-0.20261211193834-3f257b636446"},
-	"ctlsc": {Dir: "servers/celeris_lcctlsc", Pin: "v1.5.12-0.20261211193834-08dd611d24f3"},
+	"held":  {Dir: "servers/celeris_lcheld", Pin: "v1.5.12-0.20261211213526-d5c8d8013995"},
+	"cand":  {Dir: "servers/celeris_lccand", Pin: "v1.5.12-0.20261211205108-11bf5257f852"},
+	"ctlka": {Dir: "servers/celeris_lcctlka", Pin: "v1.5.12-0.20261211213526-fc7144aa4b3d"},
+	"ctlsc": {Dir: "servers/celeris_lcctlsc", Pin: "v1.5.12-0.20261211213526-c8ef7e1a4dc1"},
 }
 
 // LCKind is one queue kind.
