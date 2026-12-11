@@ -122,7 +122,7 @@ func TestBenchmarkTierSamplerNetsIsOptInAndOffByDefault(t *testing.T) {
 func TestSamplerNetsOnlyTheSamplerPlumbingMentionsIt(t *testing.T) {
 	allowed := map[string]bool{
 		"mage_sampler.go": true, "mage_sampler_test.go": true, "sampler_nets_off_test.go": true,
-		"ansible/host-sampler.yml": true, ".github/workflows/benchmark-tier.yml": true,
+		"ansible/host-sampler.yml": true, "ansible/tests/test_host_sampler_play.sh": true, ".github/workflows/benchmark-tier.yml": true,
 		"ops/host-sampler/celeris-host-sampler-fine": true, "ops/host-sampler/test_fine_sampler.py": true,
 	}
 	var stray []string
