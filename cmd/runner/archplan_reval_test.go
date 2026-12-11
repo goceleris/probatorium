@@ -13,6 +13,7 @@ import (
 	"github.com/goceleris/probatorium/budget"
 	"github.com/goceleris/probatorium/interleave"
 	"github.com/goceleris/probatorium/scenarios"
+	"github.com/goceleris/probatorium/servers"
 )
 
 // The overlap re-validation lane (CUT/OVERLAP-REVAL-20261211). This is the
@@ -25,9 +26,10 @@ import (
 // merge.
 
 type revalScope struct {
-	competitors []string
+	competitors []string // nil = every column (competitors=all)
 	cells       []string
-	rated       []string
+	rated       []string // nil = the budget model's rated cells (the workflow's default)
+	baseline    bool
 }
 
 func readRevalScope(t *testing.T, file string) revalScope {
@@ -38,9 +40,10 @@ func readRevalScope(t *testing.T, file string) revalScope {
 	}
 	defer f.Close()
 	kv := map[string]string{}
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	scan := bufio.NewScanner(f)
+	scan.Buffer(make([]byte, 1<<20), 1<<20)
+	for scan.Scan() {
+		line := strings.TrimSpace(scan.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -50,51 +53,77 @@ func readRevalScope(t *testing.T, file string) revalScope {
 		}
 		kv[k] = v
 	}
-	for _, k := range []string{"COMPETITORS", "CELLS", "RATED_CELLS"} {
+	for _, k := range []string{"COMPETITORS", "CELLS"} {
 		if kv[k] == "" {
 			t.Fatalf("SCOPE has no %s", k)
 		}
 	}
-	return revalScope{
-		competitors: strings.Split(kv["COMPETITORS"], ","),
-		cells:       strings.Split(kv["CELLS"], ","),
-		rated:       strings.Split(kv["RATED_CELLS"], ","),
+	sc := revalScope{cells: strings.Split(kv["CELLS"], ","), baseline: kv["BASELINE"] == "true"}
+	if kv["COMPETITORS"] != "all" {
+		sc.competitors = strings.Split(kv["COMPETITORS"], ",")
 	}
+	if kv["RATED_CELLS"] != "" {
+		sc.rated = strings.Split(kv["RATED_CELLS"], ",")
+	}
+	return sc
 }
 
+// globAny is the runner's cells filter: a cell is in when some plain glob matches and no '!' glob does.
 func globAny(globs []string, id string) bool {
+	in := false
 	for _, g := range globs {
-		if ok, _ := path.Match(g, id); ok {
-			return true
+		if neg, ok := strings.CutPrefix(g, "!"); ok {
+			if m, _ := path.Match(neg, id); m {
+				return false
+			}
+			continue
+		}
+		if m, _ := path.Match(g, id); m {
+			in = true
 		}
 	}
-	return false
+	return in
 }
 
 func TestRevalScopeGate(t *testing.T) {
-	file := os.Getenv("REVAL_SCOPE")
-	if file == "" {
+	files := os.Getenv("REVAL_SCOPE")
+	if files == "" {
 		t.Skip("REVAL_SCOPE not set")
 	}
+	for _, f := range strings.Split(files, ",") {
+		t.Run(path.Base(f), func(t *testing.T) { revalScope1(t, f) })
+	}
+}
+
+func revalScope1(t *testing.T, file string) {
+	name := path.Base(file)
 	sc := readRevalScope(t, file)
+	if sc.baseline {
+		t.Setenv(servers.BaselineEnvVar, "1")
+	}
 	p := budget.Full()
-	cfg, err := ParseArgs([]string{"-rated", "-rated-duration", p.RatedDuration.String(), "-rated-cells", strings.Join(sc.rated, ",")}, io.Discard)
+	ratedGlob := budget.RatedGlob(p)
+	if sc.rated != nil {
+		ratedGlob = strings.Join(sc.rated, ",")
+	}
+	cfg, err := ParseArgs([]string{"-rated", "-rated-duration", p.RatedDuration.String(), "-rated-cells", ratedGlob}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cols := map[string]*interleave.PlanColumn{}
+	var order []string // registry order of the columns, as the runner walks them
 	perRow := map[string]map[string]bool{}
-	ratedCells := 0
-	cellsN := 0
+	ratedCells, cellsN := 0, 0
 	for _, id := range realizedGrid(t) {
 		scn, srv, _ := strings.Cut(id, "/")
-		if !slices.Contains(sc.competitors, srv) || !globAny(sc.cells, id) {
+		if (sc.competitors != nil && !slices.Contains(sc.competitors, srv)) || !globAny(sc.cells, id) {
 			continue
 		}
 		c := cols[srv]
 		if c == nil {
 			c = &interleave.PlanColumn{Name: srv}
 			cols[srv] = c
+			order = append(order, srv)
 		}
 		d := p.Warmup + p.Duration + budget.PerCellOverhead
 		var rated time.Duration
@@ -111,52 +140,47 @@ func TestRevalScopeGate(t *testing.T) {
 		c.Cells = append(c.Cells, interleave.PlanCell{Scenario: scn, Heavy: scenarios.ClientLoadOf(scn) == scenarios.LoadHeavy, Dur: d, Rated: rated})
 	}
 	var plan []interleave.PlanColumn
-	for _, n := range sc.competitors {
-		if c := cols[n]; c != nil {
-			plan = append(plan, *c)
-		}
+	for _, n := range order {
+		plan = append(plan, *cols[n])
 	}
-	t.Logf("GATE-SCOPE columns=%d cells_per_arch=%d rated_cells_per_arch=%d", len(plan), cellsN, ratedCells)
+	if len(plan) == 0 {
+		t.Fatal("no column realized")
+	}
+	t.Logf("GATE-SCOPE %s columns=%d cells_per_arch=%d rated_cells_per_arch=%d baseline=%v", name, len(plan), cellsN, ratedCells, sc.baseline)
 	var rows []string
 	for r := range perRow {
 		rows = append(rows, r)
 	}
 	slices.Sort(rows)
 	for _, r := range rows {
+		if len(rows) > 12 {
+			break // the real grid has ~60 rows: GATE-EXPOSURE lines carry the counts
+		}
 		var have []string
-		for _, n := range sc.competitors {
+		for _, n := range order {
 			if perRow[r][n] {
 				have = append(have, n)
 			}
 		}
-		t.Logf("GATE-ROW %-22s class=%-5s columns=%d: %s", r, scenarios.ClientLoadOf(r), len(have), strings.Join(have, " "))
+		t.Logf("GATE-ROW %s %-22s class=%-5s columns=%d: %s", name, r, scenarios.ClientLoadOf(r), len(have), strings.Join(have, " "))
 	}
-	if len(plan) == 0 {
-		t.Fatal("no column realized")
-	}
-	const passes, passDur = 4, 50 * time.Second
 	one := interleave.SimulateArchPlan(interleave.ArchPlan{Columns: plan}, interleave.ArchPlan{}, interleave.PlanParams{Policy: interleave.LockOff, Cooldown: 5 * time.Second})
-	t.Logf("GATE-HOURS one arch alone (target=msa2-server): %.2f h", one.Makespan.Hours())
+	t.Logf("GATE-HOURS %s one arch alone: %.2f h", name, one.Makespan.Hours())
 	for _, pc := range []struct {
-		name   string
+		label  string
 		policy interleave.LockPolicy
-	}{
-		{"A heavy lock, arm64 cells reversed", interleave.LockHeavy},
-		{"B all lock, arm64 cells reversed", interleave.LockAll},
-	} {
+	}{{"heavy", interleave.LockHeavy}, {"all", interleave.LockAll}} {
 		r := interleave.SimulateArchPlan(interleave.ArchPlan{Columns: plan}, interleave.ArchPlan{Columns: plan, ReverseCells: true},
 			interleave.PlanParams{Policy: pc.policy, Cooldown: 5 * time.Second})
-		alone, heavy, light := r.RatedPassSharing(passes, passDur)
 		hh, hl, ll := r.Overlaps()
-		t.Logf("GATE-HOURS %-38s makespan %5.2f h (%.3f of one arch); rated passes alone %d, under peer light %d, under peer heavy %d; overlaps hh %d hl %d ll %d",
-			pc.name, r.Makespan.Hours(), float64(r.Makespan)/float64(one.Makespan), alone, light, heavy, hh, hl, ll)
+		t.Logf("GATE-HOURS %s policy=%s makespan %.2f h (%.3f of one arch); overlaps hh %d hl %d ll %d", name, pc.label, r.Makespan.Hours(), float64(r.Makespan)/float64(one.Makespan), hh, hl, ll)
 		if hh != 0 {
-			t.Errorf("%s: %d heavy+heavy overlaps", pc.name, hh)
+			t.Errorf("%s %s: %d heavy+heavy overlaps", name, pc.label, hh)
 		}
 		if pc.policy != interleave.LockHeavy {
 			continue
 		}
-		pooled := [2]int{}
+		// per arch and per heavy row: the cells with at least a quarter of their saturation window under a peer light cell (P6's "shared")
 		for _, row := range rows {
 			if scenarios.ClientLoadOf(row) != scenarios.LoadHeavy {
 				continue
@@ -187,16 +211,7 @@ func TestRevalScopeGate(t *testing.T) {
 					}
 				}
 			}
-			pooled[0] += shared[0]
-			pooled[1] += shared[1]
-			verdict := func(n int) string {
-				if n >= 3 {
-					return "ok"
-				}
-				return "INCONCLUSIVE"
-			}
-			t.Logf("GATE-SHARED %-18s x86 %d of %d (%s)  arm64 %d of %d (%s)", row, shared[0], total[0], verdict(shared[0]), shared[1], total[1], verdict(shared[1]))
+			t.Logf("GATE-EXPOSURE %s %-22s x86 %d of %d arm64 %d of %d", name, row, shared[0], total[0], shared[1], total[1])
 		}
-		t.Logf("GATE-SHARED pooled over the heavy rows: x86 %d, arm64 %d (P6 needs >= 3 per arch)", pooled[0], pooled[1])
 	}
 }
