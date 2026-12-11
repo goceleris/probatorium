@@ -60,6 +60,33 @@
 #           tick of u = user+nice+system, i = irq, s = softirq, st = steal (all
 #           in USER_HZ ticks, 1/100 s), rx = NET_RX softirq runs, kd = ms the
 #           ksoftirqd/N thread ran. A CPU that is not listed did nothing.
+#   n:<if>  (only on a host with a bond, see THE BOND MEMBERS below) one token per
+#           tracked interface, written only when one of its counters moved:
+#           n:<if>=<rx_bytes>,<rx_packets>,<rx_drop>,<tx_bytes>,<tx_packets>,<tx_drop>
+#           deltas over the tick of /proc/net/dev (wire bytes of the interface,
+#           the same counters ip -s shows). An interface that is not listed moved nothing.
+#
+# THE BOND MEMBERS (added for the arch-overlap re-validation; read only, like the rest)
+#
+#   ONLY with SAMPLER_FINE_NETS=bond (OFF by default: unset, empty and off all mean no bond
+#   file is read and the files are byte for byte what they were) every bond of /proc/net/bonding is
+#   read once at the start and once at the end (plain reads of /proc, no
+#   subprocess): its mode, transmit hash policy, MII status and, per slave, the
+#   speed, the MII status and the aggregator id. The slaves and the bond masters are
+#   the tracked interfaces: one n:<if> token each, per tick, from the one extra
+#   read of /proc/net/dev. The start state is in the header of every generation of
+#   fine.log ("# net ..." lines: the bond, each member with its interrupt vectors
+#   from /proc/interrupts and the CPUs those vectors are bound to, read from
+#   /proc/irq/N/effective_affinity_list) so the CPU percent of the CPUs that serve
+#   a member can be taken from the c<N> tokens of the same series. At the end
+#   fine-events.log gets a net_check line (the bond and its members as at the
+#   start, or CHANGED, the sources read, what the sampler writes, no subprocess,
+#   nothing installed or changed) and one net_total line per interface. A host with
+#   no bond has none of this either. The members are cross-checked against
+#   /sys/class/net/<bond>/bonding/slaves (and taken from there when /proc/net/bonding
+#   is absent). A comma list of interface names tracks exactly those (no bond is read).
+#   A counter that goes backwards is a net_counter_reset event (the tick's delta is 0),
+#   a tracked interface missing from /proc/net/dev is a net_member_missing event.
 #
 # THE WHOLE-RUN FILES (never rotated, so the early part of a 65 h bench is not
 # lost when the detail of its first hours is dropped)
@@ -116,6 +143,10 @@
 #   SAMPLER_FINE_TAKEOVER_WAIT  seconds to wait for an older instance, default 25; if it is
 #                           still there the new one exits 3 and writes nothing
 #   SAMPLER_EXIT_WITHOUT_RUNNER=1   exit when the Runner.Listener is gone
+#   SAMPLER_FINE_NETS       empty or off (default: no NIC counters are read) | bond (the members and masters of
+#                           every bond) | a comma list of interface names. Set only by a queue line that asks
+#                           for it (the benchmark tier's sampler_nets input); no other tier sets it.
+#   SAMPLER_SYSROOT         default /sys (tests point it at a fixture)
 #   SAMPLER_PROCROOT        default /proc (tests point it at a fixture)
 #   SAMPLER_FINE_MAX_TICKS  stop after this many ticks (tests), default 0 = no limit
 import collections
@@ -172,6 +203,16 @@ class Config:
         self.takeover_wait = _number(env, "SAMPLER_FINE_TAKEOVER_WAIT", 25, 0, 120, int)
         self.exit_without_runner = env.get("SAMPLER_EXIT_WITHOUT_RUNNER", "") == "1"
         self.procroot = env.get("SAMPLER_PROCROOT", "/proc")
+        raw = env.get("SAMPLER_FINE_NETS", "")
+        if raw in ("", "off"):
+            self.nets = "off"
+        elif raw == "bond":
+            self.nets = "auto"
+        elif re.match(r"^[A-Za-z0-9._@-]+(,[A-Za-z0-9._@-]+)*$", raw):
+            self.nets = raw
+        else:
+            raise ConfigError("SAMPLER_FINE_NETS=%r is not empty, off, bond or a comma list of interface names" % raw)
+        self.sysroot = env.get("SAMPLER_SYSROOT", "/sys")
         self.max_ticks = _number(env, "SAMPLER_FINE_MAX_TICKS", 0, 0, 10**9, int)
         self.pidfile = os.path.join(self.rundir, "host-sampler-fine.pid")
         self.stopfile = os.path.join(self.rundir, "host-sampler-fine-stop")
@@ -319,6 +360,212 @@ def parse_schedstat_run_ns(b):
         return int(b.split()[0])
     except (IndexError, ValueError):
         return None
+
+
+def parse_netdev(b):
+    """{iface: (rx_bytes, rx_packets, rx_drop, tx_bytes, tx_packets, tx_drop)} from /proc/net/dev"""
+    out = {}
+    for line in b.split(b"\n")[2:]:
+        name, sep, rest = line.partition(b":")
+        if not sep:
+            continue
+        f = rest.split()
+        if len(f) < 12:
+            continue
+        try:
+            out[name.strip().decode("ascii", "replace")] = (int(f[0]), int(f[1]), int(f[3]), int(f[8]), int(f[9]), int(f[11]))
+        except ValueError:
+            continue
+    return out
+
+
+def parse_bonding(text):
+    """One /proc/net/bonding/<bond> file: mode, hash policy, MII and the slaves in file order."""
+    info = {"mode": "", "hash": "", "mii": "", "slaves": []}
+    cur = None
+    for line in text.splitlines():
+        k, _, v = line.partition(":")
+        k, v = k.strip(), v.strip()
+        if k == "Bonding Mode":
+            info["mode"] = v
+        elif k == "Transmit Hash Policy":
+            info["hash"] = v
+        elif k == "Slave Interface":
+            cur = {"name": v, "speed": "", "mii": "", "agg": ""}
+            info["slaves"].append(cur)
+        elif k == "MII Status":
+            if cur is None:
+                info["mii"] = v
+            else:
+                cur["mii"] = v
+        elif cur is not None and k == "Speed":
+            cur["speed"] = v.split()[0] if v.split() else v
+        elif cur is not None and k == "Aggregator ID":
+            cur["agg"] = v
+    return info
+
+
+def parse_cpulist(text):
+    """'0-3,8' -> {0,1,2,3,8}"""
+    out = set()
+    for part in text.strip().split(","):
+        a, _, b = part.partition("-")
+        try:
+            lo = int(a)
+            hi = int(b) if b else lo
+        except ValueError:
+            continue
+        if 0 <= lo <= hi < 100000:
+            out.update(range(lo, hi + 1))
+    return out
+
+
+def format_cpulist(cpus):
+    out = []
+    xs = sorted(cpus)
+    i = 0
+    while i < len(xs):
+        j = i
+        while j + 1 < len(xs) and xs[j + 1] == xs[j] + 1:
+            j += 1
+        out.append(str(xs[i]) if i == j else "%d-%d" % (xs[i], xs[j]))
+        i = j + 1
+    return ",".join(out)
+
+
+def read_whole(path):
+    """A plain read of a small /proc file, closed again (start and end of a run only)."""
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("ascii", "replace")
+    except OSError:
+        return None
+
+
+class Nets:
+    """What the sampler knows about the bonds of the host: read at the start and at the end, never changed.
+    names = the tracked interfaces (slaves of every bond, then the masters), state = what the end is compared with."""
+
+    def __init__(self, root, mode, sysroot="/sys"):
+        self.root = root
+        self.sysroot = sysroot
+        self.mode = mode
+        self.sys_slaves = {}
+        self.bonds = {}
+        self.irqs = {}
+        self.names = []
+        self.ncpu = 0
+        self.read_state()
+        if mode == "off":
+            self.names = []
+        elif mode == "auto":
+            slaves = [s["name"] for b in sorted(self.bonds) for s in self.bonds[b]["slaves"]]
+            self.names = slaves + sorted(self.bonds) if slaves else []
+        else:
+            self.names = mode.split(",")
+
+    def read_state(self):
+        self.bonds, self.irqs = {}, {}
+        if self.mode == "off":
+            return  # the default: nothing about the NICs is read, not even /proc/stat for the CPU count
+        st = read_whole(os.path.join(self.root, "stat")) or ""
+        self.ncpu = sum(1 for line in st.splitlines() if line.startswith("cpu") and line[3:4].isdigit())
+        if self.mode != "auto":
+            return
+        self.sys_slaves = {}
+        d = os.path.join(self.root, "net", "bonding")
+        try:
+            files = sorted(os.listdir(d))
+        except OSError:
+            files = []
+        for name in files:
+            t = read_whole(os.path.join(d, name))
+            if t is not None:
+                self.bonds[name] = parse_bonding(t)
+        # /sys/class/net/<bond>/bonding/slaves: the cross-check, and the source when /proc/net/bonding is absent
+        cn = os.path.join(self.sysroot, "class", "net")
+        try:
+            cands = sorted(n for n in os.listdir(cn) if n.startswith("bond") and os.path.isdir(os.path.join(cn, n, "bonding")))
+        except OSError:
+            cands = []
+        for name in cands:
+            t = read_whole(os.path.join(cn, name, "bonding", "slaves"))
+            if t is None:
+                continue
+            self.sys_slaves[name] = sorted(t.split())
+            if name not in self.bonds and self.sys_slaves[name]:
+                self.bonds[name] = {"mode": "", "hash": "", "mii": "", "slaves": [{"name": n, "speed": "", "mii": "", "agg": ""} for n in self.sys_slaves[name]]}
+        members = [s["name"] for b in self.bonds.values() for s in b["slaves"]]
+        if not members:
+            return
+        tails = []
+        t = read_whole(os.path.join(self.root, "interrupts"))
+        for line in (t or "").splitlines():
+            head, sep, _ = line.partition(":")
+            if sep and head.strip().isdigit():
+                tails.append((head.strip(), line.split()[-1] if line.split() else ""))
+        for m in members:
+            irqs, cpus = [], set()
+            for n, tail in tails:
+                if m in tail:
+                    irqs.append(n)
+                    a = read_whole(os.path.join(self.root, "irq", n, "effective_affinity_list"))
+                    if a is None:
+                        a = read_whole(os.path.join(self.root, "irq", n, "smp_affinity_list"))
+                    if a is not None:
+                        cpus |= parse_cpulist(a)
+            self.irqs[m] = (len(irqs), format_cpulist(cpus))
+
+    def header_lines(self):
+        if not self.names:
+            return ""
+        out = ["# net ncpu=%d tracked=%s\n" % (self.ncpu, ",".join(self.names))]
+        for b in sorted(self.bonds):
+            i = self.bonds[b]
+            out.append("# net bond=%s mode=%s hash=%s mii=%s members=%s\n" % (
+                b, i["mode"].replace(" ", "_"), i["hash"].replace(" ", "_"), i["mii"], ",".join(s["name"] for s in i["slaves"])))
+            for s in i["slaves"]:
+                n, cpus = self.irqs.get(s["name"], (0, ""))
+                out.append("# net member=%s bond=%s speed_mbps=%s mii=%s aggregator=%s irqs=%d irq_cpus=%s\n" % (
+                    s["name"], b, s["speed"], s["mii"], s["agg"], n, cpus or "-"))
+        return "".join(out)
+
+    def signature(self):
+        return {b: (i["mode"], i["hash"], i["mii"], tuple((s["name"], s["speed"], s["mii"], s["agg"]) for s in i["slaves"]))
+                for b, i in self.bonds.items()}, dict(self.irqs)
+
+    def sys_state(self):
+        """SAME-check input: per bond, the sysfs slaves against the /proc ones"""
+        out = {}
+        for b, i in self.bonds.items():
+            if b in self.sys_slaves:
+                out[b] = "match" if sorted(x["name"] for x in i["slaves"]) == self.sys_slaves[b] else "MISMATCH"
+            else:
+                out[b] = "no-sysfs"
+        return out
+
+    def final_check(self, events, wall, outdir, rundir, first, last, resets=0, missing=0):
+        """The check line of the artifact: the same state re-read at the end, and what was read and written."""
+        if not self.names:
+            return
+        start_sig = self.signature()
+        self.read_state()
+        end_sig = self.signature()
+        verdict = "SAME" if start_sig[0] == end_sig[0] else "CHANGED"
+        irq = "SAME" if start_sig[1] == end_sig[1] else "CHANGED"
+        sysq = self.sys_state()
+        events.write("%.3f net_check bond=%s irq_cpus=%s sysfs=%s counter_resets=%d member_missing_ticks=%d tracked=%s reads=/proc/net/bonding,/sys/class/net/bond*/bonding/slaves,/proc/net/dev,/proc/interrupts,/proc/irq,/proc/stat "
+                     "writes_only=%s,%s subprocesses=0 installed=0 settings_changed=0 start=%s end=%s\n" % (
+                         wall, verdict, irq, ",".join("%s:%s" % kv for kv in sorted(sysq.items())) or "none", resets, missing, ",".join(self.names), outdir, rundir,
+                         ";".join("%s=%s" % (k, v) for k, v in sorted(start_sig[0].items())).replace(" ", "_"),
+                         ";".join("%s=%s" % (k, v) for k, v in sorted(end_sig[0].items())).replace(" ", "_")))
+        for n in self.names:
+            a, z = first.get(n), last.get(n)
+            if a is None or z is None:
+                events.write("%.3f net_total if=%s missing=1\n" % (wall, n))
+                continue
+            d = [max(0, y - x) for x, y in zip(a, z)]
+            events.write("%.3f net_total if=%s rx_bytes=%d rx_packets=%d rx_drop=%d tx_bytes=%d tx_packets=%d tx_drop=%d\n" % (wall, n, *d))
 
 
 def compress_file(src, dst):
@@ -520,7 +767,13 @@ class Sampler:
         self.statspath = os.path.join(cfg.outdir, "fine.stats")
         self.events = Capped(os.path.join(cfg.outdir, "fine-events.log"), cfg.events_maxbytes, header, "events")
         self.minutes = Minutes(Capped(os.path.join(cfg.outdir, "fine-minute.log"), cfg.minute_maxbytes, header, "minutes"))
-        self.series = Series(cfg.outdir, cfg.maxbytes, cfg.total_maxbytes, header, self._dropped_generation,
+        self.nets = Nets(cfg.procroot, cfg.nets, cfg.sysroot)
+        self.net_resets = 0
+        self.net_missing = 0
+        self.net_missing_seen = set()
+        self.net_first = None
+        self.net_last = {}
+        self.series = Series(cfg.outdir, cfg.maxbytes, cfg.total_maxbytes, header + self.nets.header_lines(), self._dropped_generation,
                              self._closed_generation)
         self.ksoftirqd = self._find_ksoftirqd()
         self.prev = None
@@ -568,7 +821,12 @@ class Sampler:
         stat = self.proc.read("stat")
         if stat is None:
             return None
-        snap = {"cpu": parse_stat(stat), "rx": {}, "kd": {}, "psi": None, "l1": 0.0, "run": 0}
+        snap = {"cpu": parse_stat(stat), "rx": {}, "kd": {}, "psi": None, "l1": 0.0, "run": 0, "net": {}}
+        if self.nets.names:
+            b = self.proc.read("net/dev")
+            if b is not None:
+                dev = parse_netdev(b)
+                snap["net"] = {n: dev[n] for n in self.nets.names if n in dev}
         b = self.proc.read("softirqs")
         if b is not None:
             snap["rx"] = parse_softirq_row(b, "NET_RX")
@@ -618,6 +876,25 @@ class Sampler:
                 kd = max(0, snap["kd"][cpu] - prev["kd"][cpu]) // 1000000
             if u or irq or sirq or steal or rx or kd:
                 fields.append("c%d=%d,%d,%d,%d,%d,%d" % (cpu, u, irq, sirq, steal, rx, kd))
+        for name in self.nets.names:
+            cur, old_n = snap["net"].get(name), prev["net"].get(name)
+            if cur is None:
+                self.net_missing += 1
+                if name not in self.net_missing_seen:
+                    self.net_missing_seen.add(name)
+                    self.events.write("%.3f net_member_missing if=%s\n" % (wall, name))
+                continue
+            if old_n is None:
+                continue
+            if any(a < b for a, b in zip(cur, old_n)):
+                self.net_resets += 1
+                self.events.write("%.3f net_counter_reset if=%s\n" % (wall, name))
+            d = [max(0, a - b) for a, b in zip(cur, old_n)]
+            if any(d):
+                fields.append("n:%s=%d,%d,%d,%d,%d,%d" % (name, *d))
+        if self.net_first is None:
+            self.net_first = dict(prev["net"])
+        self.net_last = snap["net"]
         psi = 0
         if snap["psi"] is not None and prev["psi"] is not None:
             psi = max(0, snap["psi"] - prev["psi"])
@@ -740,6 +1017,7 @@ class Sampler:
         for cpu in list(self.episode):
             self._end_episode(cpu, wall, True)
         self._flush_gap_burst()
+        self.nets.final_check(self.events, wall, self.cfg.outdir, self.cfg.rundir, self.net_first or {}, self.net_last, self.net_resets, self.net_missing)
         self.minutes.flush_minute()
         self.series.close()
         self.write_stats(final=True)
