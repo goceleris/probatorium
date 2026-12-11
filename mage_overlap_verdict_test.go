@@ -201,18 +201,34 @@ func TestPublishGateReadsTheVerdictOnlyForHeavy(t *testing.T) {
 }
 
 // TestOverlapVerdictFilePathIsTheWorkflowsPath: the one path the Go gates read
-// by default is the one the workflow's setup step names, and the file is not
-// committed before the verdict exists.
+// by default is the one the workflow's setup step names. The verdict file is
+// added by the change that records a read verdict, never by the gate's own
+// change; once it exists it must be well formed and say passed, so that a record
+// that cannot open the gate is caught here and not by a refused publish.
 func TestOverlapVerdictFilePathIsTheWorkflowsPath(t *testing.T) {
 	src := readWorkflow(t, "benchmark-tier.yml")
 	if !strings.Contains(src, "OVERLAP_VERDICT: "+report.OverlapVerdictFile+"\n") {
 		t.Errorf("the validate step does not name %s", report.OverlapVerdictFile)
 	}
 	t.Setenv("BENCH_OVERLAP_VERDICT", "")
-	if _, err := os.Stat(report.OverlapVerdictFile); err == nil {
-		t.Fatalf("%s is committed: a verdict file is added by the change that records a read verdict, never by the gate's own change", report.OverlapVerdictFile)
+	b, err := os.ReadFile(report.OverlapVerdictFile)
+	if os.IsNotExist(err) {
+		if err := overlapVerdictDispatchProblem(); err != report.ErrNoOverlapVerdict {
+			t.Errorf("with no file the default path must report ErrNoOverlapVerdict, got %v", err)
+		}
+		return
 	}
-	if err := overlapVerdictDispatchProblem(); err != report.ErrNoOverlapVerdict {
-		t.Errorf("with no file the default path must report ErrNoOverlapVerdict, got %v", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := report.ParseOverlapVerdict(b)
+	if err != nil {
+		t.Fatalf("%s is committed but does not parse: %v", report.OverlapVerdictFile, err)
+	}
+	if err := v.Passed(); err != nil {
+		t.Errorf("%s is committed and does not open the gate: %v", report.OverlapVerdictFile, err)
+	}
+	if err := overlapVerdictDispatchProblem(); err != nil {
+		t.Errorf("the committed record does not open the dispatch gate: %v", err)
 	}
 }
