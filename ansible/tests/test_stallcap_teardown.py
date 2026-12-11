@@ -539,13 +539,18 @@ class UploadGates(unittest.TestCase):
         work = os.path.join(self.top, "work")
         os.makedirs(os.path.join(work, "ansible", "files"), exist_ok=True)
         shutil.copy(SCRIPT, os.path.join(work, "ansible", "files"))
-        return subprocess.run(["bash", "-eo", "pipefail", "-c", command], cwd=work, env=dict(os.environ, GITHUB_OUTPUT=self.out),
-                              capture_output=True, text=True, timeout=60), work
+        # stands for coreutils timeout, which not every machine that runs this test has: drops its options and runs the command
+        shim = os.path.join(self.top, "bin", "timeout")
+        self.write(shim, '#!/bin/sh\n[ "$1" = -k ] && shift 2\nshift\nexec "$@"\n')
+        os.chmod(shim, 0o755)
+        env = dict(os.environ, GITHUB_OUTPUT=self.out, PATH=os.path.dirname(shim) + os.pathsep + os.environ["PATH"])
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", command], cwd=work, env=env, capture_output=True, text=True, timeout=60), work
 
     def test_the_results_upload_waits_for_the_scan(self):
         bench = os.path.join(".github", "workflows", "benchmark-tier.yml")
         scan = self.step(bench, "Search the results for a kernel address")
         self.assertIn("id: stallcap_scan", scan)
+        self.assertIn("timeout-minutes: 15", scan)
         upload = self.step(bench, "Upload results")
         self.assertIn("\n        if: always() && (!contains(github.event.inputs.cells, '/ph2c') || steps.stallcap_scan.outputs.clean == 'true')\n", upload)
         said = self.step(bench, "Say that the results are not uploaded")
@@ -561,6 +566,7 @@ class UploadGates(unittest.TestCase):
         redact = self.step(action, "Overwrite kernel addresses in the forensics")
         self.assertIn("id: forensics-redact", redact)
         self.assertIn("inputs.redact-kernel-addresses == 'true'", redact)
+        self.assertTrue(self.command(redact).startswith("timeout -k 10 300 python3 "), "the redaction is bounded: the teardown job has 15 minutes")
         upload = self.step(action, "Upload cluster forensics")
         self.assertIn("if: always() && inputs.collect-forensics != 'false' && (inputs.redact-kernel-addresses != 'true' || steps.forensics-redact.outputs.clean == 'true')", upload)
         self.assertIn("::error::", self.step(action, "Say that the forensics are not uploaded"))

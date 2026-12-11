@@ -499,6 +499,7 @@ jobs:
       - name: Search the results for a kernel address (stall capture runs)
         id: stallcap_scan
         if: ${{ always() && contains(github.event.inputs.cells, '/ph2c') }}
+        timeout-minutes: 15
         run: python3 -I ansible/files/stallcap_teardown.py scan --dir results --output "$GITHUB_OUTPUT"
 
       - name: Upload results

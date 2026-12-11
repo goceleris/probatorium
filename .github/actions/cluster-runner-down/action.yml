@@ -213,12 +213,13 @@ runs:
 
     # Stall capture runs only (see the input). clean=true is the last thing the script writes, after a second look at every
     # file found nothing; a script that crashed or was killed part way leaves no such output and the upload below is skipped.
+    # Bounded: the teardown job has 15 minutes, and the reclamation after this must still get its turn.
     - name: Overwrite kernel addresses in the forensics (stall capture runs)
       id: forensics-redact
       if: always() && inputs.collect-forensics != 'false' && inputs.redact-kernel-addresses == 'true'
       shell: bash
       run: |
-        python3 -I ansible/files/stallcap_teardown.py redact --dir forensics --output "$GITHUB_OUTPUT" \
+        timeout -k 10 300 python3 -I ansible/files/stallcap_teardown.py redact --dir forensics --output "$GITHUB_OUTPUT" \
           || echo "::warning::the overwriting of kernel addresses in the forensics did not finish"
 
     - name: Upload cluster forensics
