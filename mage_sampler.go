@@ -108,6 +108,17 @@ func samplerTagChecked() (string, error) {
 // 60 s shell sampler is launched at nice 19 under SCHED_IDLE (chrt -i 0), which
 // the bench tier sets and the race and weekend tiers do not: their start is
 // byte-for-byte what it was.
+// samplerFineNets resolves SAMPLER_FINE_NETS: empty (the default: no NIC counter
+// is read) or bond. Only the benchmark tier's sampler_nets input sets it.
+func samplerFineNets() (string, error) {
+	switch v := os.Getenv("SAMPLER_FINE_NETS"); v {
+	case "", "bond":
+		return v, nil
+	default:
+		return "", fmt.Errorf("SAMPLER_FINE_NETS must be empty or bond (got %q)", v)
+	}
+}
+
 func samplerLowPriority() (bool, error) {
 	switch v := os.Getenv("SAMPLER_LOW_PRIORITY"); v {
 	case "":
@@ -161,6 +172,10 @@ func samplerStartVars() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	nets, err := samplerFineNets()
+	if err != nil {
+		return nil, err
+	}
 	tag, err := samplerTagChecked()
 	if err != nil {
 		return nil, err
@@ -177,6 +192,9 @@ func samplerStartVars() ([]string, error) {
 	}
 	if fine != "" {
 		vars = append(vars, "sampler_fine_interval="+fine)
+		if nets != "" {
+			vars = append(vars, "sampler_fine_nets="+nets)
+		}
 	}
 	if low {
 		vars = append(vars, "sampler_low_priority=true")

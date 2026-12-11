@@ -46,6 +46,28 @@
         true
       changed_when: false
 
+    # A per-column pg fixture sampler (files/pg_writes.sh) that a cancelled run
+    # left behind. It would otherwise live for the length of its column budget
+    # and read the host every 2s, possibly into the next run. Found only through
+    # its own pid file in a run directory, and signalled only if that pid is
+    # still a pg_writes.sh watch of exactly that directory: no match by name.
+    - name: Stop a pg fixture sampler left by a cancelled run (by its pid file)
+      become: true
+      ansible.builtin.shell: |
+        for pf in {{ results_root }}/*-bench-*/*/pg-watch.pid; do
+          [ -f "$pf" ] || continue
+          pid=$(cat "$pf" 2>/dev/null)
+          case "$pid" in ''|*[!0-9]*) continue ;; esac
+          dir=$(dirname "$pf")
+          case "$(ps -o args= -p "$pid" 2>/dev/null)" in
+            *pg_writes.sh" watch $dir "*) kill "$pid" 2>/dev/null ;;
+          esac
+        done
+        true
+      args:
+        executable: /bin/bash
+      changed_when: false
+
     # ---------- read manifest ----------
     - name: Read dep manifest if present
       ansible.builtin.slurp:

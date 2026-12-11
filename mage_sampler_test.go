@@ -140,6 +140,7 @@ func TestSamplerPlaybookArgsKeepLAN(t *testing.T) {
 // The extra-vars of a start: the fine cadence is passed only when asked for,
 // so the race and weekend starts are byte-for-byte what they were.
 func TestSamplerStartVars(t *testing.T) {
+	t.Setenv("SAMPLER_FINE_NETS", "")
 	t.Setenv("SAMPLER_FINE_INTERVAL", "")
 	t.Setenv("SAMPLER_INTERVAL", "")
 	t.Setenv("SAMPLER_DURATION", "150m")
@@ -159,6 +160,25 @@ func TestSamplerStartVars(t *testing.T) {
 	}
 	if !slices.Equal(vars, append(want, "sampler_fine_interval=0.05")) {
 		t.Errorf("with SAMPLER_FINE_INTERVAL=0.05: %v", vars)
+	}
+	// the NIC counters are passed only with a fine series AND an explicit SAMPLER_FINE_NETS=bond
+	t.Setenv("SAMPLER_FINE_NETS", "bond")
+	vars, err = samplerStartVars()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(vars, append(want, "sampler_fine_interval=0.05", "sampler_fine_nets=bond")) {
+		t.Errorf("with SAMPLER_FINE_NETS=bond: %v", vars)
+	}
+	t.Setenv("SAMPLER_FINE_INTERVAL", "")
+	if vars, _ = samplerStartVars(); !slices.Equal(vars, want) {
+		t.Errorf("SAMPLER_FINE_NETS without a fine series changed the start: %v", vars)
+	}
+	for _, bad := range []string{"auto", "enp5s0f0np0", "1", "bond,x"} {
+		t.Setenv("SAMPLER_FINE_NETS", bad)
+		if _, err := samplerStartVars(); err == nil {
+			t.Errorf("start accepted SAMPLER_FINE_NETS=%q", bad)
+		}
 	}
 }
 

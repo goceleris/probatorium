@@ -143,6 +143,10 @@ for bad in 0 3601 1.5 abc; do
   check "sampler_interval=$bad is refused" refused sampler_action=start "sampler_interval=$bad"
 done
 check "  and nothing started (60 s sampler)" test ! -e "$run/host-sampler.pid"
+for bad in auto eth0 1 "bond,x" BOND; do
+  check "sampler_fine_nets=$bad is refused (only empty or bond)" refused sampler_action=start sampler_fine_interval=1 "sampler_fine_nets=$bad"
+  check "  and nothing started" test ! -e "$run/host-sampler-fine.pid"
+done
 check "a bad action is refused" refused sampler_action=restart
 
 echo "--- the 60 s sampler finds its pids without pgrep / ps (SCHED_IDLE hazard: they open every process's cmdline)"

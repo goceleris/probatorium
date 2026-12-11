@@ -588,7 +588,7 @@ func collectPublishIntegrity(resultsDir string, doc *report.Document) publishInt
 				if st != report.CellDNF && st != report.CellSuspect {
 					continue
 				}
-				if strings.HasPrefix(c.Error, "server-died") || strings.HasPrefix(c.Error, "server-down:") {
+				if isDeadSUTError(c.Error) {
 					pi.ServerDied = append(pi.ServerDied,
 						fmt.Sprintf("%s/%s — %s", c.Competitor, c.Scenario, c.Error))
 				}
