@@ -249,6 +249,13 @@ func init() {
 	refusalCases["R16"]["a series for a server that has no row (candidate sidecar)"] = func(f *fixture) {
 		f.CTS = series([]string{"s1", "s2"}, append(sorted([]string{"celeris-a", "celeris-b", twinPrefix + "a", twinPrefix + "b", "gnet-h1", "fiber-h1", "stdhttp-h1", "lithium", "h2o", "actix"}), "ghost"))
 	}
+	// the ONLY guard for this case is the per-input orphan check (compose.go, checkPair): after the
+	// merge the row exists (from the candidate) and the series is unique, so the merged-sidecar
+	// check passes and the peers' series would be published under the candidate's row
+	refusalCases["R16"]["the peers sidecar has a series for a CANDIDATE column that the candidate sidecar lacks"] = func(f *fixture) {
+		f.CTS = series([]string{"s1", "s2"}, sorted([]string{"celeris-b", twinPrefix + "a", twinPrefix + "b", "gnet-h1", "fiber-h1", "stdhttp-h1", "lithium", "h2o", "actix"}))
+		f.PTS = series([]string{"s1", "s2"}, sorted([]string{"gin-h1", "echo-h1", "gnet-h1", "fiber-h1", "stdhttp-h1", "lithium", "h2o", "actix", "celeris-a"}))
+	}
 	refusalCases["R16"]["timeseries schema_version differs between the halves"] = func(f *fixture) { f.PTS.SchemaVersion = "timeseries/2" }
 	refusalCases["R19"]["duration missing on both sides"] = func(f *fixture) {
 		f.C.BenchmarkConfig.Duration, f.P.BenchmarkConfig.Duration = 0, 0
@@ -323,4 +330,31 @@ func TestRunDirectoryGivenAsSymlinkIsStopped(t *testing.T) {
 		t.Fatalf("exit %d: %s", rc, se)
 	}
 	nothingWritten(t, parent, out)
+}
+
+// A timeseries.json.gz that is present but cannot be read (here: a directory of that
+// name) is a load stop, exit 64, also when BOTH sides have it: it is not "absent".
+func TestUnreadableSidecarIsALoadStop(t *testing.T) {
+	for _, sides := range [][]string{{"candidate", "peers"}, {"peers"}} {
+		t.Run(strings.Join(sides, "+"), func(t *testing.T) {
+			f := newFixture()
+			f.Extra = func(cr, pr string) {
+				for _, s := range sides {
+					d := cr
+					if s == "peers" {
+						d = pr
+					}
+					p := filepath.Join(d, "timeseries.json.gz")
+					must(t, os.Remove(p))
+					must(t, os.Mkdir(p, 0o755))
+				}
+			}
+			parent, out := outDir(t)
+			rc, stderr := cli(t, f.args(t, out)...)
+			if rc != 64 || !strings.Contains(stderr, "timeseries.json.gz") || !strings.Contains(stderr, "nothing written") {
+				t.Fatalf("exit %d: %s", rc, stderr)
+			}
+			nothingWritten(t, parent, out)
+		})
+	}
 }

@@ -119,6 +119,9 @@ func LoadDispatch(role, dir, metaPath string) (*Dispatch, error) {
 		} else {
 			d.TS = &ts
 		}
+	} else if !os.IsNotExist(err) {
+		// present but unreadable (a directory, no permission): not "absent"
+		return nil, fmt.Errorf("%s: %s: %w (nothing written)", role, d.TSName, err)
 	}
 
 	// bench-vars.json is optional (a run directory cut by hand may lack it; the
