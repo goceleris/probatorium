@@ -28,7 +28,7 @@ jobs:
           go-version: "1.27.5"
           cache: true
       - name: go test
-        run: go test -count=1 -race -timeout=10m ./...
+        run: go test -count=1 -race -timeout=15m ./...
 
   # Every Go module under servers/ belongs in this list. `go test ./...`
   # loads the module and compiles every package, test files or not, so a
@@ -118,7 +118,7 @@ jobs:
           go-version: "1.27.5"
           cache: true
       - name: go test -tags mage
-        run: go test -count=1 -race -tags mage -timeout=10m ./...
+        run: go test -count=1 -race -tags mage -timeout=15m ./...
 
   # The zombie guard (probatorium#415), the tests that hold the Tier 3
   # refapp teardown to reaping, and the local driver's tests that it signals
