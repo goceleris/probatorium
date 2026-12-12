@@ -256,3 +256,55 @@ func TestDarkPeerHalfIsNotComposedWithALoadedOne(t *testing.T) {
 		t.Errorf("the composition must say the peer was dark: %+v", rec)
 	}
 }
+
+// TestBothArchDocumentWithoutArchFlagWritesNothing: the reviewer's pair. The
+// per-arch files of two both-arch run directories renamed to results.json compose
+// on a composer that only compares the arch_exclusion class (both hosts' raw files
+// and bench directories get loaded); with R23 on the record they are refused by
+// the command with exit 2 and nothing written, and the same directories are read
+// with --arch (the intended path) when the files keep their names.
+func TestBothArchDocumentWithoutArchFlagWritesNothing(t *testing.T) {
+	f := newFixture()
+	f.makeBoth("amd64", "heavy")
+	root := t.TempDir()
+	cdir, pdir := filepath.Join(root, "c"), filepath.Join(root, "p")
+	cr := writeDispatchArch(t, cdir, f.C, f.CTS, f.CMeta, f.CBench, "amd64")
+	pr := writeDispatchArch(t, pdir, f.P, f.PTS, f.PMeta, f.PBench, "amd64")
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	must(t, err)
+	defer func() { _ = devnull.Close() }()
+	critOK := filepath.Join(root, "crit.sha256")
+	must(t, os.WriteFile(critOK, []byte(fixtureCriteria+"\n"), 0o644))
+	good := filepath.Join(root, "ok.env")
+	must(t, os.WriteFile(good, []byte("verdict=passed\nvalidation_runs="+verdictRuns+"\ncriteria_sha256="+fixtureCriteria+"\nvalidation_finished_at=2026-11-20T00:00:00Z\n"), 0o644))
+	args := func(out string, arch ...string) []string {
+		a := []string{"--candidate", cr, "--peers", pr, "--out", out, "--date", "20261122", "--overlap-verdict", good, "--overlap-criteria", critOK,
+			"--meta-candidate", filepath.Join(cdir, "meta.txt"), "--meta-peers", filepath.Join(pdir, "meta.txt")}
+		return append(a, arch...)
+	}
+	// with --arch: composes.
+	if rc := run(args(filepath.Join(t.TempDir(), "out"), "--arch", "amd64"), devnull, devnull); rc != 0 {
+		t.Fatalf("with --arch: exit %d", rc)
+	}
+	// without it the directories hold no results.json at all: a load stop.
+	out := filepath.Join(t.TempDir(), "out")
+	if rc := run(args(out), devnull, devnull); rc != 64 {
+		t.Errorf("without --arch on the per-arch names: exit %d, want 64", rc)
+	}
+	// renamed to results.json: refused by R23, nothing written.
+	for _, d := range []string{cr, pr} {
+		must(t, os.Rename(filepath.Join(d, "results-amd64.json"), filepath.Join(d, "results.json")))
+		must(t, os.Rename(filepath.Join(d, "timeseries-amd64.json.gz"), filepath.Join(d, "timeseries.json.gz")))
+	}
+	out = filepath.Join(t.TempDir(), "out")
+	if rc := run(args(out), devnull, devnull); rc != 2 {
+		t.Errorf("renamed pair without --arch: exit %d, want 2", rc)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("a refused pair must not create the output directory")
+	}
+	// single-arch layout as on main: a document without arch_exclusion is not touched.
+	if res, err := newFixture().compose(t); err != nil || res.Comp.ArchExclusion != nil {
+		t.Errorf("legacy single-arch pair: %v", err)
+	}
+}

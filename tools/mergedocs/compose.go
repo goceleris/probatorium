@@ -729,6 +729,14 @@ func peerExposure(a *report.ArchExclusion) string {
 // covers it (the document started after the validation ended).
 func checkArchExclusion(rf *refusals, d *Dispatch, opt Options) {
 	ae := d.Doc.Environment.ArchExclusion
+	if ae != nil && d.Arch == "" {
+		// Only a both-arch dispatch records arch_exclusion, and its run directory
+		// holds both SUT hosts: read without --arch (the per-arch file renamed to
+		// results.json) it would load both hosts' directories and raw files. A
+		// legacy single-arch document carries no record and is not affected.
+		rf.add("R23", "%s: %s carries environment.arch_exclusion, so it is one arch of a both-arch dispatch: read it with --arch", d.Role, d.ResultsName)
+		return
+	}
 	if ae == nil {
 		if d.Arch != "" {
 			rf.add("R23", "%s: %s carries no environment.arch_exclusion: a both-arch document records the verdict of its dispatch", d.Role, d.ResultsName)

@@ -266,6 +266,20 @@ var refusalCases = map[string]map[string]func(f *fixture){
 			f.makeBoth("amd64", "all")
 			f.P.Environment.ArchExclusion.Violations = 1
 		},
+		"both-arch documents loaded without --arch (per-arch files renamed to results.json)": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.NoArchFlag = true
+			f.Extra = func(cr, pr string) {
+				for _, d := range []string{cr, pr} {
+					must0(os.Rename(filepath.Join(d, "results-amd64.json"), filepath.Join(d, "results.json")))
+					must0(os.Rename(filepath.Join(d, "timeseries-amd64.json.gz"), filepath.Join(d, "timeseries.json.gz")))
+				}
+			}
+		},
+		"both-arch documents without --arch, single-arch layout (no foreign host)": func(f *fixture) {
+			f.makeBoth("amd64", "all")
+			f.Arch, f.NoArchFlag = "", true
+		},
 		"policy off in both halves": func(f *fixture) { f.makeBoth("amd64", "off") },
 		"both-arch documents with no arch_exclusion": func(f *fixture) {
 			f.makeBoth("amd64", "all")
@@ -462,5 +476,11 @@ func TestDateRequired(t *testing.T) {
 		if err == nil || errors.As(err, &re) || !strings.Contains(err.Error(), "--date") {
 			t.Fatalf("date %q: want a usage error, got %v", d, err)
 		}
+	}
+}
+
+func must0(err error) {
+	if err != nil {
+		panic(err)
 	}
 }

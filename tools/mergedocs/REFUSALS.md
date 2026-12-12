@@ -272,8 +272,10 @@ record and one without differ too) or the configuration of `nic_irq_placement`
 (host, interface, vector, binding, cpu).
 The kernel readbacks (`irqs`, `at_end`, `changed`, `verified`) and the counters
 of `arch_exclusion` (windows checked, overlaps, lock wait) are not compared
-beyond that class: they are measurements of one dispatch, not configuration;
-R23 reads each document's own.
+beyond that class: they are measurements of one dispatch, not configuration, and
+differ between any two dispatches, so the class must match and the magnitude need
+not (two halves of one class compose with different lock waits, checked counts or
+heavy-under-light counts, deliberately); R23 reads each document's own.
 
 ## R12 run identity and date
 One published cell is ONE document under ONE date (the docs build silently
@@ -356,7 +358,10 @@ An input directory already carries a COMPOSITION.json (composing a composed
 output would hide the drift anchors of the first composition).
 
 ## R23 arch exclusion verdict
-A document of a both-arch dispatch (`--arch`) carries no
+A document read without `--arch` carries `environment.arch_exclusion` (only a
+both-arch dispatch records it, and its run directory holds both SUT hosts; a
+single-arch document has no such record and is unaffected); or a document of a
+both-arch dispatch (`--arch`) carries no
 `environment.arch_exclusion`; or the verdict of a document is not clean
 (`report.ArchExclusion.Problem`: an overlapping window pair, a window without a
 usable time, no window of either arch compared, or policy `off`); or a document

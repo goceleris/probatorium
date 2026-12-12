@@ -25,6 +25,9 @@ type fixture struct {
 	// Arch is "" for the single-arch layout, "amd64" or "arm64" for the run
 	// directory of a both-arch dispatch (makeBoth).
 	Arch string
+	// NoArchFlag loads the dispatches as a single-arch layout (no --arch) whatever
+	// Arch wrote.
+	NoArchFlag bool
 }
 
 var t0 = time.Date(2026, 11, 22, 6, 0, 0, 0, time.UTC)
@@ -219,9 +222,13 @@ func (f *fixture) load(t testing.TB) (*Dispatch, *Dispatch, string, string) {
 	if f.Extra != nil {
 		f.Extra(cr, pr)
 	}
-	c, err := LoadDispatchArch("candidate", cr, filepath.Join(cdir, "meta.txt"), f.Arch)
+	loadArch := f.Arch
+	if f.NoArchFlag {
+		loadArch = ""
+	}
+	c, err := LoadDispatchArch("candidate", cr, filepath.Join(cdir, "meta.txt"), loadArch)
 	must(t, err)
-	p, err := LoadDispatchArch("peers", pr, filepath.Join(pdir, "meta.txt"), f.Arch)
+	p, err := LoadDispatchArch("peers", pr, filepath.Join(pdir, "meta.txt"), loadArch)
 	must(t, err)
 	return c, p, cr, pr
 }
