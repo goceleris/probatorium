@@ -53,7 +53,7 @@ func run(args []string, stdout, stderr *os.File) int {
 	var (
 		cand    = fs.String("candidate", "", "run dir (or downloaded artifact dir) of the candidate+twin dispatch (d1)")
 		peers   = fs.String("peers", "", "run dir (or artifact dir) of the frameworks dispatch (d2)")
-		out     = fs.String("out", "", "output directory (must not exist or be empty)")
+		out     = fs.String("out", "", "output directory: must not exist or be an empty directory (a file, a link or a directory with content is refused and left untouched; use a fresh directory per composition)")
 		mc      = fs.String("meta-candidate", "", "meta file of d1: JSON or key=value (harness_commit|headSha|head, profile, run_id, kernel, boot_id)")
 		mp      = fs.String("meta-peers", "", "meta file of d2")
 		anchors = fs.String("anchors", strings.Join(DefaultAnchors, ","), "drift anchors measured in both dispatches")
@@ -75,6 +75,12 @@ func run(args []string, stdout, stderr *os.File) int {
 	}
 	if *cand == "" || *peers == "" || *out == "" {
 		se.println("usage: mergedocs --candidate DIR --peers DIR --out DIR (see -h)")
+		return 64
+	}
+	// before anything is read: an --out that cannot receive a composition is a
+	// bad invocation (exit 64), whatever the inputs say
+	if err := checkOutPath(*out); err != nil {
+		se.println(err)
 		return 64
 	}
 	opt := Options{Twin: *twin, Date: *date}

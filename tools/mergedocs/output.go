@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 )
 
 func sha256Hex(b []byte) string {
@@ -36,8 +39,8 @@ func sha256Hex(b []byte) string {
 // --out as it was (absent, or the empty directory it was): a results.json
 // without its COMPOSITION.json is never left behind for a publish to pick up.
 func WriteOutput(res *Result, out string) error {
-	if es, err := os.ReadDir(out); err == nil && len(es) > 0 {
-		return fmt.Errorf("--out %s exists and is not empty", out)
+	if err := checkOutPath(out); err != nil {
+		return err
 	}
 	out = filepath.Clean(out)
 	parent := filepath.Dir(out)
@@ -48,6 +51,8 @@ func WriteOutput(res *Result, out string) error {
 	if err != nil {
 		return err
 	}
+	stop := removeOnSignal(tmp)
+	defer stop()
 	if err := writeOutputInto(res, tmp); err != nil {
 		_ = os.RemoveAll(tmp) // the composer's own scratch directory, never an input
 		return err
@@ -56,23 +61,84 @@ func WriteOutput(res *Result, out string) error {
 		_ = os.RemoveAll(tmp)
 		return err
 	}
-	// os.Rename refuses to replace a directory, even an empty one; os.Remove
-	// removes an empty directory only (the check above saw it empty).
-	_, existed := os.Stat(out)
-	if existed == nil {
-		if err := os.Remove(out); err != nil {
+	// os.Rename refuses to replace a directory, even an empty one. checkOutPath
+	// saw nothing or an empty directory; look again right before, and use rmdir,
+	// which cannot remove a file or a link and fails on a directory with content.
+	st, serr := os.Lstat(out)
+	existed := serr == nil
+	if existed {
+		if !st.IsDir() {
 			_ = os.RemoveAll(tmp)
-			return err
+			return fmt.Errorf("--out %s is not a directory any more; nothing touched", out)
+		}
+		if err := syscall.Rmdir(out); err != nil {
+			_ = os.RemoveAll(tmp)
+			return fmt.Errorf("--out %s: %w; nothing touched", out, err)
 		}
 	}
 	if err := os.Rename(tmp, out); err != nil {
 		_ = os.RemoveAll(tmp)
-		if existed == nil {
+		if existed {
 			_ = os.Mkdir(out, 0o755) // give the operator back the empty directory
 		}
 		return err
 	}
 	return nil
+}
+
+// checkOutPath says whether out may receive a composition: it must not exist,
+// or be an empty directory (a directory, not a link to one). Anything else (a
+// regular file, a link, a directory with any content, a stale results.json of an
+// earlier composition) is refused and left exactly as it is: the operator makes
+// a fresh directory per composition, there is no override.
+func checkOutPath(out string) error {
+	st, err := os.Lstat(out)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("--out %s: %w (nothing touched)", out, err)
+	}
+	switch {
+	case st.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("--out %s is a symbolic link: it must not exist or be an empty directory (nothing touched)", out)
+	case !st.IsDir():
+		return fmt.Errorf("--out %s exists and is not a directory: it must not exist or be an empty directory (nothing touched)", out)
+	}
+	es, err := os.ReadDir(out)
+	if err != nil {
+		return fmt.Errorf("--out %s: %w (nothing touched)", out, err)
+	}
+	if len(es) > 0 {
+		return fmt.Errorf("--out %s exists and is not empty (%d entries): it must not exist or be an empty directory; use a fresh directory (nothing touched)", out, len(es))
+	}
+	return nil
+}
+
+// exitFn is os.Exit; a test replaces it.
+var exitFn = os.Exit
+
+// removeOnSignal removes the scratch directory when the process gets SIGINT or
+// SIGTERM during the write, then exits with 128+signal. The returned function
+// stops the watcher. A SIGKILL cannot be caught and leaves .mergedocs-* beside
+// --out (the composition is never at --out: remove that directory by hand).
+func removeOnSignal(tmp string) func() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case s := <-ch:
+			_ = os.RemoveAll(tmp)
+			code := 130
+			if s == syscall.SIGTERM {
+				code = 143
+			}
+			exitFn(code)
+		case <-done:
+		}
+	}()
+	return func() { signal.Stop(ch); close(done) }
 }
 
 // writeOutputInto writes the layout of WriteOutput into out, an existing empty directory.

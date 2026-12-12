@@ -121,13 +121,17 @@ func LoadDispatch(role, dir, metaPath string) (*Dispatch, error) {
 		}
 	}
 
+	// bench-vars.json is optional (a run directory cut by hand may lack it; the
+	// composition then names the columns), but one that is present must be the
+	// object the runner writes: anything else stops the load.
 	if b, err := os.ReadFile(filepath.Join(run, "bench-vars.json")); err == nil {
-		var bv struct {
-			CompetitorColumns map[string]json.RawMessage `json:"competitor_columns"`
+		bv, perr := parseBenchVars(b)
+		if perr != nil {
+			return nil, fmt.Errorf("%s: bench-vars.json: %w (nothing written)", role, perr)
 		}
-		if err := json.Unmarshal(b, &bv); err == nil {
-			d.BenchVars = bv.CompetitorColumns
-		}
+		d.BenchVars = bv
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("%s: bench-vars.json: %w (nothing written)", role, err)
 	}
 	if es, err := os.ReadDir(filepath.Join(run, "raw")); err == nil {
 		for _, e := range es {

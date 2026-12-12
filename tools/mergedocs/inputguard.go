@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -150,4 +152,33 @@ func checkCellPath(version, date, arch string) error {
 		return fmt.Errorf("composition.json arch %q is neither x86_64 nor arm64", arch)
 	}
 	return nil
+}
+
+// parseBenchVars reads the bench-vars.json of the runner: a JSON object with the
+// key "competitor_columns", an object whose values are objects. A truncated,
+// empty, malformed or non-object file, a missing or mistyped key and a column
+// that is not an object are errors; nothing is guessed.
+func parseBenchVars(b []byte) (map[string]json.RawMessage, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(b, &top); err != nil || top == nil {
+		if err == nil {
+			err = errors.New("not a JSON object")
+		}
+		return nil, fmt.Errorf("does not decode as an object: %v", err)
+	}
+	raw, ok := top["competitor_columns"]
+	if !ok {
+		return nil, errors.New(`the key "competitor_columns" is missing`)
+	}
+	var cols map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &cols); err != nil || cols == nil {
+		return nil, errors.New(`"competitor_columns" is not an object`)
+	}
+	for name, v := range cols {
+		var one map[string]json.RawMessage
+		if err := json.Unmarshal(v, &one); err != nil || one == nil {
+			return nil, fmt.Errorf("competitor_columns[%q] is not an object", name)
+		}
+	}
+	return cols, nil
 }
