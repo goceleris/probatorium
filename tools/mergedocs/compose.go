@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -34,6 +35,18 @@ type Options struct {
 	HarnessDiff   func(a, b string) (names []string, err error)
 	ExpectColumns []string
 	Now           func() time.Time
+	// OverlapVerdict is the recorded overlap validation verdict
+	// (report.ParseOverlapVerdict of --overlap-verdict FILE); nil when none was
+	// given or it did not parse, and OverlapVerdictErr then says why. A document of
+	// the client-lock policy heavy is composed only under a verdict that passed and
+	// covers it (R23).
+	OverlapVerdict    *report.OverlapVerdict
+	OverlapVerdictErr error
+	// OverlapCriteria is the committed criteria hash the verdict must be bound to
+	// (report.ParseCriteriaHash of --overlap-criteria FILE); empty when none was
+	// given or it did not parse, and OverlapCriteriaErr then says why.
+	OverlapCriteria    string
+	OverlapCriteriaErr error
 }
 
 var dateRE = regexp.MustCompile(`^[0-9]{8}$`)
@@ -148,6 +161,9 @@ func Compose(c, p *Dispatch, opt Options) (*Result, error) {
 	}
 
 	doc := *c.Doc
+	if ca, pa := c.Doc.Environment.ArchExclusion, p.Doc.Environment.ArchExclusion; ca != nil && pa != nil {
+		doc.Environment.ArchExclusion = sumArchExclusion(ca, pa)
+	}
 	doc.Benchmarks = rows
 	bc := doc.BenchmarkConfig
 	if p.Doc.BenchmarkConfig.StartedAt.Before(bc.StartedAt) {
@@ -248,6 +264,8 @@ func Compose(c, p *Dispatch, opt Options) (*Result, error) {
 		Columns:  columns,
 		Twin:     TwinRecord{Mode: opt.Twin, Columns: twinNames},
 		ColumnsN: len(rows),
+
+		ArchExclusion: archExclusionRecord(c, p, opt),
 	}
 	comp.MaxAnchorDrift = anchors.MaxAnchorDrift
 	comp.TieMarginByScenario = map[string]float64{}
@@ -391,6 +409,15 @@ func checkPair(rf *refusals, c, p *Dispatch, opt Options) {
 		}
 	}
 
+	// R1 again: the architecture asked for with --arch is the one of the document.
+	for _, d := range []*Dispatch{c, p} {
+		if d.Arch != "" && d.Doc.HostArchPair != "" {
+			if got := normArch(archTag(d.Doc.HostArchPair)); got != d.Arch {
+				rf.add("R1", "%s: %s is asked for as %s but its host_arch_pair %q is %s", d.Role, d.ResultsName, d.Arch, d.Doc.HostArchPair, got)
+			}
+		}
+	}
+
 	// R3..R8: metadata
 	cm, pm := c.Meta, p.Meta
 	cmp := func(id, what, a, b string, eq func(a, b string) bool) {
@@ -461,6 +488,12 @@ func checkPair(rf *refusals, c, p *Dispatch, opt Options) {
 		aj, _ := json.Marshal(a)
 		bj, _ := json.Marshal(b)
 		rf.add("R11", "environment configuration differs: candidate %s | peers %s", aj, bj)
+	}
+
+	// R23: the arch-exclusion verdict of each document (a both-arch dispatch
+	// stamps one into each arch's document).
+	for _, d := range []*Dispatch{c, p} {
+		checkArchExclusion(rf, d, opt)
 	}
 
 	// R12
@@ -671,6 +704,105 @@ func goToolchain(rf *refusals, role string, d *report.Document) (string, bool) {
 	return "", false
 }
 
+// peerExposure is the class of peer exposure a half was measured under, from the
+// counters its document carries (there is no per-cell record of the peer): whether
+// the peer arch was loaded at all (peer_checked above 0) or dark, whether any heavy
+// window of this arch shared the client with a light window of the peer, and whether
+// any light window did. Two halves measured under different classes (a dark peer
+// against a loaded one, heavy cells under peer load against none) are not
+// comparable.
+func peerExposure(a *report.ArchExclusion) string {
+	yn := func(b bool, s string) string {
+		if b {
+			return s + "=yes"
+		}
+		return s + "=no"
+	}
+	return strings.Join([]string{yn(a.PeerChecked > 0, "peer_loaded"), yn(a.HeavyLightOverlaps > 0, "heavy_under_light"), yn(a.LightLightOverlaps > 0, "light_under_light")}, ",")
+}
+
+// checkArchExclusion is R23 for one document: a document of a both-arch
+// dispatch carries its arch-exclusion verdict; the verdict must be clean
+// (report.ArchExclusion.Problem: no overlapping pair, no window without a usable
+// time, something compared, policy not off); and a document of the policy heavy
+// is composed only under a recorded overlap validation verdict that passed and
+// covers it (the document started after the validation ended).
+func checkArchExclusion(rf *refusals, d *Dispatch, opt Options) {
+	ae := d.Doc.Environment.ArchExclusion
+	if ae != nil && d.Arch == "" {
+		// Only a both-arch dispatch records arch_exclusion, and its run directory
+		// holds both SUT hosts: read without --arch (the per-arch file renamed to
+		// results.json) it would load both hosts' directories and raw files. A
+		// legacy single-arch document carries no record and is not affected.
+		rf.add("R23", "%s: %s carries environment.arch_exclusion, so it is one arch of a both-arch dispatch: read it with --arch", d.Role, d.ResultsName)
+		return
+	}
+	if ae == nil {
+		if d.Arch != "" {
+			rf.add("R23", "%s: %s carries no environment.arch_exclusion: a both-arch document records the verdict of its dispatch", d.Role, d.ResultsName)
+		}
+		return
+	}
+	if p := ae.Problem(); p != "" {
+		rf.add("R23", "%s: %s", d.Role, p)
+	}
+	if ae.Policy != report.ExclusionHeavy {
+		return
+	}
+	err := opt.OverlapVerdict.Covers(d.Doc.BenchmarkConfig.StartedAt)
+	switch {
+	case opt.OverlapVerdict == nil && opt.OverlapVerdictErr != nil:
+		err = opt.OverlapVerdictErr
+	case opt.OverlapVerdict != nil && opt.OverlapCriteriaErr != nil:
+		err = fmt.Errorf("the verdict cannot be bound to the criteria: %w", opt.OverlapCriteriaErr)
+	case opt.OverlapVerdict != nil && opt.OverlapCriteria == "":
+		err = errors.New("the verdict cannot be bound to the criteria: no --overlap-criteria file was given")
+	case opt.OverlapVerdict != nil:
+		if berr := opt.OverlapVerdict.BoundTo(opt.OverlapCriteria); berr != nil {
+			err = berr
+		}
+	}
+	if err != nil {
+		rf.add("R23", "%s: the document is of the client-lock policy heavy, which is composed only under a recorded passed overlap validation verdict that covers it (--overlap-verdict): %v", d.Role, err)
+	}
+}
+
+// archExclusionRecord is what the composition says about the arch policy: the
+// policy, and for heavy the verdict it was composed under. The counters stay in
+// environment.arch_exclusion of the composed document (summed over both halves).
+func archExclusionRecord(c, p *Dispatch, opt Options) *ArchExclusionRecord {
+	ca, pa := c.Doc.Environment.ArchExclusion, p.Doc.Environment.ArchExclusion
+	if ca == nil || pa == nil {
+		return nil
+	}
+	r := &ArchExclusionRecord{Policy: ca.Policy, PeerArch: ca.PeerArch, CellOrder: ca.CellOrder, PeerExposure: peerExposure(ca)}
+	if ca.Policy == report.ExclusionHeavy && opt.OverlapVerdict != nil {
+		r.Verdict = &VerdictRecord{
+			ValidationRuns:       opt.OverlapVerdict.ValidationRuns,
+			CriteriaSHA256:       opt.OverlapVerdict.CriteriaSHA256,
+			ValidationFinishedAt: opt.OverlapVerdict.ValidationFinishedAt.UTC().Format(time.RFC3339),
+		}
+	}
+	return r
+}
+
+// sumArchExclusion is the verdict of the composed document: the counters of the
+// two halves added, so the composed document's load_windows (the two halves'
+// windows) and its record cover the same passes. R11 made the configuration the
+// same, R23 made both halves clean.
+func sumArchExclusion(a, b *report.ArchExclusion) *report.ArchExclusion {
+	s := *a
+	s.Checked += b.Checked
+	s.PeerChecked += b.PeerChecked
+	s.HeavyHeavyOverlaps += b.HeavyHeavyOverlaps
+	s.HeavyLightOverlaps += b.HeavyLightOverlaps
+	s.LightLightOverlaps += b.LightLightOverlaps
+	s.Violations += b.Violations
+	s.MissingTimestamps += b.MissingTimestamps
+	s.LockWaitSeconds += b.LockWaitSeconds
+	return &s
+}
+
 // envConfig is the configuration part of the environment: the measurements of
 // the NIC placement readback are dropped.
 func envConfig(e report.Environment) any {
@@ -683,7 +815,16 @@ func envConfig(e report.Environment) any {
 		x := e.NICIRQPlacement
 		n = &nic{x.Host, x.Interface, x.Vector, x.Binding, x.CPU}
 	}
-	ae, _ := json.Marshal(e.ArchExclusion)
+	// arch_exclusion: the configuration of the lock (policy, peer arch, cell
+	// order) and the class of peer exposure the half was measured under
+	// (peerExposure). Its counters (windows checked, overlaps, lock wait) are
+	// measurements of one dispatch and differ between two dispatches of the same
+	// configuration, so they are not compared; R23 checks each document's own
+	// verdict.
+	ae := ""
+	if x := e.ArchExclusion; x != nil {
+		ae = x.Policy + "|" + x.PeerArch + "|" + x.CellOrder + "|" + peerExposure(x)
+	}
 	return struct {
 		Sysctls     []string          `json:"kernel_sysctls_applied"`
 		LoadgenHost string            `json:"loadgen_host"`
@@ -692,7 +833,7 @@ func envConfig(e report.Environment) any {
 		SUTEnv      map[string]string `json:"sut_env"`
 		NIC         *nic              `json:"nic_irq_placement"`
 		ArchExcl    string            `json:"arch_exclusion"`
-	}{e.KernelSysctlsApplied, e.LoadgenHost, e.Fabric, e.FabricLineRateBitsPerSec, e.SUTEnv, n, string(ae)}
+	}{e.KernelSysctlsApplied, e.LoadgenHost, e.Fabric, e.FabricLineRateBitsPerSec, e.SUTEnv, n, ae}
 }
 
 func anchorIdentityDiff(a, b *report.ServerResult) string {

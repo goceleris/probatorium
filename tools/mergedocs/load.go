@@ -41,12 +41,35 @@ type columnDir struct {
 	Rollup    string // absolute path of that file, when present
 }
 
+// archSUTHost is the SUT host of each architecture of a both-arch dispatch
+// (the cluster: msa2-server is the amd64 SUT, msr1 the arm64 one).
+var archSUTHost = map[string]string{"amd64": "msa2-server", "arm64": "msr1"}
+
+// normArch maps the spellings of an architecture to amd64 or arm64; "" and an
+// unknown name give "".
+func normArch(a string) string {
+	switch a {
+	case "amd64", "x86_64":
+		return "amd64"
+	case "arm64", "aarch64":
+		return "arm64"
+	}
+	return ""
+}
+
 // Dispatch is one input document with everything the composer reads.
 type Dispatch struct {
-	Role   string // "candidate" or "peers"
-	Dir    string // directory holding results.json
-	Doc    *report.Document
-	DocRaw []byte
+	Role string // "candidate" or "peers"
+	// Arch is "" for a single-arch dispatch (results.json) and "amd64" or
+	// "arm64" when the document is one arch of a both-arch dispatch
+	// (results-<arch>.json, timeseries-<arch>.json.gz): only that arch's SUT host
+	// directory and raw file are read.
+	Arch string
+	// ResultsName is the file the document was read from.
+	ResultsName string
+	Dir         string // directory holding the results file
+	Doc         *report.Document
+	DocRaw      []byte
 	// RoundTripErr is non-empty when results.json does not survive a decode
 	// into report.Document and an encode back to the same bytes (R20).
 	RoundTripErr string
@@ -64,16 +87,17 @@ type Dispatch struct {
 	Meta      Meta
 }
 
-// resolveRunDir finds the directory that holds results.json. dir itself, or
-// the single match of the artifact layout benchmark-tier-results-*/*-bench-*/.
-func resolveRunDir(dir string) (string, error) {
-	if st, err := os.Stat(filepath.Join(dir, "results.json")); err == nil && !st.IsDir() {
+// resolveRunDir finds the directory that holds the results file (results.json,
+// or results-<arch>.json of a both-arch dispatch). dir itself, or the single
+// match of the artifact layout benchmark-tier-results-*/*-bench-*/.
+func resolveRunDir(dir, name string) (string, error) {
+	if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() {
 		return dir, nil
 	}
 	var hits []string
 	for _, pat := range []string{
-		filepath.Join(dir, "benchmark-tier-results-*", "*-bench-*", "results.json"),
-		filepath.Join(dir, "*-bench-*", "results.json"),
+		filepath.Join(dir, "benchmark-tier-results-*", "*-bench-*", name),
+		filepath.Join(dir, "*-bench-*", name),
 	} {
 		m, _ := filepath.Glob(pat)
 		hits = append(hits, m...)
@@ -81,36 +105,55 @@ func resolveRunDir(dir string) (string, error) {
 	sort.Strings(hits)
 	switch len(hits) {
 	case 0:
-		return "", fmt.Errorf("no results.json under %s", dir)
+		return "", fmt.Errorf("no %s under %s", name, dir)
 	case 1:
 		return filepath.Dir(hits[0]), nil
 	}
-	return "", fmt.Errorf("%d results.json under %s: pass the run directory itself", len(hits), dir)
+	return "", fmt.Errorf("%d %s under %s: pass the run directory itself", len(hits), name, dir)
 }
 
-// LoadDispatch reads one run directory. metaPath may be empty.
+// LoadDispatch reads one run directory of a single-arch dispatch (results.json).
+// metaPath may be empty.
 func LoadDispatch(role, dir, metaPath string) (*Dispatch, error) {
-	run, err := resolveRunDir(dir)
+	return LoadDispatchArch(role, dir, metaPath, "")
+}
+
+// LoadDispatchArch reads one run directory. With arch "" it is a single-arch
+// dispatch (results.json, timeseries.json.gz). With arch "amd64" or "arm64" it
+// is the run directory of a BENCH_TARGET=both dispatch, which holds one document
+// per arch (results-<arch>.json, timeseries-<arch>.json.gz) and the bench
+// directories and raw files of both SUT hosts: only the named arch's document,
+// sidecar, SUT host directory and raw file are read, so the other arch's host
+// cannot reach the composition. metaPath may be empty.
+func LoadDispatchArch(role, dir, metaPath, arch string) (*Dispatch, error) {
+	resultsName, tsName, host := "results.json", "timeseries.json.gz", ""
+	if arch != "" {
+		if arch = normArch(arch); arch == "" {
+			return nil, fmt.Errorf("%s: --arch wants amd64 or arm64", role)
+		}
+		resultsName, tsName, host = "results-"+arch+".json", "timeseries-"+arch+".json.gz", archSUTHost[arch]
+	}
+	run, err := resolveRunDir(dir, resultsName)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", role, err)
 	}
-	d := &Dispatch{Role: role, Dir: run}
-	d.DocRaw, err = os.ReadFile(filepath.Join(run, "results.json"))
+	d := &Dispatch{Role: role, Arch: arch, ResultsName: resultsName, Dir: run}
+	d.DocRaw, err = os.ReadFile(filepath.Join(run, resultsName))
 	if err != nil {
 		return nil, err
 	}
 	var doc report.Document
 	if err := json.Unmarshal(d.DocRaw, &doc); err != nil {
-		d.RoundTripErr = fmt.Sprintf("%s: results.json does not decode into report.Document: %v", role, err)
+		d.RoundTripErr = fmt.Sprintf("%s: %s does not decode into report.Document: %v", role, resultsName, err)
 	} else {
 		d.Doc = &doc
 		out, merr := json.MarshalIndent(&doc, "", "  ")
 		if merr != nil || !bytes.Equal(out, d.DocRaw) {
-			d.RoundTripErr = fmt.Sprintf("%s: results.json does not re-encode to the same bytes through report.Document (%d vs %d bytes): the composer checkout and the run disagree on the schema", role, len(out), len(d.DocRaw))
+			d.RoundTripErr = fmt.Sprintf("%s: %s does not re-encode to the same bytes through report.Document (%d vs %d bytes): the composer checkout and the run disagree on the schema", role, resultsName, len(out), len(d.DocRaw))
 		}
 	}
 
-	d.TSName = "timeseries.json.gz"
+	d.TSName = tsName
 	if b, err := os.ReadFile(filepath.Join(run, d.TSName)); err == nil {
 		d.HasTS, d.TSGz = true, b
 		var ts report.TimeseriesDoc
@@ -138,9 +181,13 @@ func LoadDispatch(role, dir, metaPath string) (*Dispatch, error) {
 	}
 	if es, err := os.ReadDir(filepath.Join(run, "raw")); err == nil {
 		for _, e := range es {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
-				d.RawFiles = append(d.RawFiles, e.Name())
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
 			}
+			if host != "" && e.Name() != host+".json" {
+				continue // the other arch's SUT host
+			}
+			d.RawFiles = append(d.RawFiles, e.Name())
 		}
 	}
 	if _, err := os.Stat(filepath.Join(run, "COMPOSITION.json")); err == nil {
@@ -153,6 +200,9 @@ func LoadDispatch(role, dir, metaPath string) (*Dispatch, error) {
 	for _, e := range es {
 		if !e.IsDir() || !strings.Contains(e.Name(), "-bench-") {
 			continue
+		}
+		if host != "" && !strings.HasSuffix(e.Name(), "-bench-"+host) {
+			continue // the other arch's SUT host
 		}
 		bd := benchDir{Name: e.Name()}
 		cs, err := os.ReadDir(filepath.Join(run, e.Name()))

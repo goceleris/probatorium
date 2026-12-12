@@ -26,6 +26,10 @@ var refusalCases = map[string]map[string]func(f *fixture){
 		"timeseries label differs from the document": func(f *fixture) { f.PTS.Arch = "arm64" },
 		"timeseries unlabelled":                      func(f *fixture) { f.CTS.Arch = "" },
 		"SUT host differs":                           func(f *fixture) { f.PBench = "20261123T150000-bench-msr1" },
+		"--arch says amd64, the documents are arm64": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.C.HostArchPair, f.P.HostArchPair = "linux/arm64", "linux/arm64"
+		},
 	},
 	"R2": {"schema differs": func(f *fixture) { f.P.SchemaVersion = "5.23" }},
 	"R3": {"harness commit differs": func(f *fixture) { f.PMeta["harness_commit"] = "def456" }},
@@ -87,10 +91,41 @@ var refusalCases = map[string]map[string]func(f *fixture){
 		"fabric":        func(f *fixture) { f.P.Environment.Fabric = "loopback" },
 		"sut env":       func(f *fixture) { f.P.Environment.SUTEnv = map[string]string{"X": "1"} },
 		"nic placement": func(f *fixture) { f.P.Environment.NICIRQPlacement = &report.NICIRQPlacement{Host: "msr1", CPU: 1} },
+		"arch policy: heavy and all": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.P.Environment.ArchExclusion.Policy = "all"
+		},
+		"arch policy: all and heavy": func(f *fixture) {
+			f.makeBoth("amd64", "all")
+			f.P.Environment.ArchExclusion.Policy = "heavy"
+			f.Opt.OverlapVerdict = mustVerdict("passed", t0.Add(-48*time.Hour))
+			f.Opt.OverlapCriteria = fixtureCriteria
+		},
+		"arch cell order": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.P.Environment.ArchExclusion.CellOrder = "reverse"
+		},
+		"peer exposure: heavy cells under peer load in one half only": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.P.Environment.ArchExclusion.HeavyLightOverlaps = 0
+		},
+		"peer exposure: light cells under peer load in one half only": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.C.Environment.ArchExclusion.LightLightOverlaps = 4
+		},
+		"arch peer": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.P.Environment.ArchExclusion.PeerArch = "amd64"
+		},
 	},
 	"R12": {
 		"same run id": func(f *fixture) { f.PMeta["run_id"] = f.CMeta["run_id"] },
 		"windows overlap": func(f *fixture) {
+			f.P.BenchmarkConfig.StartedAt = t0.Add(10 * time.Minute)
+			f.P.BenchmarkConfig.FinishedAt = t0.Add(40 * time.Minute)
+		},
+		"heavy both-arch halves whose windows overlap": func(f *fixture) {
+			f.makeBoth("arm64", "heavy")
 			f.P.BenchmarkConfig.StartedAt = t0.Add(10 * time.Minute)
 			f.P.BenchmarkConfig.FinishedAt = t0.Add(40 * time.Minute)
 		},
@@ -171,6 +206,86 @@ var refusalCases = map[string]map[string]func(f *fixture){
 	"R22": {"composed input": func(f *fixture) {
 		f.Extra = func(cr, pr string) { _ = os.WriteFile(filepath.Join(cr, "COMPOSITION.json"), []byte("{}"), 0o644) }
 	}},
+	"R23": {
+		"heavy, no verdict given": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapVerdict, f.Opt.OverlapVerdictErr = nil, nil
+		},
+		"heavy, the verdict file does not exist": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapVerdict, f.Opt.OverlapVerdictErr = nil, report.ErrNoOverlapVerdict
+		},
+		"heavy, the verdict file is malformed": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapVerdict, f.Opt.OverlapVerdictErr = nil, errors.New("verdict file has no criteria_sha256")
+		},
+		"heavy, the verdict is bound to other criteria": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapCriteria = strings.Repeat("0", 64)
+		},
+		"heavy, no criteria hash given": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapCriteria = ""
+		},
+		"heavy, the criteria hash file is malformed": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapCriteria, f.Opt.OverlapCriteriaErr = "", errors.New("the criteria hash file is not 64 lowercase hex digits and one newline")
+		},
+		"heavy, the verdict failed": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapVerdict = mustVerdict("failed", t0.Add(-48*time.Hour))
+		},
+		"heavy, the verdict is inconclusive": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapVerdict = mustVerdict("inconclusive", t0.Add(-48*time.Hour))
+		},
+		"heavy, the documents started before the validation ended": func(f *fixture) {
+			f.makeBoth("arm64", "heavy")
+			f.Opt.OverlapVerdict = mustVerdict("passed", t0.Add(48*time.Hour)) // both halves started earlier
+		},
+		"heavy, one half started before the validation ended": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.Opt.OverlapVerdict = mustVerdict("passed", t0.Add(time.Hour)) // the candidate half started at t0, the peers half 33 h later
+		},
+		"heavy, a half has an overlapping window pair": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.P.Environment.ArchExclusion.Violations = 2
+			f.P.Environment.ArchExclusion.HeavyHeavyOverlaps = 2
+		},
+		"heavy, a half has a window without a usable time": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.C.Environment.ArchExclusion.MissingTimestamps = 1
+		},
+		"heavy, nothing was compared in a half": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			for _, ae := range []*report.ArchExclusion{f.C.Environment.ArchExclusion, f.P.Environment.ArchExclusion} {
+				ae.Checked, ae.PeerChecked, ae.HeavyLightOverlaps = 0, 0, 0 // both halves alike, so only R23 sees it
+			}
+		},
+		"all, a half has an overlapping window pair": func(f *fixture) {
+			f.makeBoth("amd64", "all")
+			f.P.Environment.ArchExclusion.Violations = 1
+		},
+		"both-arch documents loaded without --arch (per-arch files renamed to results.json)": func(f *fixture) {
+			f.makeBoth("amd64", "heavy")
+			f.NoArchFlag = true
+			f.Extra = func(cr, pr string) {
+				for _, d := range []string{cr, pr} {
+					must0(os.Rename(filepath.Join(d, "results-amd64.json"), filepath.Join(d, "results.json")))
+					must0(os.Rename(filepath.Join(d, "timeseries-amd64.json.gz"), filepath.Join(d, "timeseries.json.gz")))
+				}
+			}
+		},
+		"both-arch documents without --arch, single-arch layout (no foreign host)": func(f *fixture) {
+			f.makeBoth("amd64", "all")
+			f.Arch, f.NoArchFlag = "", true
+		},
+		"policy off in both halves": func(f *fixture) { f.makeBoth("amd64", "off") },
+		"both-arch documents with no arch_exclusion": func(f *fixture) {
+			f.makeBoth("amd64", "all")
+			f.C.Environment.ArchExclusion, f.P.Environment.ArchExclusion = nil, nil
+		},
+	},
 }
 
 func TestRefusalCases(t *testing.T) {
@@ -361,5 +476,11 @@ func TestDateRequired(t *testing.T) {
 		if err == nil || errors.As(err, &re) || !strings.Contains(err.Error(), "--date") {
 			t.Fatalf("date %q: want a usage error, got %v", d, err)
 		}
+	}
+}
+
+func must0(err error) {
+	if err != nil {
+		panic(err)
 	}
 }

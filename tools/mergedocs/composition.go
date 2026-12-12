@@ -30,6 +30,11 @@ type Composition struct {
 	// (R3): the files that differ, none of which can change a measurement.
 	HarnessDiff *HarnessDiff `json:"harness_diff,omitempty"`
 
+	// ArchExclusion is the arch policy the two documents were measured under
+	// (both-arch dispatches only) and, for heavy, the recorded overlap validation
+	// verdict the composition was allowed under (R23).
+	ArchExclusion *ArchExclusionRecord `json:"arch_exclusion,omitempty"`
+
 	Dispatches map[string]DispatchRecord `json:"dispatches"`
 	GapHours   float64                   `json:"gap_hours_between_dispatches"`
 	Anchors    AnchorSection             `json:"anchors"`
@@ -37,6 +42,26 @@ type Composition struct {
 	ColumnsN   int                       `json:"columns_merged"`
 	Twin       TwinRecord                `json:"twin"`
 	Warnings   []string                  `json:"warnings,omitempty"`
+}
+
+// ArchExclusionRecord says which client-lock policy the documents of a
+// both-arch dispatch ran under.
+type ArchExclusionRecord struct {
+	Policy    string `json:"policy"`
+	PeerArch  string `json:"peer_arch"`
+	CellOrder string `json:"cell_order"`
+	// PeerExposure is the class both halves were measured under (R11): peer
+	// loaded or dark, heavy cells under peer load, light cells under peer load.
+	PeerExposure string         `json:"peer_exposure"`
+	Verdict      *VerdictRecord `json:"overlap_verdict,omitempty"`
+}
+
+// VerdictRecord is the recorded overlap validation verdict a heavy composition
+// was allowed under (docs/arch-exclusion-heavy-verdict.env).
+type VerdictRecord struct {
+	ValidationRuns       []string `json:"validation_runs"`
+	CriteriaSHA256       string   `json:"criteria_sha256"`
+	ValidationFinishedAt string   `json:"validation_finished_at"`
 }
 
 // RebootRecord is the reboot note of a composition.
