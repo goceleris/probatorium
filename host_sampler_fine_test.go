@@ -23,8 +23,12 @@ func TestFineHostSamplerUnitTests(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 not installed")
 	}
-	// bounded: a loop that never ends (a deadline ignored) must fail here, not at the suite's timeout
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	// bounded: a loop that never ends (a deadline ignored) must fail here, not at the suite's timeout.
+	// The bound is 8 minutes, not 3: under `go test -race ./...` on hosted runners the file was killed
+	// at the 3 minute bound after 54 of its 81 tests (180 s on the CI of #577, 12 Dec 2026) and after
+	// 57 of its 61 tests (210 s on main 80634fd2, 11 Dec 2026). The package timeouts (test.yml 15m, coverage.yml 15m)
+	// stay above this bound plus the rest of the package in the measured runs.
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, py, "-I", "ops/host-sampler/test_fine_sampler.py").CombinedOutput()
 	t.Logf("%s", out)
