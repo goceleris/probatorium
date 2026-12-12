@@ -60,18 +60,20 @@ func TestRows56Columns(t *testing.T) {
 			t.Fatalf("%s: module %v pin %s", c.Name, r.Bin, r.FrameworkVersion)
 		}
 	}
-	if !sort.StringsAreSorted(names) || len(plan) != 24 || cells != 36 {
-		t.Fatalf("%d columns and %d cells (sorted %v), want 24 and 36", len(plan), cells, sort.StringsAreSorted(names))
+	if !sort.StringsAreSorted(names) || len(plan) != 30 || cells != 45 {
+		t.Fatalf("%d columns and %d cells (sorted %v), want 30 and 45", len(plan), cells, sort.StringsAreSorted(names))
 	}
 }
 
-// TestRows56Design: the arm of each role is what the declaration says; in every window each block has its four roles once, in one contiguous run, with
-// base and cand neighbours; the twin is the baseline's own module.
+// TestRows56Design: the arm of each role is what the declaration says; in every window each block has its five roles once, in one contiguous run, with
+// base and cand neighbours; the twin is the baseline's own module; r1's four roles keep r1's order and the tag takes a different place in each window.
 func TestRows56Design(t *testing.T) {
 	want := map[string]map[string]string{
-		"row6": {"base": "r5", "twin": "r5", "cand": "r6", "ctl": "ctl6"},
-		"row5": {"base": "base", "twin": "base", "cand": "r5", "ctl": "ctl5"},
+		"row6": {"base": "r5", "twin": "r5", "cand": "r6", "ctl": "ctl6", "tag": "tag"},
+		"row5": {"base": "base", "twin": "base", "cand": "r5", "ctl": "ctl5", "tag": "tag"},
 	}
+	r1Order := [Rows56Windows][]string{{"twin", "base", "cand", "ctl"}, {"ctl", "cand", "base", "twin"}, {"base", "cand", "ctl", "twin"}}
+	tagAt := map[int]bool{}
 	for _, b := range Rows56Blocks {
 		if fmt.Sprint(b.Roles) != fmt.Sprint(want[b.Name]) {
 			t.Fatalf("%s: roles %v", b.Name, b.Roles)
@@ -90,23 +92,63 @@ func TestRows56Design(t *testing.T) {
 			}
 			sorted := slices.Clone(roles)
 			slices.Sort(sorted)
-			if len(at) != 4 || at[3]-at[0] != 3 || fmt.Sprint(sorted) != "[base cand ctl twin]" {
+			if len(at) != 5 || at[4]-at[0] != 4 || fmt.Sprint(sorted) != "[base cand ctl tag twin]" {
 				t.Fatalf("window %d %s: positions %v roles %v", w+1, b.Name, at, roles)
+			}
+			tagAt[slices.Index(roles, "tag")] = true
+			if r1 := slices.DeleteFunc(slices.Clone(roles), func(r string) bool { return r == "tag" }); fmt.Sprint(r1) != fmt.Sprint(r1Order[w]) {
+				t.Errorf("window %d %s: without the tag the roles are %v, r1 had %v", w+1, b.Name, r1, r1Order[w])
 			}
 			if d := slices.Index(roles, "base") - slices.Index(roles, "cand"); d != 1 && d != -1 {
 				t.Errorf("window %d %s: base and cand are not neighbours: %v", w+1, b.Name, roles)
 			}
 		}
 	}
+	if len(tagAt) != Rows56Windows {
+		t.Errorf("the tag takes %d different places over %d windows: %v", len(tagAt), Rows56Windows, tagAt)
+	}
 }
 
-// TestRows56Pins: each module's go.mod carries its pin and 'go 1.27.5', go.sum has the pin, and the five modules' sources are byte-identical.
+// rows56StripGCOption drops every line from a "// gc-option:begin" line to its "// gc-option:end" line, both included (the helper of servers/baseline_test.go
+// is a closure in another test; this is the same rule).
+func rows56StripGCOption(s string) string {
+	var out []string
+	skip := false
+	for _, ln := range strings.Split(s, "\n") {
+		switch tl := strings.TrimSpace(ln); {
+		case strings.HasPrefix(tl, "// gc-option:begin"):
+			skip = true
+		case strings.HasPrefix(tl, "// gc-option:end"):
+			skip = false
+		case !skip:
+			out = append(out, ln)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestRows56Pins: each module's go.mod carries its pin and 'go 1.27.5', go.sum has the pin, and the six modules' sources are byte-identical, except that the tag
+// module (celeris v1.5.11, which has no Config.GCPercent) is base's source with the gc-option blocks stripped and without gcpercent.go and gcpercent_test.go,
+// as servers/celeris_v1511 has them, and nothing else; its go.mod is base's with the celeris pin changed (x/net, x/sys and every other line the same).
 func TestRows56Pins(t *testing.T) {
 	rx := regexp.MustCompile(`(?m)^\s*github.com/goceleris/celeris (v\S+)\s*$`)
+	const gcBegin, gcEnd = "// gc-option:begin", "// gc-option:end"
 	first := strings.TrimPrefix(Rows56Arms["base"].Dir, "servers/")
 	files, err := filepath.Glob(first + "/*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatal("no sources", err)
+	}
+	// the exact number of gc-option blocks in the base source: server.go has two, debugvars.go one, the rest none
+	for _, f := range files {
+		src, _ := os.ReadFile(f)
+		want := map[string]int{"server.go": 2, "debugvars.go": 1}[filepath.Base(f)]
+		if nb, ne := strings.Count(string(src), gcBegin), strings.Count(string(src), gcEnd); nb != want || ne != want {
+			t.Errorf("%s has %d %q and %d %q markers, want %d of each", f, nb, gcBegin, ne, gcEnd, want)
+		}
+	}
+	baseMod, err := os.ReadFile(first + "/go.mod")
+	if err != nil {
+		t.Fatal(err)
 	}
 	seen := map[string]bool{}
 	for _, arm := range Rows56ArmOrder {
@@ -122,6 +164,9 @@ func TestRows56Pins(t *testing.T) {
 		if !strings.Contains(string(b), "\ngo 1.27.5\n") {
 			t.Errorf("%s: go.mod does not say go 1.27.5", arm)
 		}
+		if got := rx.ReplaceAllString(string(b), "X"); got != rx.ReplaceAllString(string(baseMod), "X") {
+			t.Errorf("%s: go.mod differs from base's in a line other than the celeris pin", arm)
+		}
 		sum, err := os.ReadFile(dir + "/go.sum")
 		if err != nil {
 			t.Fatal(err)
@@ -134,16 +179,39 @@ func TestRows56Pins(t *testing.T) {
 		}
 		seen[a.Pin] = true
 		other, _ := filepath.Glob(dir + "/*.go")
-		if len(other) != len(files) {
-			t.Fatalf("%s has %d go files, base %d", arm, len(other), len(files))
+		wantFiles := len(files)
+		if arm == "tag" {
+			wantFiles -= 2 // gcpercent.go and gcpercent_test.go: they use Config.GCPercent, which v1.5.11 lacks
+		}
+		if len(other) != wantFiles {
+			t.Fatalf("%s has %d go files, want %d (base has %d)", arm, len(other), wantFiles, len(files))
 		}
 		for _, f := range files {
+			if arm == "tag" && strings.HasPrefix(filepath.Base(f), "gcpercent") {
+				if _, err := os.Stat(filepath.Join(dir, filepath.Base(f))); err == nil {
+					t.Errorf("tag has %s", filepath.Base(f))
+				}
+				continue
+			}
 			x, err1 := os.ReadFile(f)
 			y, err2 := os.ReadFile(filepath.Join(dir, filepath.Base(f)))
-			if err1 != nil || err2 != nil || string(x) != string(y) {
+			if err1 != nil || err2 != nil {
+				t.Fatal(err1, err2)
+			}
+			want := string(x)
+			if arm == "tag" {
+				if strings.Contains(string(y), "gc-option") {
+					t.Errorf("tag: %s carries a gc-option marker", filepath.Base(f))
+				}
+				want = rows56StripGCOption(want)
+			}
+			if want != string(y) {
 				t.Errorf("%s differs in %s", filepath.Base(f), arm)
 			}
 		}
+	}
+	if !seen["v1.5.11"] {
+		t.Error("no arm pins the v1.5.11 release")
 	}
 	srv, err := os.ReadFile(first + "/server.go")
 	if err != nil || strings.Index(string(srv), "mountRows56(srv)") < 0 || strings.Index(string(srv), "mountRows56(srv)") > strings.Index(string(srv), "\tregisterRoutes(srv)") {
@@ -157,7 +225,7 @@ func TestRows56QueueFiles(t *testing.T) {
 	if dir == "" {
 		t.Skip("ROWS56_QUEUE_DIR unset")
 	}
-	labels := []string{"ROWS56amd64-r1", "ROWS56arm64-r1"}
+	labels := []string{"ROWS56amd64-r2", "ROWS56arm64-r2"}
 	if only := os.Getenv("ROWS56_QUEUES"); only != "" {
 		labels = strings.Fields(only)
 	}
@@ -171,7 +239,7 @@ func TestRows56QueueFiles(t *testing.T) {
 		}
 		cnt := map[string]int{}
 		total := 0
-		rx := regexp.MustCompile(`^([a-z0-9-]+)/pr56-\d{3}-(row5|row6)-(base|twin|cand|ctl)$`)
+		rx := regexp.MustCompile(`^([a-z0-9-]+)/pr56-\d{3}-(row5|row6)-(base|twin|cand|ctl|tag)$`)
 		for _, f := range strings.Fields(strings.Split(strings.TrimRight(string(b), "\n"), "\t")[3]) {
 			if rest, ok := strings.CutPrefix(f, "cells="); ok {
 				for _, c := range strings.Split(rest, ",") {
@@ -184,11 +252,11 @@ func TestRows56QueueFiles(t *testing.T) {
 				}
 			}
 		}
-		if total != 36 || len(cnt) != 12 {
-			t.Fatalf("%s: %d cells in %d groups, want 36 in 12", label, total, len(cnt))
+		if total != 45 || len(cnt) != 15 {
+			t.Fatalf("%s: %d cells in %d groups, want 45 in 15", label, total, len(cnt))
 		}
 		for _, k := range []string{"row6/r56-miss", "row6/get-simple", "row5/r56-miss-h2"} {
-			for _, role := range []string{"base", "twin", "cand", "ctl"} {
+			for _, role := range []string{"base", "twin", "cand", "ctl", "tag"} {
 				if cnt[k+"/"+role] != 3 {
 					t.Errorf("%s: %s/%s: %d cells, want 3", label, k, role, cnt[k+"/"+role])
 				}
@@ -200,7 +268,7 @@ func TestRows56QueueFiles(t *testing.T) {
 
 // TestRows56QueueNegative: the checker rejects every one of these changes.
 func TestRows56QueueNegative(t *testing.T) {
-	const label = "ROWS56arm64-r1"
+	const label = "ROWS56arm64-r2"
 	good := Rows56QueueLine(label)
 	if err := rows56CheckLine(label, good); err != nil {
 		t.Fatal(err)
@@ -208,11 +276,13 @@ func TestRows56QueueNegative(t *testing.T) {
 	bads := map[string]string{
 		"swapped column":      strings.Replace(good, "get-simple/pr56-001-row6-twin", "get-simple/pr56-002-row6-base", 1),
 		"dropped miss cell":   strings.Replace(good, "r56-miss/pr56-001-row6-twin,", "", 1),
-		"dropped h2 cell":     strings.Replace(good, "r56-miss-h2/pr56-005-row5-twin,", "", 1),
+		"dropped h2 cell":     strings.Replace(good, "r56-miss-h2/pr56-006-row5-twin,", "", 1),
 		"missing control5":    strings.Replace(good, ",celeris_r56ctl5", "", 1),
 		"missing control6":    strings.Replace(good, ",celeris_r56ctl6", "", 1),
+		"missing tag module":  strings.Replace(good, ",celeris_r56tag", "", 1),
+		"dropped tag cell":    strings.Replace(good, "r56-miss-h2/pr56-010-row5-tag,", "", 1),
 		"changed ref":         strings.Replace(good, Rows56Ref, "main", 1),
-		"changed label":       strings.Replace(good, label, "ROWS56arm64-r2", 1),
+		"changed label":       strings.Replace(good, label, "ROWS56arm64-r3", 1),
 		"extra field":         strings.Replace(good, "-f publish=false", "-f publish=false -f sampler_interval=0.05", 1),
 		"publishes":           strings.Replace(good, "-f publish=false", "-f publish=true", 1),
 		"wrong target":        strings.Replace(good, "target=msr1", "target=msa2-server", 1),
