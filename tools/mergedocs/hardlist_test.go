@@ -84,7 +84,7 @@ func (f *fixture) args(t testing.TB, out string) []string {
 	return args
 }
 
-// Every mutation of refusalCases (R1..R22, 40 cases) through the command: exit
+// Every mutation of refusalCases (R1..R22, 46 cases) through the command: exit
 // 2, exactly the declared ID on stderr, and nothing written.
 func TestEveryRefusalCaseWritesNothing(t *testing.T) {
 	n := 0

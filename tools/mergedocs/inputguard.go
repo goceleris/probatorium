@@ -25,8 +25,14 @@ import (
 //     name: "..", a name holding a separator, a backslash, a control character,
 //     or one that does not start with a letter, digit or underscore.
 //
-// The directory the operator names on the command line is not checked: it is
-// the operator's path, not artifact content.
+// What the operator names on the command line is checked only as far as it is
+// the run directory itself (a link there is refused; pass the real path): the
+// path components above it, and the given directory when a run directory lies
+// below it, are the operator's, not artifact content.
+//
+// The name check covers every entry directly under a bench directory and every
+// entry of raw/, so a stray file such as .DS_Store stops the load; clear it or
+// copy the run directory first.
 
 // plainName is a name the composer may turn into a path: no separator, no "..".
 var plainName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+=@-]*$`)
