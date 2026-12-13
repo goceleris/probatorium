@@ -84,6 +84,11 @@ done
 read -r -a envs <<<"$STRESS_ENV"
 
 hdr binary_sha256 "$(sha256sum "$STRESS_BENCH_BIN" | awk '{print $1}')"
+# How the binary was built (cluster-host.sh build_env_record), so it can be rebuilt bit for bit; only written when the host script passed them.
+[ -z "${STRESS_GO_VERSION-}" ] || hdr go_version "$(clean "$STRESS_GO_VERSION")"
+[ -z "${STRESS_BUILD_ENV-}" ] || hdr go_env "$(clean "$STRESS_BUILD_ENV")"
+[ -z "${STRESS_CC_VERSION-}" ] || hdr cc_version "$(clean "$STRESS_CC_VERSION")"
+[ -z "${STRESS_BUILD_INFO-}" ] || hdr build_info "$(clean "$STRESS_BUILD_INFO")"
 read -r l1b _ </proc/loadavg
 hdr load1_before "$l1b"
 

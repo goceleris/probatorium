@@ -278,6 +278,40 @@ prebuild_arms() {
 	done
 }
 
+# build_env_record ARM BINARY (bench): record how ARM's test binary was built, so it can be rebuilt bit for bit (coordinator's rule of 13 Dec 2026): the
+# go version, the build-relevant `go env` values (CGO_ENABLED, CC, GOFLAGS, GOAMD64/GOARM64, GOTOOLCHAIN ...), the C compiler's version when cgo is on, and the
+# build settings the binary itself carries (`go version -m`). The facts file gets the full `go env` and those settings; build_goversion/build_env/build_cc/build_info
+# keep the one-line forms that bench-obs.sh writes into every observation's header. It only reads and records: it never fails the job and changes no build input.
+build_env_record() {
+	local arm=$1 bin=$2 n v line="" cgo cc
+	local -a ccw=()
+	for n in GOOS GOARCH CGO_ENABLED CC CXX GOFLAGS GOAMD64 GOARM64 GOEXPERIMENT GOTOOLCHAIN CGO_CFLAGS CGO_LDFLAGS; do
+		v=$(cd "celeris-$arm" && go env "$n" 2>/dev/null) || v="?"
+		line="${line:+$line }$n=${v// /_}"
+	done
+	build_goversion[$arm]=$(cd "celeris-$arm" && go version 2>&1 | head -n 1) || build_goversion[$arm]="?"
+	build_env[$arm]=$line
+	cgo=$(cd "celeris-$arm" && go env CGO_ENABLED 2>/dev/null) || cgo="?"
+	if [ "$cgo" = 1 ]; then
+		cc=$(cd "celeris-$arm" && go env CC 2>/dev/null) || cc=""
+		read -r -a ccw <<<"$cc"
+		build_cc[$arm]=$( ( "${ccw[@]}" --version 2>&1 | head -n 1 ) || true )
+		[ -n "${build_cc[$arm]}" ] || build_cc[$arm]="unreadable, $cc --version gave nothing"
+	else
+		build_cc[$arm]="none, CGO_ENABLED=$cgo"
+	fi
+	build_info[$arm]=$(go version -m "$bin" 2>/dev/null | awk '$1 == "build" { $1 = ""; printf "%s", $0 }') || build_info[$arm]="?"
+	section "build environment of arm $arm"
+	{
+		echo "go version: ${build_goversion[$arm]}"
+		echo "build env: $line"
+		echo "C compiler: ${build_cc[$arm]}"
+		echo "binary build settings (go version -m):${build_info[$arm]}"
+		echo "go env (full, in celeris-$arm):"
+		(cd "celeris-$arm" && go env) 2>&1 || true
+	} >>"$STRESS_FACTS" 2>&1 || true
+}
+
 # prebuild_bench (bench): build every arm's test binary once, with -trimpath
 # (and -tags when asked), into $TMPDIR/bench/ARM.test, and KEEP it: the
 # observations run these bytes. The same toolchain builds every arm (setup-go
@@ -307,6 +341,7 @@ prebuild_bench() {
 			>"$TMPDIR/prebuild-$arm.log" 2>&1 || rc=$?
 		if [ "$rc" = 0 ] && [ -x "$out" ]; then
 			note "prebuild $arm: binary $(sha256sum "$out" | awk '{print $1}') (go test -c ${build[*]} $pkg_out)"
+			build_env_record "$arm" "$out"
 		else
 			note "prebuild $arm: go test -c exited $rc"
 			tail -n 30 "$TMPDIR/prebuild-$arm.log" >>"$STRESS_FACTS" 2>/dev/null || true
@@ -472,7 +507,7 @@ main() {
 	snapshot "before the first shard"
 
 	cpuset="" perf_state="off" quiet="" pre_refuse=""
-	local -A bench_pkg=()
+	local -A bench_pkg=() build_goversion=() build_env=() build_cc=() build_info=()
 	if [ "$STRESS_MODE" = "timing" ] || [ "$STRESS_MODE" = "bench" ]; then
 		: "${STRESS_CPUS:?}" "${STRESS_PMU:?}"
 		command -v taskset >/dev/null || pre_refuse="taskset is not installed"
@@ -528,6 +563,7 @@ main() {
 			STRESS_CASE=$c STRESS_SHARD=$shard STRESS_OBS_SEQ=$i \
 				STRESS_CELERIS_SHA=${sha_of[$c]:?no commit for case $c} \
 				STRESS_BENCH_BIN="$TMPDIR/bench/$c.test" STRESS_BENCH_DIR="$(pwd)/$bdir" \
+				STRESS_GO_VERSION="${build_goversion[$c]-}" STRESS_BUILD_ENV="${build_env[$c]-}" STRESS_CC_VERSION="${build_cc[$c]-}" STRESS_BUILD_INFO="${build_info[$c]-}" \
 				STRESS_LOG="$STRESS_LOG_DIR/${c}__${STRESS_ARCH}__${shard}.bench" \
 				in_session bash "$here/bench-obs.sh" || rc=$?
 			[ "$rc" = 0 ] || refused=$((refused + 1))
