@@ -1,0 +1,5 @@
+# the overlap verdict and criteria cases are byte exact (CRLF, no final newline): never convert
+report/testdata/overlapverdict/* -text
+report/testdata/overlapcriteria/* -text
+docs/arch-exclusion-heavy-criteria.sha256 -text
+report/testdata/*.json.gz binary
