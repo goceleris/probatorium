@@ -89,6 +89,8 @@ hdr binary_sha256 "$(sha256sum "$STRESS_BENCH_BIN" | awk '{print $1}')"
 [ -z "${STRESS_BUILD_ENV-}" ] || hdr go_env "$(clean "$STRESS_BUILD_ENV")"
 [ -z "${STRESS_CC_VERSION-}" ] || hdr cc_version "$(clean "$STRESS_CC_VERSION")"
 [ -z "${STRESS_BUILD_INFO-}" ] || hdr build_info "$(clean "$STRESS_BUILD_INFO")"
+# These four are for the header only: the benchmark process must start with exactly the environment it had before they existed.
+unset STRESS_GO_VERSION STRESS_BUILD_ENV STRESS_CC_VERSION STRESS_BUILD_INFO
 read -r l1b _ </proc/loadavg
 hdr load1_before "$l1b"
 
