@@ -22,6 +22,12 @@ type fixture struct {
 	Opt          Options
 	Post         func(cdir, pdir string)
 	Extra        func(cdir, pdir string) // extra files written before loading
+	// Arch is "" for the single-arch layout, "amd64" or "arm64" for the run
+	// directory of a both-arch dispatch (makeBoth).
+	Arch string
+	// NoArchFlag loads the dispatches as a single-arch layout (no --arch) whatever
+	// Arch wrote.
+	NoArchFlag bool
 }
 
 var t0 = time.Date(2026, 11, 22, 6, 0, 0, 0, time.UTC)
@@ -143,16 +149,28 @@ func sort1(d *report.Document) {
 
 // writeDispatch writes one run directory the way the runner lays it out.
 func writeDispatch(t testing.TB, dir string, d *report.Document, ts *report.TimeseriesDoc, meta map[string]string, bench string) string {
+	return writeDispatchArch(t, dir, d, ts, meta, bench, "")
+}
+
+// writeDispatchArch writes the run directory of a single-arch dispatch (arch "")
+// or of a both-arch dispatch (arch amd64 or arm64): results-<arch>.json,
+// timeseries-<arch>.json.gz, and the bench directory and raw file of BOTH SUT
+// hosts, the other arch's holding a column that must never reach a composition.
+func writeDispatchArch(t testing.TB, dir string, d *report.Document, ts *report.TimeseriesDoc, meta map[string]string, bench, arch string) string {
 	t.Helper()
 	run := filepath.Join(dir, "run")
 	must(t, os.MkdirAll(filepath.Join(run, "raw"), 0o755))
 	b, err := json.MarshalIndent(d, "", "  ")
 	must(t, err)
-	must(t, os.WriteFile(filepath.Join(run, "results.json"), b, 0o644))
+	resultsName, tsName, rawName := "results.json", "timeseries.json.gz", "msa2-server.json"
+	if arch != "" {
+		resultsName, tsName, rawName = "results-"+arch+".json", "timeseries-"+arch+".json.gz", archSUTHost[arch]+".json"
+	}
+	must(t, os.WriteFile(filepath.Join(run, resultsName), b, 0o644))
 	if ts != nil {
 		gz, err := ts.MarshalGzip()
 		must(t, err)
-		must(t, os.WriteFile(filepath.Join(run, "timeseries.json.gz"), gz, 0o644))
+		must(t, os.WriteFile(filepath.Join(run, tsName), gz, 0o644))
 	}
 	bv := map[string]any{}
 	for _, r := range d.Benchmarks {
@@ -160,7 +178,18 @@ func writeDispatch(t testing.TB, dir string, d *report.Document, ts *report.Time
 	}
 	bj, _ := json.Marshal(map[string]any{"competitor_columns": bv})
 	must(t, os.WriteFile(filepath.Join(run, "bench-vars.json"), bj, 0o644))
-	must(t, os.WriteFile(filepath.Join(run, "raw", "msa2-server.json"), []byte(`{"cells":[]}`), 0o644))
+	must(t, os.WriteFile(filepath.Join(run, "raw", rawName), []byte(`{"cells":[]}`), 0o644))
+	if arch != "" {
+		other := "arm64"
+		if arch == "arm64" {
+			other = "amd64"
+		}
+		oh := archSUTHost[other]
+		must(t, os.WriteFile(filepath.Join(run, "raw", oh+".json"), []byte(`{"cells":[]}`), 0o644))
+		fd := filepath.Join(run, strings.Replace(bench, "-bench-"+archSUTHost[arch], "-bench-"+oh, 1), "00-foreign-"+other)
+		must(t, os.MkdirAll(fd, 0o755))
+		must(t, os.WriteFile(filepath.Join(fd, "results.json"), []byte(`{}`), 0o644))
+	}
 	for _, r := range d.Benchmarks {
 		cd := filepath.Join(run, bench, "00-"+r.Name)
 		must(t, os.MkdirAll(cd, 0o755))
@@ -188,14 +217,18 @@ func (f *fixture) load(t testing.TB) (*Dispatch, *Dispatch, string, string) {
 	t.Helper()
 	root := t.TempDir()
 	cdir, pdir := filepath.Join(root, "c"), filepath.Join(root, "p")
-	cr := writeDispatch(t, cdir, f.C, f.CTS, f.CMeta, f.CBench)
-	pr := writeDispatch(t, pdir, f.P, f.PTS, f.PMeta, f.PBench)
+	cr := writeDispatchArch(t, cdir, f.C, f.CTS, f.CMeta, f.CBench, f.Arch)
+	pr := writeDispatchArch(t, pdir, f.P, f.PTS, f.PMeta, f.PBench, f.Arch)
 	if f.Extra != nil {
 		f.Extra(cr, pr)
 	}
-	c, err := LoadDispatch("candidate", cr, filepath.Join(cdir, "meta.txt"))
+	loadArch := f.Arch
+	if f.NoArchFlag {
+		loadArch = ""
+	}
+	c, err := LoadDispatchArch("candidate", cr, filepath.Join(cdir, "meta.txt"), loadArch)
 	must(t, err)
-	p, err := LoadDispatch("peers", pr, filepath.Join(pdir, "meta.txt"))
+	p, err := LoadDispatchArch("peers", pr, filepath.Join(pdir, "meta.txt"), loadArch)
 	must(t, err)
 	return c, p, cr, pr
 }
@@ -208,4 +241,56 @@ func (f *fixture) compose(t testing.TB) (*Result, error) {
 		opt.Anchors = DefaultAnchors
 	}
 	return Compose(c, p, opt)
+}
+
+// fixtureCriteria is the committed criteria hash the fixture verdicts are bound to.
+const fixtureCriteria = "76c14e3e28b4531b22b4e2ce34576d31eeb894f3dace9eb659078c827f6b6e21"
+
+// verdictRuns is the validation_runs of a fixture verdict: the six labelled runs.
+const verdictRuns = "V160F-L09a-ovrv3-A1:39600000001,V160F-L09a-ovrv3-A2:39600000002,V160F-L09a-ovrv3-B:39600000003," +
+	"V160F-L09b-ovrv1-A1:39600000004,V160F-L09b-ovrv1-A2:39600000005,V160F-L09b-ovrv1-B:39600000006"
+
+// mustVerdict is a recorded overlap validation verdict file, finished at the
+// given time (constants only: a parse failure is a bug in the test).
+func mustVerdict(verdict string, finished time.Time) *report.OverlapVerdict {
+	v, err := report.ParseOverlapVerdict([]byte("verdict=" + verdict + "\nvalidation_runs=" + verdictRuns + "\ncriteria_sha256=" +
+		fixtureCriteria + "\nvalidation_finished_at=" + finished.UTC().Format(time.RFC3339) + "\n"))
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// makeBoth turns the fixture into the two halves of ONE architecture taken from
+// two BENCH_TARGET=both dispatches: each half is that arch's document of its
+// dispatch (results-<arch>.json), carrying the arch_exclusion verdict of its own
+// dispatch (different counters in the two halves, as in any two real dispatches),
+// and the run directories also hold the other arch's host. A heavy fixture carries
+// a passed verdict that finished before the documents started.
+func (f *fixture) makeBoth(arch, policy string) {
+	other, order := "arm64", "forward"
+	if arch == "arm64" {
+		other, order = "amd64", "reverse"
+	}
+	pair, host := "linux/"+arch, archSUTHost[arch]
+	f.Arch = arch
+	for _, d := range []*report.Document{f.C, f.P} {
+		d.HostArchPair = pair
+	}
+	tag := archTag(pair)
+	f.CTS.Arch, f.PTS.Arch = tag, tag
+	f.CBench, f.PBench = "20261122T060000-bench-"+host, "20261123T150000-bench-"+host
+	mk := func(n, hl int, wait float64) *report.ArchExclusion {
+		ae := &report.ArchExclusion{Policy: policy, PeerArch: other, CellOrder: order, Checked: n, PeerChecked: n, LockWaitSeconds: wait}
+		if policy == report.ExclusionHeavy {
+			ae.HeavyLightOverlaps = hl
+		}
+		return ae
+	}
+	f.C.Environment.ArchExclusion = mk(63, 102, 321.5)
+	f.P.Environment.ArchExclusion = mk(61, 87, 280.25)
+	if policy == report.ExclusionHeavy {
+		f.Opt.OverlapVerdict = mustVerdict("passed", t0.Add(-48*time.Hour))
+		f.Opt.OverlapCriteria = fixtureCriteria
+	}
 }
