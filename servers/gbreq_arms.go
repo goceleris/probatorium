@@ -27,6 +27,7 @@ var GBReqRoles = map[string]GBReqRole{
 	"main":  {Dir: "servers/celeris_gbreqa", Pin: "v1.5.12-0.20261213121706-f17b4a7321e0"},
 	"p1583": {Dir: "servers/celeris_gbreqb", Pin: "v1.5.12-0.20261213213317-2a90e5efe39a"},
 	"twin":  {Dir: "servers/celeris_gbreqc", Pin: "v1.5.12-0.20261213121706-f17b4a7321e0"},
+	"d":     {Dir: "servers/celeris_gbreqd", Pin: "v1.5.12-0.20261213215119-ff49b6129bac"},
 }
 
 // GBReqCells are the rows of every column, in the runner's alphabetical order.
@@ -51,6 +52,8 @@ type GBReqForm struct {
 var GBReqForms = []GBReqForm{
 	{Key: "3", Prefix: "gbr", Branch: "ab/gob1583breq-20261213", Tag: "REQ1583", Modules: "celeris_gbreqa,celeris_gbreqb,celeris_gbreqc",
 		Rows: [3][]string{{"main", "p1583", "twin"}, {"p1583", "twin", "main"}, {"twin", "main", "p1583"}}},
+	{Key: "4", Prefix: "gbq", Branch: "ab/gob1583breqd-20261213", Tag: "REQ1583D", Modules: "celeris_gbreqa,celeris_gbreqb,celeris_gbreqc,celeris_gbreqd",
+		Rows: [3][]string{{"main", "p1583", "twin", "d"}, {"d", "twin", "p1583", "main"}, {"twin", "main", "d", "p1583"}}},
 }
 
 // GBReqCol is one column of a queue.
