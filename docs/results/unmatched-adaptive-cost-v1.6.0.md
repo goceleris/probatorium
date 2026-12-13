@@ -1,8 +1,8 @@
-# Unmatched requests and HTTP/2 response fields: cost of celeris #1690 and #1697 in v1.6.0
+# Unmatched requests and HTTP/2 response fields: cost of celeris #1690, #1697 and #1713 in v1.6.0
 
-Measured on the benchmark cluster, amd64 (msa2-server) and arm64 (msr1), on 12 and 13 Dec 2026. Part 1 (celeris #1690, the unmatched chain is adaptive under the sync default) is measured in the probatorium runs [49028207617](https://github.com/goceleris/probatorium/actions/runs/49028207617) (amd64 cells), [49035316806](https://github.com/goceleris/probatorium/actions/runs/49035316806) (arm64 cells), [49046381113](https://github.com/goceleris/probatorium/actions/runs/49046381113) (amd64, with a layout control), [49061363751](https://github.com/goceleris/probatorium/actions/runs/49061363751) (arm64 repeat), [49044432702](https://github.com/goceleris/probatorium/actions/runs/49044432702) (go-benchmark of the unmatched request path) and [49100839847](https://github.com/goceleris/probatorium/actions/runs/49100839847) (router lookup go-benchmark). Part 2 (celeris #1697, no connection-specific response fields over HTTP/2) is measured in [49065292485](https://github.com/goceleris/probatorium/actions/runs/49065292485) and [49050131787](https://github.com/goceleris/probatorium/actions/runs/49050131787) (go-benchmarks of the encoder) and in [49052465145](https://github.com/goceleris/probatorium/actions/runs/49052465145) (amd64) and [49056500255](https://github.com/goceleris/probatorium/actions/runs/49056500255) (arm64), the cluster cells. Every figure below is copied from the read file of its run (the file names are listed at the end); no figure is computed on this page: every difference and percentage is the one the read prints.
+Measured on the benchmark cluster, amd64 (msa2-server) and arm64 (msr1), on 12 and 13 Dec 2026. Part 1 (celeris #1690, the unmatched chain is adaptive under the sync default) is measured in the probatorium runs [49028207617](https://github.com/goceleris/probatorium/actions/runs/49028207617) (amd64 cells), [49035316806](https://github.com/goceleris/probatorium/actions/runs/49035316806) (arm64 cells), [49046381113](https://github.com/goceleris/probatorium/actions/runs/49046381113) (amd64, with a layout control), [49061363751](https://github.com/goceleris/probatorium/actions/runs/49061363751) (arm64 repeat), [49044432702](https://github.com/goceleris/probatorium/actions/runs/49044432702) (go-benchmark of the unmatched request path) and [49100839847](https://github.com/goceleris/probatorium/actions/runs/49100839847) (router lookup go-benchmark). Part 2 (celeris #1697, no connection-specific response fields over HTTP/2) is measured in [49065292485](https://github.com/goceleris/probatorium/actions/runs/49065292485) and [49050131787](https://github.com/goceleris/probatorium/actions/runs/49050131787) (go-benchmarks of the encoder) and in [49052465145](https://github.com/goceleris/probatorium/actions/runs/49052465145) (amd64) and [49056500255](https://github.com/goceleris/probatorium/actions/runs/49056500255) (arm64), the cluster cells. Part 3 (celeris #1713, no connection-specific response fields over HTTP/2 on the std engine) is measured in [49140218033](https://github.com/goceleris/probatorium/actions/runs/49140218033) (go-benchmark of the std engine's HTTP/2 response write). Every figure below is copied from the read file of its run (the file names are listed at the end); no figure is computed on this page: every difference and percentage is the one the read prints.
 
-The measured changes are celeris #1690 (merged as f17b4a73) and celeris #1697 (merged as f7139a58).
+The measured changes are celeris #1690 (merged as f17b4a73), celeris #1697 (merged as f7139a58) and celeris #1713 (not merged as this page is written; measured on its head 4f717adc against main f17b4a73).
 
 ## Part 1: celeris #1690, the unmatched chain under the sync default
 
@@ -260,6 +260,112 @@ The cell `hdr1695-h2` sends a header-heavy HTTP/2 response (13 fields with `:sta
 - The cells that run no changed code: `get-json-h2` (pre-encoded block) rate against base -2.65 % on amd64 with its control at -2.65 % (the read verdict is PLACEMENT) and -1.98 % on arm64 (CLEAR); `get-simple` (HTTP/1.1) +0.32 % on amd64 and +0.19 % on arm64 (CLEAR).
 - These cells were not repeated for the shipped shape.
 
+## Part 3: celeris #1713, the Std engine HTTP/2 response fields
+
+celeris [#1713](https://github.com/goceleris/celeris/pull/1713) (Refs [#1712](https://github.com/goceleris/celeris/issues/1712)) is not merged as this page is written. It is measured on its head 4f717adc against main f17b4a73.
+
+### What the change does
+On the std engine, over HTTP/2, the response fields that RFC 9113 section 8.2.2 forbids are now left out of the handler's response fields before they reach Go's HTTP/2 server: `connection`, `keep-alive`, `proxy-connection`, `transfer-encoding`, `upgrade`, `te` with a value other than `trailers`, and a field that a `connection` value names (RFC 9110 section 7.6.1). Before the change the handler's fields were copied as they are. Go's HTTP/2 server removes `Connection` and `Transfer-Encoding` on its own (and acts on a `Connection: close` with a GOAWAY) and passes the others through; this is what #1713 and issue #1712 say, and it is the code of Go 1.27.4 that was read.
+
+How the copy is done: `AddH2ResponseFields` (`internal/engine/std/bridge.go`) makes one pass over the handler's fields. Each field passes a gate (a length test and a first-letter test, inlined), and only a name that can match gets the exact check. A response with no forbidden field then has its fields added by the same loop as before. At the first forbidden field the fields are added again, leaving out the ones `OmittedOverH2` names. The classification is the one the native engines have used since #1697: its functions moved from `internal/conn` to `internal/protocol/h2/stream` and were exported, and `internal/conn` calls them by the new name (the native encoder changed by the package name only).
+
+Six places copy the handler's fields, and each now reads `if s.ProtoMajor() == 2 { AddH2ResponseFields(...) } else { the old loop }`: `WriteResponse` and `WriteHeader` in `bridge.go`, `streamHeader` in `detached_writes.go`, and in `stdlib.go` (`celeris.ToHandler`) `WriteResponse`, the guarded `WriteResponse` and `WriteHeader`. Only the handler's fields are filtered, not the writer's own header map.
+
+The behaviour change, as the diff and its tests show it:
+- A handler's own `Connection: close` over HTTP/2, on the std engine (and on `ToHandler`), used to reach Go's HTTP/2 server and end the connection with a GOAWAY. It is now dropped like every other connection field, as on the native engines since #1697: the response is delivered, no GOAWAY follows, and the next stream on the connection is served (the test checks that no GOAWAY follows within 400 ms).
+- The `Connection: close` that the bridge sets itself over HTTP/2 (the GOAWAY of a drain, #878) is not among the handler's fields and is unchanged. A test (`TestH2CDrainGoAwayWithHandlerConnectionFields1712`) checks that the drain GOAWAY is still sent when the handler writes connection fields.
+- HTTP/1 is unchanged: it runs the old loop, behind the protocol test.
+
+### What was measured
+- A go-benchmark of the std engine's HTTP/2 response write, `BenchmarkStdH2Cost`, package `./internal/engine/std`, run 49140218033 (workflow Celeris Stress, branch `stress/gobench-20261205`, created 2026-12-13T17:24:28Z, the dispatcher ended at 17:50:35Z, 26 minutes). One iteration calls `(*stdResponseWriter).WriteResponse` directly, with no server and no socket: a stream of the row's protocol, a response writer that discards what it is given and keeps its header map, the header map cleared before every call, a 27-byte body, and the fields as `Context.Blob` hands them to a writer (`content-type`, `content-length`, then the handler's own fields; no pseudo-header, because the writer receives the status as an argument). One CPU, 12 observations per arm and per host, median, interleaved by the job (12 blocks, every arm once per block, one process of the arm's pre-built test binary per observation, `-benchtime=1s`). The read prints `integrity: OK` for both hosts: 12 files and 12 observations per arm and row, the field count, the header bytes and the protocol of every row as the declaration fixed them, one test-binary sha256 for A and D, and B and C unlike A.
+- Arms:
+
+| arm | what it is | commit |
+|---|---|---|
+| A | base: main f17b4a73 plus the benchmark file | 9ddccd60 |
+| B | #1713 head 4f717adc plus the same benchmark file | 5fbbb695 |
+| C | same-placement control: B with the pass-1 screen compiled in at its place but run zero times (its range is `headers[:min(uint(len(os.Args))>>20, uint(len(headers)))]`, always empty), so what runs is the old Add loop | 11664dc7 |
+| D | twin of A: the same commit and the same test binary | 9ddccd60 |
+
+  The same `go 1.27.5` line is set in `go.mod` on every arm (main's own is 1.27.4). The benchmark file names no symbol that #1713 adds, so the same file builds on every arm.
+- Rows. Judged: `h3`, `h8`, `h16` (HTTP/2, 3, 8 and 16 fields in the slice, none of them forbidden) and `route13` (HTTP/2, the 12 fields of the cluster route `GET /hdr1695`; 13 on the wire with `:status`). Forbidden-field rows, given and not judged: `h3-conn`, `h8-conn`, `h16-conn` (as `h3`, `h8`, `h16` with the last field replaced by `connection: keep-alive`). CHECK rows: `h8-h1` (HTTP/1, the fields of `h8`: the protocol test fails and the old loop runs, so this is the path the change leaves as it was) and `ctl-upg` (`isH2CUpgrade` on five request fields, code that the change does not touch and no other row calls).
+- The tolerance rule, as the declaration fixed it before the run and the read applies it: the floor of a row is the twin's difference, |D minus A|; the tolerance of a row is the larger of its floor and 1.0 ns; a judged row is a LOSS when B is slower than C by more than its tolerance (one-sided: B faster than C is not a LOSS). The criterion holds only when no judged row is a LOSS on either host. The reader encodes this rule and no other threshold.
+- What B minus C is on the judged rows: no name of the judged rows (`h3`, `h8`, `h16`, `route13`) or of `h8-h1` passes the gate, so no judged row calls the exact check. So B minus C on the judged rows is the inlined per-field gate test and the loop's own iteration. The exact check, the restart and the second pass run only on the three `-conn` rows.
+- What B minus C does not contain: the call of `AddH2ResponseFields` (not inlined), the protocol test in `WriteResponse` and the set-up of the loop are in C as well as in B. They are in C minus A, together with the placement, and C minus A is printed and not judged.
+- The placement proof, on the test binaries cross-built on a laptop (go1.27.5, linux amd64 and arm64): B against C has no text symbol at another address among the common ones on either architecture (11,225 common on amd64, 11,157 on arm64). `AddH2ResponseFields` is 998 bytes in B and 999 bytes in C on amd64 at the same address (the same 32-byte slot), and 800 bytes in both on arm64. A and D are byte-identical. A against B cannot be matched: on amd64 9,263 of 11,178 common text symbols are at another address, on arm64 9,239 of 11,110. B minus A therefore mixes the change with the placement it brings, which is the reason for C.
+
+### What was not measured
+- `celeris.ToHandler` is not measured. A benchmark run takes one package, and `toStdlibResponseWriter` is in the root package, which the std test binary does not link. `ToHandler` calls the same exported function behind the same protocol test (three of the six call sites); what the rows measure of it is that shared function, not its call sites nor its placement in the root test binary.
+- No cluster cell (request rate with an engine and a network) was run for the Std change. The go-benchmark runs one goroutine on one CPU, with a discarding writer, no socket, no Go HTTP/2 framing, no HPACK and no goroutine hand-off. `http.Header.Add` (an allocation and a canonical key per field) is most of what each row costs and is the same on every arm, so it is also most of the noise: the floor of a row is what the twin shows. The share of the filter in a real Std HTTP/2 response is not measured.
+- `route13` has 12 fields in the slice, not 13: the std writer never receives `:status`, and a thirteenth field would be one that no request produces.
+- The control is not the same as B inside `AddH2ResponseFields`. Every function sits at the same address in B and C, but the head of the plain loop (the loop that both arms run) sits 17 bytes later in C on amd64 (+276 in B, +293 in C) and 16 bytes later on arm64 (+224 in B, +240 in C), with other registers and stack slots, a frame of 0x98 in B and 0x88 in C on amd64, and two padding NOPs in C's copy on amd64 (66 instructions against 64). A tie is not claimed for that loop: any effect of its alignment is inside B minus C, in either direction.
+- C pays part of the change too (the call, the protocol test, the loop set-up), so B minus C leaves that part out; B minus A is the whole change plus the placement and cannot be separated from it.
+- The placement proof is a laptop cross-build with `CGO_ENABLED=0`. The job builds on the hosts and keeps no binary (only its sha256), so the proof was not checked on the cluster's binaries.
+- A forbidden field in the middle of a block. The `-conn` rows put it last, the latest restart.
+- A handler with more than 16 fields: it pays more of the same per-field cost.
+- A repeat of the run: this is one run, and none was declared or read. The read file prints no toolchain for the hosts.
+- The `-conn` rows are the figures of a response that carries a forbidden field, which is malformed on the wire today; their restart is quadratic in the number of fields. They are given and are not part of the criterion.
+
+### Result: a response with no forbidden field (run 49140218033)
+
+ns per response, median of 12 observations. The floor is |D minus A|; the tolerance is the larger of the floor and 1.0 ns. "read" is the read's word for B minus C against the tolerance (LOSS: B slower than C by more than the tolerance). `h8-h1` and `ctl-upg` are CHECK rows: the read never calls them a LOSS. The B minus A and C minus A columns carry the placement and are not judged. "B minus C per field" is the read's figure, B minus C over the number of fields in the slice, given for information.
+
+amd64 (msa2-server):
+
+| row | role | A | B | C | D | floor | tolerance | B minus C | B minus C per field | read | B minus A | C minus A |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| h3 | judged | 234.1 | 227.1 | 223.9 | 233.2 | 0.9 | 1.0 | +3.2 | +1.07 | LOSS | -7.0 | -10.2 |
+| h8 | judged | 511.8 | 509.2 | 505.0 | 511.6 | 0.2 | 1.0 | +4.2 | +0.52 | LOSS | -2.6 | -6.8 |
+| h16 | judged | 1178.0 | 1213.0 | 1198.5 | 1192.5 | 14.5 | 14.5 | +14.5 | +0.91 | within tolerance | +35.0 | +20.5 |
+| route13 | judged | 905.0 | 908.2 | 903.1 | 904.3 | 0.7 | 1.0 | +5.2 | +0.43 | LOSS | +3.2 | -1.9 |
+| h8-h1 | check | 511.8 | 499.6 | 498.1 | 511.7 | 0.1 | 1.0 | +1.6 | +0.20 | CHECK ROW OUTSIDE | -12.1 | -13.7 |
+| ctl-upg | check | 16.4 | 16.5 | 16.5 | 16.5 | 0.0 | 1.0 | -0.0 | -0.02 | within tolerance | +0.1 | +0.1 |
+
+arm64 (msr1):
+
+| row | role | A | B | C | D | floor | tolerance | B minus C | B minus C per field | read | B minus A | C minus A |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| h3 | judged | 442.6 | 442.0 | 441.9 | 441.6 | 1.1 | 1.1 | +0.2 | +0.07 | within tolerance | -0.6 | -0.8 |
+| h8 | judged | 1002.5 | 1007.0 | 999.7 | 1002.0 | 0.5 | 1.0 | +7.3 | +0.91 | LOSS | +4.5 | -2.8 |
+| h16 | judged | 2192.0 | 2190.5 | 2175.5 | 2188.5 | 3.5 | 3.5 | +15.0 | +0.94 | LOSS | -1.5 | -16.5 |
+| route13 | judged | 1728.5 | 1727.5 | 1726.0 | 1724.5 | 4.0 | 4.0 | +1.5 | +0.12 | within tolerance | -1.0 | -2.5 |
+| h8-h1 | check | 998.6 | 1007.5 | 1017.5 | 1001.5 | 2.9 | 2.9 | -10.0 | -1.25 | CHECK ROW OUTSIDE | +8.9 | +18.9 |
+| ctl-upg | check | 33.5 | 33.9 | 33.9 | 33.5 | 0.0 | 1.0 | +0.0 | +0.00 | within tolerance | +0.4 | +0.4 |
+
+B/op and allocs/op are the same on all four arms and on both hosts for these rows: `h3` 48 B and 3 allocs, `h8` 132 B and 9, `h16` 333 B and 22, `route13` 264 B and 17, `h8-h1` 132 B and 9, `ctl-upg` 0 B and 0. The read prints no NOTE of a difference.
+
+### Result: a response that carries a forbidden field, field last (figures; not part of the criterion)
+
+ns per response, median of 12 observations. "B minus C" is, in the read's words, the restart and the filtered pass, one field fewer. The base and the control send the forbidden field; B leaves it out, so B has one field fewer in the header map and allocates less: the allocations on these rows are not the same on all arms. The read marks all six rows `NOT JUDGED (forbidden-field row)`.
+
+| host | row | A | B | C | B minus C | B minus A | B/op and allocs/op, A, C and D | B/op and allocs/op, B |
+|---|---|---|---|---|---|---|---|---|
+| amd64 | h3-conn | 232.1 | 233.5 | 220.2 | +13.3 | +1.4 | 48 B, 3 allocs | 32 B, 2 allocs |
+| amd64 | h8-conn | 503.0 | 685.5 | 494.5 | +191.0 | +182.5 | 132 B, 9 allocs | 116 B, 8 allocs |
+| amd64 | h16-conn | 1197.0 | 1734.5 | 1202.5 | +532.0 | +537.5 | 333 B, 22 allocs | 317 B, 21 allocs |
+| arm64 | h3-conn | 445.5 | 484.3 | 448.1 | +36.2 | +38.8 | 48 B, 3 allocs | 32 B, 2 allocs |
+| arm64 | h8-conn | 1008.0 | 1434.0 | 995.0 | +439.0 | +426.0 | 132 B, 9 allocs | 116 B, 8 allocs |
+| arm64 | h16-conn | 2195.0 | 3330.5 | 2194.0 | +1136.5 | +1135.5 | 333 B, 22 allocs | 317 B, 21 allocs |
+
+### What the read states
+
+The criterion line: the criterion (no LOSS on the four judged rows, holding only when it holds on both hosts) does not hold. There are LOSS rows on both hosts:
+- amd64 (msa2-server), LOSS rows (judged rows, B minus C over the larger of the floor and 1.0 ns, one-sided): `h3` B minus C +3.2 ns (tolerance 1.0, floor 0.9; +1.07 ns per field), `h8` +4.2 ns (tolerance 1.0, floor 0.2; +0.52 ns per field), `route13` +5.2 ns (tolerance 1.0, floor 0.7; +0.43 ns per field). `h16` reads +14.5 ns against a tolerance of 14.5 and is within tolerance.
+- arm64 (msr1), LOSS rows: `h8` +7.3 ns (tolerance 1.0, floor 0.5; +0.91 ns per field), `h16` +15.0 ns (tolerance 3.5, floor 3.5; +0.94 ns per field). `h3` (+0.2) and `route13` (+1.5) are within tolerance.
+- The read says the remaining ns per response is to be reported before the merge. It derives no pass or fail of #1713; the run was declared before it ran as answering one question, what the filter costs per HTTP/2 response of the std engine beyond what the placement of its code costs.
+
+The remainder per response, B minus C in ns on the judged rows, as the read prints it:
+- amd64: `h3` +3.2, `h8` +4.2, `h16` +14.5, `route13` +5.2.
+- arm64: `h3` +0.2, `h8` +7.3, `h16` +15.0, `route13` +1.5.
+
+So the four judged rows give a remainder of +3.2 to +14.5 ns per response on amd64 and +0.2 to +15.0 ns per response on arm64 (the smallest and the largest of the printed values).
+
+The caveat the read prints: a CHECK row is outside its tolerance on both hosts. `h8-h1` (HTTP/1, code that the change does not touch, a row on which B and C run the same instructions) reads B minus C +1.6 ns on amd64 (tolerance 1.0) and -10.0 ns on arm64 (tolerance 2.9), opposite signs. The read's words: the instrument or the placement moved on code the change does not touch. So the instrument or the placement moves by about that much on these hosts, and the figures above carry that. `ctl-upg` is within tolerance on both hosts.
+
+B minus A carries the placement and is not the cost of the change; it is printed and not judged. The read lists, for information and not as a LOSS, the rows where B is slower than A beyond the floor: amd64 `h16` +35.0 ns (floor 14.5; B minus C +14.5), `route13` +3.2 (floor 0.7; B minus C +5.2) and `ctl-upg` +0.1 (floor 0.0; B minus C -0.0); arm64 `h8` +4.5 (floor 0.5; B minus C +7.3), `h8-h1` +8.9 (floor 2.9; B minus C -10.0) and `ctl-upg` +0.4 (floor 0.0; B minus C +0.0). On amd64 B is faster than A beyond the floor on `h3` (-7.0), `h8` (-2.6) and `h8-h1` (-12.1). The HTTP/1 remainder (`h8-h1`, B minus A, with its twin floor) reads, in the read's words, B not slower than A beyond the floor on amd64, and +8.9 ns (floor 2.9) on arm64.
+
+The `-conn` rows: B minus C, the restart and the filtered pass, is +13.3, +191.0 and +532.0 ns on amd64 and +36.2, +439.0 and +1136.5 ns on arm64 (`h3-conn`, `h8-conn`, `h16-conn`). The read gives them with their numbers and leaves them out of the criterion. The read also states that the own call sites of `ToHandler` are not measured by this lane.
+
 ## Read files
 
 Kept with the run records, not in a repository; named here by file name, with the run each one reads.
@@ -276,3 +382,4 @@ Kept with the run records, not in a repository; named here by file name, with th
 | READ-GOBHDR95-r1-20261213.txt | 49050131787 | gobhdr95-read-oneoff-20261213-v2.py |
 | READ-HDR95amd64-r1-20261213.txt | 49052465145 | hdr1695-read.py |
 | READ-HDR95arm64-r1-20261213.txt | 49056500255 | hdr1695-read.py |
+| READ-STDH2COST-r1-20261213.txt, with DECLARATION-STDH2COST-20261213.md and nm-proof-output-stdh2cost.txt | 49140218033 | stdh2cost-read.py |
