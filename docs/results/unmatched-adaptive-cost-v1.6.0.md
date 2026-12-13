@@ -12,27 +12,32 @@ A request that no route matches (a 404, a 405, the automatic OPTIONS answer) run
 - one run of 10 ms or more;
 - 8 slow runs in a row (one count for the whole server).
 
-HTTP/2 streams carry no worker id, so on HTTP/2 the budget is one for the whole server; the std engine shares one slot too. A server without an Async route, and a matched route, do not take this path.
+HTTP/2 streams carry no worker id, so on HTTP/2 the budget is one for the whole server; the std engine shares one slot too. Under the sync default, a server without an Async route, and a matched route, do not take this path.
 
 Two other designs were measured and not shipped; their figures are not on this page (read files READ-ROWS56A2R6amd64-r1-20261212.txt, READ-ROWS56A2R6arm64-r1-20261213.txt, READ-ROWS56A2R6REParm64-r1-20261213.txt, READ-ROWS56amd64-r2-20261212.txt, READ-ROWS56arm64-r2-20261212.txt and READ-ROWS56amd64-r3-20261212.txt).
 
 ### What was measured
 - Cluster cells, one fixed set of arms in each run, three windows per arm. The figure of an arm is the median of its three windows. The reads print the loop count of the server: 16 on amd64, and 8 on arm64 for the arms of the tables (12 on arm64 for the v1.5.11 arm).
-  - The unmatched cell (`r56-miss`): HTTP/1.1, sync default, a server with an Async route and a global middleware, a 404-heavy load (every request matches no route). The reads print the served requests: the response body is 13 bytes per request, with 0 errors and 0 connect errors, on every arm and window that was read.
+  - The unmatched cell (`r56-miss`): HTTP/1.1, sync default, a server with an Async route and a global middleware, a 404-heavy load (every request matches no route; the server's NotFound handler answers it with status 200). The reads print the served requests: the response body is 13 bytes per request, with 0 errors and 0 connect errors, on every arm and window that was read.
   - The matched-route control (`get-simple`): the same server, a request that matches a route.
   - The HTTP/2 unmatched cell (`r56-miss-h2`): a 404-heavy HTTP/2 load, `AsyncHandlers` on, no control arm.
-- Arms: base is celeris main with #1689 (merged), twin is the base build run a second time (the A/A arm), A2 is the code of #1690, v1.5.11 is the tag. The layout control (run 49046381113, amd64) carries A2's binary layout and none of its code. In runs 49028207617, 49035316806 and 49061363751 the base, the twin, A2 and v1.5.11 ran in the same run, so each ratio comes from one run.
+- Arms: base is #1689's head (the arm called r5 in the reads; #1689 is merged), twin is the base build run a second time (the A/A arm), A2 is the code of #1690, v1.5.11 is the tag. The layout control (run 49046381113, amd64; called A2L in the read) is, in the read's words, "A plus dead code and data placed as A2's". A is a design that was not shipped and that runs its own timing code on every unmatched request, so the control's rate includes that code and is not only layout. The control does not carry A2's own frame inside one function nor its data sections. In runs 49028207617, 49035316806 and 49061363751 the base, the twin, A2 and v1.5.11 ran in the same run, so each ratio comes from one run.
 - Rate is requests per second. A cell reads CLEAR when the change is within the band, and COST when it is slower than the base by more than the band; the band is the larger of 2 % and the twin's spread, so it is 2.00 % unless a table says otherwise. Server CPU is CPU per request on the server, median of the windows.
 - A go-benchmark of the request path alone (run 49044432702): no engine, the router's request path, 12 observations per arm and per host, base, twin and A2, five rows (below).
-- A go-benchmark of the router lookup (run 49100839847): 14 rows per host, 12 observations per arm, arms base (A), the same build again (B, the twin), the #1690 code (C) and a data-layout control (D) that carries C's router struct and none of C's code.
+- A go-benchmark of the router lookup (run 49100839847): 14 rows per host, 12 observations per arm, arms base (A), the same build again (B, the twin), the #1690 code (C) and a data-layout control (D) that carries C's router struct and none of C's code (D controls the data layout only, not the placement of the text).
 
 ### What was not measured
 - A false promotion caused by the runs of other HTTP/2 streams on the shared slot (the one budget slot of the whole server). It is possible there and was not measured.
 - A second, independent window order on arm64. The arm64 repeat (run 49061363751) used the same window order as the first arm64 run (run 49035316806) without the first version of the change, so the two arm64 readings are one plan read twice, not two orders. The repeat did not read the HTTP/2 cell: the read states `NOT JUDGED` for it, with 0 windows.
-- A reason for the amd64 difference between runs. The A2 cell read -3.32 % in run 49028207617 and -1.02 % in run 49046381113, and the layout control read -1.78 % beside A2 at -1.02 %. The control moves the cell by about as much as A2 does, so the amd64 cost is inside the layout noise; the read's placement answer for A2 is `NOT ANSWERED` (A2 against its control +0.77 %, band 2.00 %). The control does not carry A2's own stack frame inside one function nor its data sections, so a cost could not be fully separated from layout.
+- A reason for the amd64 difference between runs. The A2 cell read -3.32 % in run 49028207617 and -1.02 % in run 49046381113. In run 49046381113 the layout control moved the cell by about as much as A2 (control -1.78 %, A2 -1.02 %), and the read's placement answer for A2 is `NOT ANSWERED` (A2 against the control +0.77 %, band 2.00 %), so that run does not separate A2's cost from layout. Run 49028207617 had no layout control of its own, so its -3.32 % is not placed. The control also runs A's timing code and does not carry A2's own frame inside one function nor its data sections.
+- A layout control for A2 on arm64: there is none, so the arm64 unmatched COST (-4.84 %, -3.91 %) is not separated from layout.
 - The v1.5.11 arm in the layout-control run: it has none, so that run gives no figure against v1.5.11.
 - The p99 on arm64: it is not usable in these runs, because the twin moved by -18.23 % in run 49035316806 and by -36.07 % in run 49061363751.
-- A server without an Async route: it pays nothing in the go-benchmark (the `plain-404` row below), and it has no cluster cell here.
+- A server without an Async route has no cluster cell here. In the go-benchmark the `plain-404` row (sync default, no Async route, unmatched) reads -2.2 % on amd64 and +0.2 % on arm64 against the base, and the read prints it as not judged (the amd64 figure is outside the 2.0 % band, on the faster side). The basis for saying that matched requests and requests on a plain server are not affected is the deciding rows of the router lookup run (`hs-miss`, the other `hs` rows and `as-matched`, all CLEAR on both hosts) and the matched-route control of the cluster runs (CLEAR in all four).
+- A router lookup row for a shared prefix and a row for a nested route with two parameters: the router lookup run has neither.
+- The placement of the text in the router lookup run: D controls the data layout only, and the binary of C also carries the test files that #1690 added, which A and D do not.
+- The go-benchmarks run on one CPU (one goroutine) with no engine and no network; the cluster cells are the only measurements with an engine.
+- On arm64 the v1.5.11 arm runs 12 loops against 8 for the others, so A2 against v1.5.11 on arm64 compares across loop counts.
 - The cost of a slow unmatched run, that is, of the budget updates (atomics) that a slow run performs. How long a blocking unmatched chain holds a worker, with and without the change, is not part of these reads.
 
 ### Result: the unmatched cell, rate (HTTP/1.1, requests per second)
@@ -87,7 +92,7 @@ The matched route did not move in any run (the read prints `MATCHED CONTROL A2: 
 | amd64 | 49028207617 | 602512 | 595919 | -1.09 % | CLEAR | 594636 | +0.22 % | -1.59 % | -912 ns |
 | arm64 | 49035316806 | 380718 | 515273 | +35.34 % | CLEAR (better than the band) | 438553 | +17.49 % | -1.90 % | -6030 ns |
 
-On amd64 the p99 of A2 read 833.0 us against 863.7 us for the base (-3.56 %, band 3.44 %). On arm64 the base arm itself read 13.19 % below v1.5.11 in the same run (380718 against 438553 req/s). The page does not read the arm64 figure as a gain of the change: the base arm is the one that sits low here, and this host's HTTP/2 unmatched cell is sensitive to the layout of the build. The arm64 repeat did not read this cell.
+On amd64 the p99 of A2 read 833.0 us against 863.7 us for the base (-3.56 %, band 3.44 %). On arm64 the base arm itself read 13.19 % below v1.5.11 in the same run (380718 against 438553 req/s). The page does not read the arm64 figure as a gain of the change: the base arm is the one that sits low here. On the same host and cell, in the earlier run [49015216664](https://github.com/goceleris/probatorium/actions/runs/49015216664) (read file READ-ROWS56arm64-r2-20261212.txt, #1689's head against main), the rate read -10.91 % with its own placement control at -10.15 %, and the read's verdict was PLACEMENT. The arm64 repeat did not read this cell.
 
 ### Result: the go-benchmark of the unmatched request path (run 49044432702)
 
@@ -151,9 +156,10 @@ arm64 (msr1; toolchain go1.27.5):
 | as-miss (unmatched) | 733.60 | 932.70 | +199.10 ns | +27.1 % | -1.2 % | COST (differs by design) |
 
 Reading it:
-- Five rows are slower than the base beyond the band: on amd64 `find-small-catchall`, `find-small-miss`, `find-200-catchall` and `find-200-miss`, on arm64 `find-small-param`. They are all bare `router.find` micro rows (+0.38 to +3.23 ns on amd64, +1.03 ns on arm64). `router.find` is not in the diff of #1690. The layout control D stayed inside the band on all five. On amd64 two other rows are faster than the base beyond the band: `find-small-param` (-4.1 %) and `hs-catchall` (-4.6 %, with the control at -4.3 %).
+- Five rows are slower than the base beyond the band: on amd64 `find-small-catchall`, `find-small-miss`, `find-200-catchall` and `find-200-miss`, on arm64 `find-small-param`. They are all bare `router.find` micro rows (+0.38 to +3.23 ns on amd64, +1.03 ns on arm64). `router.find` is not in the diff of #1690. The layout control D stayed inside the band on all five. The read's words for the four amd64 rows are: "COST here = C slower than base beyond the band and the data-layout control D not; A2's code or the placement of A2's text and test files, not separable by this run", and "SEPARATION: COST, D clear and C over D by more than the band". For the arm64 row the read prints the same COST sentence and "SEPARATION row find-small-param: IN BETWEEN, NOT SEPARATED".
+- On arm64, C minus D (the code against the layout control) is above the band on two deciding rows: `hs-static` (+22.85 ns, +3.4 % of D; band 2.0 %: above the band) and `as-matched` (+16.85 ns, +2.3 % of D; band 2.0 %: above the band), while C against the base on these rows is CLEAR (+0.9 % and +1.1 %). On amd64 two other rows are faster than the base beyond the band: `find-small-param` (-4.1 %) and `hs-catchall` (-4.6 %, with the control at -4.3 %).
 - Every whole-request row on a plain server (`hs`) and the matched row on the Async-route server (`as-matched`) is CLEAR on both hosts.
-- Placement. In the disassembly of the test binaries of the three arms, `router.find` has the same instructions at the same offsets in the base and in the #1690 code (235 on amd64, 244 on arm64); the 4 (amd64) and 8 (arm64) instructions that differ are loads of the address of data, and so are the differences in the three functions it calls without inlining (`cleanPath`, `findRootCatchAll`, `search`; on arm64 two of them also differ in loads of `runtime.writeBarrier`, the same symbol with another page offset), while the start of `find` moved, on amd64 from 0x972ae0 to 0x972b00 (32 to 0 modulo 64) and on arm64 from 0x4e1250 to 0x4e1290 (16 modulo 64 in both). The start of `find` in the layout control D is the base's (0x972ae0 and 0x4e1250), so D does not control the placement of `find`.
+- Placement. In the disassembly of the test binaries of the three arms, `router.find` has the same instructions at the same offsets in the base and in the #1690 code (235 on amd64, 244 on arm64); the 4 (amd64) and 8 (arm64) instructions that differ are loads of the address of data, and the differences in the three functions it calls without inlining (`cleanPath`, `findRootCatchAll`, `search`; on arm64 two of them also differ in loads of `runtime.writeBarrier`, the same symbol with another page offset; the proof counts them as address-of-data loads or call targets), while the start of `find` moved, on amd64 from 0x972ae0 to 0x972b00 (32 to 0 modulo 64) and on arm64 from 0x4e1250 to 0x4e1290 (16 modulo 64 in both). The start of `find` in the layout control D is the base's (0x972ae0 and 0x4e1250), so D does not control the placement of `find`.
 - Caveat: these binaries are laptop builds (`go test -c` cross-built with go 1.27.5), not the cluster's; the cluster job keeps no binaries, and the amd64 test binary of the base differs (sha256 b07de95c9ea13f89 on the laptop, 3cf44c90f5af3efb on the cluster).
 
 ## Part 2: celeris #1697, no connection-specific fields in an HTTP/2 response
@@ -163,12 +169,14 @@ An HTTP/2 response block no longer carries `connection`, `keep-alive`, `proxy-co
 
 ### What was measured
 - The encoder alone, a go-benchmark (`BenchmarkHdr1695`, package `./internal/conn`, one CPU, 12 observations per arm and per host, median, interleaved by the job), in run 49065292485 for the shipped shape and in run 49050131787 for the first shape (a pass over the block to find a forbidden field, then the encode). Rows: `h3`, `h8`, `h16` are `:status` plus 3, 8 or 16 ordinary response headers; `route13` is the block of the cluster cell, 13 fields counting `:status`; `h3-conn`, `h8-conn`, `h16-conn` are the same blocks with the last header replaced by `connection: keep-alive`, the forbidden field placed last (the longest restart); `prefast` is a whole response on the pre-encoded path, which runs no changed code.
-- Arms in run 49065292485: A is the base, B2 is the shipped shape, C2 is a control that is B2 with one line changed so that the gate never passes (nothing is filtered, no block is encoded again; it has the same function addresses as B2 on both architectures), D is the base again (the twin). "B2 minus C2" is the cost of the filter itself.
+- Arms in run 49065292485: A is the base, B2 is the shipped shape, C2 is a control that is B2 with one line changed so that the gate never passes (nothing is filtered, no block is encoded again; it has the same function addresses as B2 on both architectures), D is the base again (the twin). "B2 minus C2" is the cost of the filter on top of the length test that the control still runs on each field; the two have the same function addresses.
 - The tolerance rule: a row is inside when the difference between B2 and C2 is at most the larger of the row's noise (the twin's difference, |D - A|) and 1.0 ns. The read prints a two-sided and a one-sided reading; they give the same rows.
+- LOSS rows: the read lists every row on which B2 is slower than the base by more than the row's noise (the floor, |D - A|), whatever the tolerance rule says; they are given below.
 - The cluster cells of the first shape (runs 49052465145 and 49056500255): the `hdr1695-h2` cell, a header-heavy HTTP/2 response (13 fields with `:status`) on every request, three windows per arm, with a twin and a placement control; and two cells that run no changed code (`get-json-h2`, `get-simple`).
 
 ### What was not measured
 - The cluster cell was not repeated for the shipped shape. The cluster figures below are those of the first shape.
+- The go-benchmarks run one goroutine on one CPU, with no engine and no network.
 - A forbidden field in the middle of a block. The forbidden-field rows put it last, the latest restart.
 - The placement proof (same function addresses in B2 and C2) is a laptop cross-build, because the job keeps no binaries; it was not checked on the cluster's binaries.
 - HTTP/1.1 is not part of #1697.
@@ -198,14 +206,14 @@ arm64 (msr1):
 | prefast | 60.1 | 60.7 | 60.6 | 60.2 | +0.0 | 1.0 | +0.5 | +0.5 |
 
 What the read states:
-- amd64: B2 minus C2 is inside the tolerance on every row. Nothing is measurable beyond the tolerance.
+- amd64: B2 minus C2 (the filter against its same-layout control) is inside the tolerance on every row. Nothing is measurable beyond the tolerance in that difference.
 - arm64: B2 minus C2 is outside the tolerance, B2 slower, on `h3` (+2.3 ns, tolerance 1.0), `h8` (+12.5 ns, tolerance 7.0) and `route13` (+2.5 ns, tolerance 1.0); `h16` (+2.0 ns) and `prefast` are inside. The remainder is therefore +2.3 to +12.5 ns per HTTP/2 response on arm64. For scale, the base arm of the arm64 cluster cell (run 49056500255) spent 16982 ns of server CPU per request.
-- Against the base itself the difference is mixed with the placement of the code (the encoder function is larger in B2 than in the base): on amd64 C2 minus A, the control against the base, is close to B2 minus A (+12.2 against +12.4 on `h8`, +27.5 against +33.5 on `h16`). On arm64 B2 is faster than the base on `h16` and `route13` and on `h8` (-6.0 ns, not resolved against its row noise of 7.0 ns), and slower on `h3`. The read prints this and does not judge it.
+- B2 against the base (B2 minus A) is not the cost of the filter: the placement proof could not match the base's layout to B2's, so the difference mixes the change with the placement it brings. On amd64 C2 minus A, the control against the base, is close to B2 minus A (+12.2 against +12.4 on `h8`, +27.5 against +33.5 on `h16`). The read lists as LOSS rows (B2 slower than the base by more than the floor, whatever the tolerance rule says): on amd64 `h3` (+0.8 ns, floor 0.2), `h8` (+12.4, floor 1.6), `h16` (+33.5, floor 7.5), `route13` (+25.5, floor 7.5) and `prefast` (+0.8, floor 0.1); on arm64 `h3` (+2.8, floor 0.2) and `prefast` (+0.5, floor 0.1). On arm64 B2 is faster than the base on `h16` and `route13`, and on `h8` (-6.0 ns, which the read prints as not resolved against its floor of 7.0 ns).
 - Every row has 0 B and 0 allocations per response on all arms.
 
-### Result: a response that carries a forbidden field, field last (given as figures, not judged)
+### Result: a response that carries a forbidden field, field last (figures; not part of the tolerance rule)
 
-ns per response, median of 12 observations; "minus A" is B2 minus the base, "minus C2" is B2 minus the control (the restart and the filtered pass). The base sends the forbidden field; B2 leaves it out.
+ns per response, median of 12 observations; "minus A" is B2 minus the base, "minus C2" is B2 minus the control (the restart and the filtered pass). The base sends the forbidden field; B2 leaves it out. The read lists all six rows among its LOSS rows (B2 slower than the base by more than the floor): floors amd64 0.8, 2.5 and 7.0 ns, arm64 3.0, 3.0 and 10.0 ns for `h3-conn`, `h8-conn` and `h16-conn`.
 
 | host | row | A | B2 | B2 minus A | B2 minus C2 |
 |---|---|---|---|---|---|
@@ -246,6 +254,7 @@ The cell `hdr1695-h2` sends a header-heavy HTTP/2 response (13 fields with `:sta
 | amd64 | 49052465145 | 604129 | 598541 | -0.92 % | -2.72 % | -0.96 % | CLEAR (band 2.72 %) |
 | arm64 | 49056500255 | 468760 | 449706 | -4.06 % | -3.58 % | +1.83 % | COST (band 3.58 %) |
 
+- The reads' host verdicts for the first shape are: "PR 1697 on msa2-server: NOT CLEAR (hdr1695-h2: COST; get-json-h2: PLACEMENT; get-simple: CLEAR)" and "PR 1697 on msr1: NOT CLEAR (hdr1695-h2: COST; get-json-h2: CLEAR; get-simple: CLEAR)". PLACEMENT is the reader's word for a cell where the control moved as the change did.
 - p99, amd64: 676.9 us for the base, 856.6 us for the first shape (+26.55 %), and the twin moved +26.40 % (the read verdict is COST for p99, band 26.40 %). p99, arm64: 702.5 us to 757.8 us (+7.87 %), twin +26.38 %, CLEAR.
 - Server CPU per request: amd64 base 11306 ns, first shape 11907 ns (+601 ns; twin +549, control +317). arm64 base 16982 ns, first shape 17048 ns (+66 ns; twin +126, control -133).
 - The cells that run no changed code: `get-json-h2` (pre-encoded block) rate against base -2.65 % on amd64 with its control at -2.65 % (the read verdict is PLACEMENT) and -1.98 % on arm64 (CLEAR); `get-simple` (HTTP/1.1) +0.32 % on amd64 and +0.19 % on arm64 (CLEAR).
