@@ -83,8 +83,13 @@ func TestGBReqQueueFiles(t *testing.T) {
 			}
 			want := GBReqQueueLine(f, arch)
 			if string(b) != want {
-				got := strings.Split(strings.TrimSuffix(string(b), "\n"), ",")
-				w := strings.Split(strings.TrimSuffix(want, "\n"), ",")
+				gh, gc, _ := strings.Cut(string(b), "cells=")
+				wh, wc, _ := strings.Cut(want, "cells=")
+				if gh != wh {
+					t.Fatalf("%s: the head of the line differs: %q, want %q", p, gh, wh)
+				}
+				got := strings.Split(strings.TrimSuffix(gc, "\n"), ",")
+				w := strings.Split(strings.TrimSuffix(wc, "\n"), ",")
 				for i := range w {
 					if i >= len(got) || got[i] != w[i] {
 						t.Fatalf("%s: cell %d is %q, want %q", p, i, got[min(i, len(got)-1)], w[i])
