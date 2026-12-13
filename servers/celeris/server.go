@@ -177,6 +177,26 @@ func registerRoutes(srv *celeris.Server) {
 	srv.GET("/json", func(c *celeris.Context) error {
 		return c.Blob(200, "application/json", []byte(`{"message":"Hello, World!"}`))
 	})
+	// DSTREAM (throwaway branch ab/dstream-*): a chunked response written from the handler through the StreamWriter WITHOUT Detach:
+	// 16 chunks of 4 KiB, a Flush after each (the path celeris #1583's stream gate counts).
+	srv.GET("/chunked", func(c *celeris.Context) error {
+		sw := c.StreamWriter()
+		if sw == nil {
+			return c.String(500, "no stream writer")
+		}
+		if err := sw.WriteHeader(200, [][2]string{{"content-type", "application/octet-stream"}}); err != nil {
+			return err
+		}
+		for i := 0; i < 16; i++ {
+			if _, err := sw.Write(dstreamChunk[:]); err != nil {
+				return err
+			}
+			if err := sw.Flush(); err != nil {
+				return err
+			}
+		}
+		return sw.Close()
+	})
 	srv.GET("/json-1k", func(c *celeris.Context) error {
 		return c.Blob(200, "application/json", common.JSON1KPayload())
 	})
@@ -198,3 +218,11 @@ func registerRoutes(srv *celeris.Server) {
 		return c.String(200, "OK")
 	})
 }
+
+// dstreamChunk is the 4 KiB chunk of GET /chunked (DSTREAM).
+var dstreamChunk = func() (b [4096]byte) {
+	for i := range b {
+		b[i] = byte('a' + i%26)
+	}
+	return
+}()

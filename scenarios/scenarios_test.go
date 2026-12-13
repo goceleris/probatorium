@@ -32,6 +32,10 @@ var expectedRegistry = []string{
 	"get-simple-256c",
 	"get-simple-512c",
 	"get-simple-1024c",
+
+	// GOB1583BREQ (throwaway branch ab/gob1583breq-*): fixed-rate rows (scenarios/gobreq_rows.go).
+	"stream-chunked-r10000",
+	"get-simple-r50000",
 }
 
 func TestRegistryContainsExpectedScenarios(t *testing.T) {
