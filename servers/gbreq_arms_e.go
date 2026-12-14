@@ -29,11 +29,11 @@ type GBERole struct{ Dir, Pin string }
 
 // GBERoles maps a role to its module and pin.
 var GBERoles = map[string]GBERole{
-	"main":   {Dir: "celeris_gbreqa", Pin: "v1.5.12-0.20261213121706-f17b4a7321e0"},
-	"p1583":  {Dir: "celeris_gbreqb", Pin: "v1.5.12-0.20261213213317-2a90e5efe39a"},
-	"twin":   {Dir: "celeris_gbreqc", Pin: "v1.5.12-0.20261213121706-f17b4a7321e0"},
-	"d":      {Dir: "celeris_gbreqd", Pin: "v1.5.12-0.20261213215119-ff49b6129bac"},
-	"aprime": {Dir: "celeris_gbreqe", Pin: "v1.5.12-0.20261214024934-c9291257c473"},
+	"main":   {Dir: "servers/celeris_gbreqa", Pin: "v1.5.12-0.20261213121706-f17b4a7321e0"},
+	"p1583":  {Dir: "servers/celeris_gbreqb", Pin: "v1.5.12-0.20261213213317-2a90e5efe39a"},
+	"twin":   {Dir: "servers/celeris_gbreqc", Pin: "v1.5.12-0.20261213121706-f17b4a7321e0"},
+	"d":      {Dir: "servers/celeris_gbreqd", Pin: "v1.5.12-0.20261213215119-ff49b6129bac"},
+	"aprime": {Dir: "servers/celeris_gbreqe", Pin: "v1.5.12-0.20261214024934-c9291257c473"},
 }
 
 // GBERoleList is the order in which the roles are named in the module list of a queue.
@@ -84,7 +84,7 @@ func GBELabel(arch string) string { return GBETag + arch + GBESuffix }
 func GBEModules() string {
 	var m []string
 	for _, r := range GBERoleList {
-		m = append(m, GBERoles[r].Dir)
+		m = append(m, strings.TrimPrefix(GBERoles[r].Dir, "servers/"))
 	}
 	return strings.Join(m, ",")
 }
