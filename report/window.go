@@ -163,26 +163,23 @@ func mpstatInterior(sec int64, start, end time.Time) bool {
 // the recorded #1583 check row). Likewise the row stamped floor(end) may
 // have been read after the load stopped. A row stamped T is read at
 // T+p, so seconds floor(start)+1 .. floor(end)-1 are inside whatever p
-// is. When the row carries ts_ms the edge is judged on the millisecond
-// instead (start <= ts_ms <= end), and the wall time is the ms difference.
+// is. These whole-second bounds are the only row selection, also for rows
+// that carry ts_ms: the window start is the runner's started_at plus the
+// warm-up, taken before the load generator is built, so the warm-up ends
+// 40 to 250 ms AFTER it (measured on run 49178154629) and a row read just
+// after start can still hold warm-up. ts_ms only gives the elapsed time
+// between the two rows used, when BOTH carry it; otherwise the whole-second
+// stamps do, for both.
 //
 // ok is false with fewer than three seconds between the first and last
 // row used, or a tick counter that went backwards (the observer pinned a
 // PID the respawn supervisor replaced, so the counter is not one process).
 func processCPUPct(obs []ObserverSample, start, end time.Time) (float64, bool) {
 	s0, s1 := start.Unix()+1, end.Unix()-1
-	sMs, eMs := start.UnixMilli(), end.UnixMilli()
 	var first, last *ObserverSample
 	for i := range obs {
 		o := &obs[i]
-		if !o.CPUTicksOK {
-			continue
-		}
-		if o.TSMs > 0 {
-			if o.TSMs < sMs || o.TSMs > eMs {
-				continue
-			}
-		} else if o.TSUnix < s0 || o.TSUnix > s1 {
+		if !o.CPUTicksOK || o.TSUnix < s0 || o.TSUnix > s1 {
 			continue
 		}
 		if first == nil {

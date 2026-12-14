@@ -255,15 +255,11 @@ func TestProcessCPUPctRecordedWindowEdge(t *testing.T) {
 }
 
 // TestProcessCPUPctRecordedWindowWithTSMs gives the recorded rows the
-// millisecond stamps their observers would have written. The sub-second
-// phase of each observer is read off the data: the interval into row
-// 1797204490 of column 01 holds 80 % warm-up, and the warm-up ended at
-// .126, so that observer reads at .326; column 02's first interval holds
-// 53 %, the warm-up ended at .538, so it reads at .005. With ts_ms the
-// edge is judged on the millisecond: column 01's row floor(start) was
-// read 0.2 s AFTER the window began and is a valid first row (the integer
-// rule drops it), and its row floor(end) was read after the end and is
-// dropped; column 02 keeps rows floor(start)+1 .. floor(end).
+// millisecond stamps their observers would have written (a constant phase
+// per column, .326 s and .005 s, read off the data). The rows used are the
+// same whole-second ones as without ts_ms, floor(start)+1 .. floor(end)-1;
+// ts_ms only sets the elapsed time between them, so a last row read 7 ms
+// late lengthens the wall to 33.007 s.
 func TestProcessCPUPctRecordedWindowWithTSMs(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -271,21 +267,23 @@ func TestProcessCPUPctRecordedWindowWithTSMs(t *testing.T) {
 		phaseMs          int64
 		wantTicks        int64
 	}{
-		{"cpuedge_1583_col01.txt", "2026-12-13T23:28:10.126236846Z", "2026-12-13T23:28:45.187680397Z", 326, 1848},
-		{"cpuedge_1583_col02.txt", "2026-12-13T23:29:52.538403395Z", "2026-12-13T23:30:27.5877743Z", 5, 1823},
+		{"cpuedge_1583_col01.txt", "2026-12-13T23:28:10.126236846Z", "2026-12-13T23:28:45.187680397Z", 326, 1793},
+		{"cpuedge_1583_col02.txt", "2026-12-13T23:29:52.538403395Z", "2026-12-13T23:30:27.5877743Z", 5, 1769},
 	}
 	for _, tc := range cases {
 		fx := loadCPUEdgeFixture(t, tc.file)
+		start, end := utc(t, tc.start), utc(t, tc.end)
 		for i := range fx.samples {
 			fx.samples[i].TSMs = fx.samples[i].TSUnix*1000 + tc.phaseMs
+			if fx.samples[i].TSUnix == end.Unix()-1 {
+				fx.samples[i].TSMs += 7
+			}
 		}
-		start, end := utc(t, tc.start), utc(t, tc.end)
 		res, st := WindowResources(fx.samples, fx.cpu, start, end)
 		if st != WindowOK || res == nil {
 			t.Fatalf("%s: status=%q", tc.file, st)
 		}
-		// 34 s between the first and last row used, from the millisecond stamps.
-		assertF(t, tc.file+" sut_process_cpu_pct", res.Summary.SUTProcessCPUPct, float64(tc.wantTicks)/userHZ/34*100)
+		assertF(t, tc.file+" sut_process_cpu_pct", res.Summary.SUTProcessCPUPct, float64(tc.wantTicks)/userHZ/33.007*100)
 	}
 }
 
@@ -319,9 +317,8 @@ func edgeObs(base int64, phase, stop float64, busy, idle int64, withMs bool) []O
 // TestProcessCPUPctSyntheticEndEdge: a saturated SUT at 1590 ticks/s whose
 // load stops 0.1 s into second 45, read at phase .9, so the row stamped 45
 // was read at 45.9 and its interval holds 0.2 s of load: the old slice's
-// last interval reads 324 ticks and the window 2.3 % low. With the integer
-// rule the window is rows 11..44, with ts_ms it is rows 10..44; both read
-// 1590.
+// last interval reads 324 ticks and the window 2.3 % low. The window is
+// rows 11..44 with and without ts_ms, and both read 1590.
 func TestProcessCPUPctSyntheticEndEdge(t *testing.T) {
 	t.Parallel()
 	const base = 1_800_000_000
@@ -344,45 +341,88 @@ func TestProcessCPUPctSyntheticEndEdge(t *testing.T) {
 	}
 }
 
-// TestProcessCPUPctSyntheticStartEdgeTSMs: the observer reads at phase .4
-// and the window starts at .3 or .5 into second 10. At .3 the row stamped
-// 10 (read at 10.4) is after the start and is the first row; at .5 it was
-// read before the start and its interval holds the warm-up, so row 11 is
-// the first. The warm-up runs 1300 ticks/s, the window 50.
-func TestProcessCPUPctSyntheticStartEdgeTSMs(t *testing.T) {
+// TestProcessCPUPctWarmupEndsAfterStart: the window start is the runner's
+// started_at plus the warm-up, taken before the load generator is built,
+// so the measured phase begins some tens of milliseconds after it (43 to
+// 59 ms on the recorded check row). Here the warm-up (1300 ticks/s) ends
+// 50 ms after the start (10.5 s) and the window runs at 50 ticks/s. The
+// observer reads at phase .53, so its row stamped 10 is read 30 ms AFTER
+// the start and still holds warm-up in the next interval: it must not be
+// used, with or without ts_ms. The phase .40 row is read before the start
+// and .99 well after; every phase gives 50.
+func TestProcessCPUPctWarmupEndsAfterStart(t *testing.T) {
 	t.Parallel()
 	const base = 1_800_000_000
+	start := time.Unix(base+10, 500_000_000)
 	end := time.Unix(base+45, 0)
-	for _, startNs := range []int{300_000_000, 500_000_000} {
-		start := time.Unix(base+10, int64(startNs))
-		// Warm-up until the window start, then 50 ticks/s: the same
-		// integral as edgeObs, with the rate stepping down at start.
+	warmEnd := 10.55 // seconds since base: start + 50 ms
+	for _, phase := range []float64{0.40, 0.53, 0.99} {
 		var obs []ObserverSample
 		cum := int64(1000)
 		for k := int64(0); k < 60; k++ {
-			at := float64(k) + 0.4
+			at := float64(k) + phase
 			if k > 0 {
-				s := float64(start.Sub(time.Unix(base, 0))) / 1e9
 				warm := 0.0
-				if s > at-1 {
-					warm = min(s, at) - (at - 1)
+				if warmEnd > at-1 {
+					warm = min(warmEnd, at) - (at - 1)
 				}
 				cum += int64(warm*1300 + (1-warm)*50 + 0.5)
 			}
-			obs = append(obs, ObserverSample{TSUnix: base + k, TSMs: (base+k)*1000 + 400, CPUTicks: cum, CPUTicksOK: true})
+			obs = append(obs, ObserverSample{TSUnix: base + k, TSMs: (base+k)*1000 + int64(phase*1000+0.5), CPUTicks: cum, CPUTicksOK: true})
 		}
 		window := sliceSeconds(obs, start.Unix(), end.Unix())
+		if phase == 0.53 {
+			// The row read at start+30 ms exists, and taking it as the
+			// first row (the ts_ms >= start rule) would read high.
+			var row10, row44 ObserverSample
+			for _, o := range window {
+				switch o.TSUnix {
+				case base + 10:
+					row10 = o
+				case base + 44:
+					row44 = o
+				}
+			}
+			if row10.TSMs-start.UnixMilli() != 30 {
+				t.Fatalf("row 10 read at start+%d ms, want +30", row10.TSMs-start.UnixMilli())
+			}
+			if bad := float64(row44.CPUTicks-row10.CPUTicks) / 34; bad < 50.5 {
+				t.Fatalf("control: using row 10 reads %v, want it to show the warm-up tail (over 50.5)", bad)
+			}
+		}
 		got, ok := processCPUPct(window, start, end)
 		if !ok || abs(got-50) > 1e-9 {
-			t.Errorf("start .%d: got %v ok=%v, want 50", startNs/1_000_000, got, ok)
+			t.Errorf("phase %v with ts_ms: got %v ok=%v, want 50", phase, got, ok)
 		}
-		// Without ts_ms the integer rule starts at row 11 in both cases.
 		for i := range window {
 			window[i].TSMs = 0
 		}
 		if got, ok := processCPUPct(window, start, end); !ok || abs(got-50) > 1e-9 {
-			t.Errorf("start .%d without ts_ms: got %v ok=%v, want 50", startNs/1_000_000, got, ok)
+			t.Errorf("phase %v without ts_ms: got %v ok=%v, want 50", phase, got, ok)
 		}
+	}
+}
+
+// TestProcessCPUPctMixedTSMs: when only one of the two rows used carries
+// ts_ms the elapsed time is the whole-second difference for both, never one
+// of each.
+func TestProcessCPUPctMixedTSMs(t *testing.T) {
+	t.Parallel()
+	const base = 1_800_000_000
+	start := time.Unix(base+10, 500_000_000)
+	end := time.Unix(base+45, 0)
+	obs := edgeObs(base, 0.3, 1e9, 50, 50, true)
+	window := sliceSeconds(obs, start.Unix(), end.Unix())
+	for i := range window {
+		if window[i].TSUnix == base+44 {
+			window[i].TSMs = 0
+		}
+		if window[i].TSUnix == base+11 {
+			window[i].TSMs += 500 // would make the wall 33.5 s if mixed
+		}
+	}
+	if got, ok := processCPUPct(window, start, end); !ok || abs(got-50) > 1e-9 {
+		t.Errorf("one NULL ts_ms: got %v ok=%v, want 50 from the whole-second wall", got, ok)
 	}
 }
 

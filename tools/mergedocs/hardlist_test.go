@@ -286,7 +286,7 @@ func TestUnreadableOrUnsafeInputWritesNothing(t *testing.T) {
 // An unknown schema version is refused (R2) even when both halves carry the
 // same one: a version newer than the checkout, or not major.minor.
 func TestUnknownSchemaVersionRefused(t *testing.T) {
-	for _, v := range []string{"9.99", "5.26", "6.0", "five", "5", "5.24.1x", "5.-1", "05.x"} {
+	for _, v := range []string{"9.99", "5.27", "6.0", "five", "5", "5.24.1x", "5.-1", "05.x"} {
 		t.Run(v, func(t *testing.T) {
 			f := newFixture()
 			f.C.SchemaVersion, f.P.SchemaVersion = v, v
@@ -298,7 +298,7 @@ func TestUnknownSchemaVersionRefused(t *testing.T) {
 			nothingWritten(t, parent, out)
 		})
 	}
-	for _, v := range []string{"5.24", "5.25"} { // known: the fixture's and the checkout's own
+	for _, v := range []string{"5.24", "5.25", "5.26"} { // known: the fixture's and the checkout's own
 		if why := schemaUnknown(v); why != "" {
 			t.Errorf("%s is refused: %s", v, why)
 		}
