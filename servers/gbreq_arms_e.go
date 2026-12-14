@@ -53,7 +53,7 @@ var GBEHosts = map[string]string{"amd64": "msa2-server", "arm64": "msr1"}
 
 // GBERows is the role order of each window, per architecture (amd64 uses three windows, arm64 five).
 var GBERows = map[string][][]string{
-	"amd64": {{"main", "p1583", "twin", "d", "aprime"}, {"p1583", "d", "aprime", "twin", "main"}, {"twin", "aprime", "p1583", "main", "d"}},
+	"amd64": {{"main", "d", "p1583", "twin", "aprime"}, {"d", "p1583", "twin", "aprime", "main"}, {"aprime", "twin", "main", "p1583", "d"}},
 	"arm64": {{"main", "p1583", "twin", "d", "aprime"}, {"p1583", "d", "aprime", "twin", "main"}, {"twin", "aprime", "p1583", "main", "d"}, {"d", "twin", "main", "aprime", "p1583"}, {"aprime", "main", "d", "p1583", "twin"}},
 }
 

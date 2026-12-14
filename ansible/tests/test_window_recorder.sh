@@ -33,6 +33,8 @@ grep -q 'utime_ticks=120 stime_ticks=30 last_cpu=3' "$d/pre.process" && ok "proc
 echo marker > "$run/window-recorder-host.txt"; cell2=$run/01-gbe-test2; mkdir -p "$cell2"; bash "$S" pre "$cell2" 4242 30; [ "$(cat "$run/window-recorder-host.txt")" = marker ] && ok "a second column does not rewrite the host file" || bad "host file rewritten"
 sleep 3
 n=$(grep -vc '^#' "$d/freq-1hz.log"); [ "$n" -ge 2 ] && grep -v '^#' "$d/freq-1hz.log" | head -1 | grep -q ' 0:2000000:2100000 1:2000001:2100000$' && ok "1 Hz sampler wrote $n lines" || bad "freq log ($n lines)"
+grep -v '^#' "$d/threads-1hz.log" | head -1 | grep -q ' 4242:120:30:3 4243:4000:900:8 4244:5:6:1$' && ok "1 Hz sampler also wrote the per-thread utime, stime, last CPU of the server ($(grep -vc '^#' "$d/threads-1hz.log") lines)" || { bad "threads-1hz.log"; head -3 "$d/threads-1hz.log"; }
+grep -q -E 'sampler pinned to CPUs 1 |sampler not pinned' "$d/freq.err" && ok "sampler pinning decision recorded: $(head -1 "$d/freq.err")" || bad "freq.err: $(cat "$d/freq.err")"
 fp=$(cat "$d/freq.pid"); kill -0 "$fp" 2> /dev/null && ok "sampler alive before post" || bad "sampler not alive before post"
 bash "$S" post "$cell" 4242; rc=$?; sleep 1
 [ $rc = 0 ] && ! kill -0 "$fp" 2> /dev/null && [ -s "$d/post.threads" ] && grep -q phase=post "$d/post.meta" && ok "post stopped the sampler and wrote the second snapshot" || bad "post rc=$rc"
