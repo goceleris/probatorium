@@ -256,6 +256,7 @@ The cell `hdr1695-h2` sends a header-heavy HTTP/2 response (13 fields with `:sta
 
 - The reads' host verdicts for the first shape are: "PR 1697 on msa2-server: NOT CLEAR (hdr1695-h2: COST; get-json-h2: PLACEMENT; get-simple: CLEAR)" and "PR 1697 on msr1: NOT CLEAR (hdr1695-h2: COST; get-json-h2: CLEAR; get-simple: CLEAR)". PLACEMENT is the reader's word for a cell where the control moved as the change did.
 - p99, amd64: 676.9 us for the base, 856.6 us for the first shape (+26.55 %), and the twin moved +26.40 % (the read verdict is COST for p99, band 26.40 %). p99, arm64: 702.5 us to 757.8 us (+7.87 %), twin +26.38 %, CLEAR.
+- Server CPU per request: amd64 base 11459 ns, first shape 12107 ns (+648 ns; twin +566, control +191). arm64 base 16982 ns, first shape 17046 ns (+64 ns; twin +124, control -134).
 - The cells that run no changed code: `get-json-h2` (pre-encoded block) rate against base -2.65 % on amd64 with its control at -2.65 % (the read verdict is PLACEMENT) and -1.98 % on arm64 (CLEAR); `get-simple` (HTTP/1.1) +0.32 % on amd64 and +0.19 % on arm64 (CLEAR).
 - These cells were not repeated for the shipped shape.
 
