@@ -192,10 +192,11 @@ func TestAggregateWindowsScenarioResources(t *testing.T) {
 	}
 	res := &loadgen.Result{Requests: 1000, Duration: 3 * time.Second, RequestsPerSec: 333,
 		Latency: loadgen.Percentiles{P50: time.Millisecond, P99: 2 * time.Millisecond}}
-	// ws-large-echo 10:00:00..10:00:05 → trimmed rows 02..05 → 45.
-	writeRunnerCellTimed(t, col, "ws-large-echo", comp, ts("2026-09-13T10:00:00Z"), ts("2026-09-13T10:00:05Z"), res)
-	// ws-echo 10:00:06..10:00:09 → rows 08..09 → 93.
-	writeRunnerCellTimed(t, col, "ws-echo", comp, ts("2026-09-13T10:00:06Z"), ts("2026-09-13T10:00:09Z"), res)
+	// ws-large-echo 10:00:00..10:00:07 → window 02..07 → the mpstat rows
+	// strictly inside (floor(start)+2 .. floor(end)-1) are 04..06 → 60.
+	writeRunnerCellTimed(t, col, "ws-large-echo", comp, ts("2026-09-13T10:00:00Z"), ts("2026-09-13T10:00:07Z"), res)
+	// ws-echo 10:00:05..10:00:11 → window 07..11 → interior rows 09..10 → 54.
+	writeRunnerCellTimed(t, col, "ws-echo", comp, ts("2026-09-13T10:00:05Z"), ts("2026-09-13T10:00:11Z"), res)
 	// get-json after the sampler stopped → no_data (NEGATIVE CONTROL).
 	writeRunnerCellTimed(t, col, "get-json", comp, ts("2026-09-13T10:00:30Z"), ts("2026-09-13T10:00:40Z"), res)
 
@@ -227,8 +228,8 @@ func TestAggregateWindowsScenarioResources(t *testing.T) {
 		soft   float64
 		n      int
 	}{
-		"ws-large-echo": {report.WindowOK, 45, 4.5, 4},
-		"ws-echo":       {report.WindowOK, 93, 9.5, 2},
+		"ws-large-echo": {report.WindowOK, 60, 6, 3},
+		"ws-echo":       {report.WindowOK, 54, 10.5, 2},
 		"get-json":      {report.WindowNoData, 0, 0, 0},
 	}
 	for _, c := range payload.Cells {
@@ -292,8 +293,8 @@ func TestAggregateWindowsScenarioResources(t *testing.T) {
 	if err := json.Unmarshal(docRaw, &doc); err != nil {
 		t.Fatalf("parse document: %v", err)
 	}
-	if doc.SchemaVersion != "5.25" {
-		t.Errorf("schema_version=%q want 5.25", doc.SchemaVersion)
+	if doc.SchemaVersion != "5.26" {
+		t.Errorf("schema_version=%q want 5.26", doc.SchemaVersion)
 	}
 	if doc.Environment.SUTEnv["CELERIS_IOURING_SEND_ZC"] != "off" {
 		t.Errorf("environment.sut_env=%v want the OFF arm", doc.Environment.SUTEnv)
@@ -304,11 +305,11 @@ func TestAggregateWindowsScenarioResources(t *testing.T) {
 			continue
 		}
 		seen++
-		if got := b.ScenarioResources["ws-large-echo"]; got == nil || got.Summary.MeanCPUPct == nil || absF(*got.Summary.MeanCPUPct-45) > 1e-9 {
-			t.Errorf("document ws-large-echo scenario_resources=%v want mean 45", got)
+		if got := b.ScenarioResources["ws-large-echo"]; got == nil || got.Summary.MeanCPUPct == nil || absF(*got.Summary.MeanCPUPct-60) > 1e-9 {
+			t.Errorf("document ws-large-echo scenario_resources=%v want mean 60", got)
 		}
-		if got := b.ScenarioResources["ws-echo"]; got == nil || got.Summary.MeanCPUPct == nil || absF(*got.Summary.MeanCPUPct-93) > 1e-9 {
-			t.Errorf("document ws-echo scenario_resources=%v want mean 93", got)
+		if got := b.ScenarioResources["ws-echo"]; got == nil || got.Summary.MeanCPUPct == nil || absF(*got.Summary.MeanCPUPct-54) > 1e-9 {
+			t.Errorf("document ws-echo scenario_resources=%v want mean 54", got)
 		}
 		if _, present := b.ScenarioResources["get-json"]; present {
 			t.Errorf("document get-json must have NO scenario_resources entry (no data)")

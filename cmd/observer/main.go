@@ -18,6 +18,9 @@
 // Schema (one table, `observations`):
 //
 //	ts INTEGER PRIMARY KEY      — UNIX seconds, monotonic per-process.
+//	ts_ms INTEGER               - UNIX milliseconds of the same tick, so a
+//	                              reader can tell on which side of a window
+//	                              edge a row was read (ts is its floor).
 //	host TEXT                   — os.Hostname() at startup.
 //	pid INTEGER                 — observed PID.
 //	fd_count INTEGER
@@ -103,6 +106,7 @@ func ParseArgs(args []string, out io.Writer) (Config, error) {
 // Observation is the per-tick record.
 type Observation struct {
 	TS                int64
+	TSMs              int64
 	Host              string
 	PID               int
 	FDCount           int64
@@ -143,6 +147,7 @@ type Observation struct {
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS observations (
 	ts INTEGER PRIMARY KEY,
+	ts_ms INTEGER,
 	host TEXT,
 	pid INTEGER,
 	fd_count INTEGER,
@@ -165,13 +170,13 @@ CREATE TABLE IF NOT EXISTS observations (
 
 const insertSQL = `
 INSERT OR REPLACE INTO observations (
-	ts, host, pid, fd_count, rss_bytes, goroutine_count,
+	ts, ts_ms, host, pid, fd_count, rss_bytes, goroutine_count,
 	heap_inuse_bytes, gc_pause_p99_ns,
 	accepted_conn_total, closed_conn_total, panic_count,
 	cpu_utime_ticks, cpu_stime_ticks,
 	engine_zc_sends_submitted, engine_zc_notifs,
 	engine_inline_bytes, engine_ring_bytes, engine_bytes_written
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 `
 
 func main() {
@@ -224,7 +229,7 @@ func run(cfg Config) error {
 		case t := <-tick.C:
 			obs := sample(ctx, httpc, cfg, host, t)
 			if _, err := stmt.Exec(
-				obs.TS, obs.Host, obs.PID,
+				obs.TS, obs.TSMs, obs.Host, obs.PID,
 				obs.FDCount, obs.RSSBytes, obs.GoroutineCount,
 				obs.HeapInuseBytes, obs.GCPauseP99Ns,
 				obs.AcceptedConnTotal, obs.ClosedConnTotal, obs.PanicCount,
@@ -242,7 +247,7 @@ func run(cfg Config) error {
 // non-linux; metrics-backed fields are zero when the metrics endpoint
 // is unreachable.
 func sample(ctx context.Context, httpc *http.Client, cfg Config, host string, t time.Time) Observation {
-	obs := Observation{TS: t.Unix(), Host: host, PID: cfg.PID,
+	obs := Observation{TS: t.Unix(), TSMs: t.UnixMilli(), Host: host, PID: cfg.PID,
 		EngineZCSendsSubmitted: -1, EngineZCNotifs: -1,
 		EngineInlineBytes: -1, EngineRingBytes: -1, EngineBytesWritten: -1}
 

@@ -327,7 +327,7 @@
         },
         "window": {
           "type": "object",
-          "description": "Set only on a per-scenario slice (v5.9+): the [start, end] the raw series was cut to (UTC, inclusive at 1 s) and how many samples of each kind fell inside — the denominators behind the summary means.",
+          "description": "Set only on a per-scenario slice (v5.9+): the [start, end] the raw series was cut to (UTC, inclusive at 1 s). observer_samples counts the observer rows of the window; cpu_samples (since 5.26) counts the mpstat rows strictly inside it (seconds floor(start)+2 .. floor(end)-1), the denominator behind mean_cpu_pct, mean_soft_pct and the iowait means. The series keeps every row of the window.",
           "required": ["start", "end", "cpu_samples", "observer_samples"],
           "properties": {
             "start": { "type": "string", "format": "date-time" },
@@ -348,10 +348,10 @@
         "gc_pause_p99_ns": { "type": ["integer", "null"] },
         "goroutine_hwm": { "type": ["integer", "null"] },
         "fd_hwm": { "type": ["integer", "null"] },
-        "mean_soft_pct": { "type": ["number", "null"], "description": "Mean mpstat %soft (softirq) over the window (v5.9+, per-scenario slices only)." },
-        "sut_process_cpu_pct": { "type": ["number", "null"], "description": "SUT process utime+stime over the window as percent of ONE core (v5.9+, per-scenario slices only; 3200 = all 32 cores). Needs an observer that records cpu ticks." },
-        "mean_iowait_pct": { "type": ["number", "null"], "description": "Mean mpstat %iowait over the rows that carried the column (v5.17+, celeris#585). Null when the cpu.log had no %iowait column." },
-        "mean_cpu_ex_iowait_pct": { "type": ["number", "null"], "description": "Mean of (100 - %idle - %iowait) over the same rows as mean_iowait_pct: host CPU that was executing, comparable across io_uring and epoll columns (v5.17+, celeris#585). mean_cpu_pct stays the mean over every CPU row." },
+        "mean_soft_pct": { "type": ["number", "null"], "description": "Mean mpstat %soft (softirq) over the mpstat rows strictly inside the window (v5.9+, per-scenario slices only; interior rows only since 5.26)." },
+        "sut_process_cpu_pct": { "type": ["number", "null"], "description": "SUT process utime+stime over the window as percent of ONE core (v5.9+, per-scenario slices only; 3200 = all 32 cores), between the first and last observer row of seconds floor(start)+1 .. floor(end)-1 (since 5.26; before it the rows of floor(start) and floor(end), which could hold the warm-up or the idle after the load). Null with fewer than 3 s between them. Needs an observer that records cpu ticks." },
+        "mean_iowait_pct": { "type": ["number", "null"], "description": "Mean mpstat %iowait over the rows that carried the column (v5.17+, celeris#585; on a per-scenario slice the same interior rows as mean_cpu_pct since 5.26). Null when the cpu.log had no %iowait column." },
+        "mean_cpu_ex_iowait_pct": { "type": ["number", "null"], "description": "Mean of (100 - %idle - %iowait) over the same rows as mean_iowait_pct: host CPU that was executing, comparable across io_uring and epoll columns (v5.17+, celeris#585). mean_cpu_pct stays the mean over the same rows as this one on a per-scenario slice (the mpstat rows strictly inside the window since 5.26) and over every CPU row on the column-wide aggregate." },
         "zc_sends_submitted": { "type": ["integer", "null"], "description": "SUT engine SEND_ZC submits over the window: the delta between the first and last observer samples that published the counter (v5.17+, celeris#585). Null unless at least two samples published it and it never decreased; 0 is a reading." },
         "zc_notifs": { "type": ["integer", "null"], "description": "SUT engine SEND_ZC notifications over the window (v5.17+, celeris#585); same delta rule as zc_sends_submitted." },
         "inline_bytes": { "type": ["integer", "null"], "description": "Bytes the SUT's detached streams wrote with a raw write(2), never zero-copy, over the window (v5.17+, celeris#585); same delta rule as zc_sends_submitted." },
