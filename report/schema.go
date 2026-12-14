@@ -1498,7 +1498,8 @@ type ResourceSummary struct {
 	// the same convention as top/pidstat. Separates the server's CPU from
 	// host-wide softirq/kernel work that mean_cpu_pct folds in. Nil when
 	// the observer wrote no cpu tick columns (pre-v5.9 observer) or fewer
-	// than two ticks samples fell in the window.
+	// than three seconds of tick samples fell strictly inside the window
+	// (the edge rows can hold the warm-up or the idle after the load).
 	SUTProcessCPUPct *float64 `json:"sut_process_cpu_pct,omitempty"`
 
 	// MeanIOWaitPct is the mean mpstat %iowait over the rows whose

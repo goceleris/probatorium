@@ -62,6 +62,12 @@ func ScenarioWindow(startedAt, completedAt time.Time, warmup time.Duration) (sta
 // with a reconstructed wall-clock (CPUPoint.TSUnix != 0) can be placed,
 // so a log without a parseable date contributes no CPU samples.
 //
+// The two CPU figures that are differences over the window (the SUT's own
+// CPU, and the mpstat means) use only rows strictly inside it: a row at
+// the window edge can describe the second before the start (the closed-
+// loop warm-up at full speed) or after the end (the load already
+// stopped); see processCPUPct and mpstatInterior.
+//
 // The returned status is one of the Window* constants; the stats are nil
 // for every status but WindowOK.
 func WindowResources(samples []ObserverSample, cpu []CPUPoint, start, end time.Time) (*ResourceStats, string) {
@@ -82,7 +88,10 @@ func WindowResources(samples []ObserverSample, cpu []CPUPoint, start, end time.T
 			obs = append(obs, o)
 		}
 	}
-	var cpuW []CPUPoint
+	// cpuW is every mpstat row of the window: the series is joined
+	// positionally with the observer rows, so it keeps the edge rows.
+	// cpuIn is the interior subset the means are taken over.
+	var cpuW, cpuIn []CPUPoint
 	var busySum, softSum float64
 	softN := 0
 	for _, c := range cpu {
@@ -90,6 +99,10 @@ func WindowResources(samples []ObserverSample, cpu []CPUPoint, start, end time.T
 			continue
 		}
 		cpuW = append(cpuW, c)
+		if !mpstatInterior(c.TSUnix, start, end) {
+			continue
+		}
+		cpuIn = append(cpuIn, c)
 		busySum += c.CPUPct
 		if c.SoftPct >= 0 {
 			softSum += c.SoftPct
@@ -100,51 +113,93 @@ func WindowResources(samples []ObserverSample, cpu []CPUPoint, start, end time.T
 		return nil, WindowNoData
 	}
 
-	cpuOK := len(cpuW) > 0
+	cpuOK := len(cpuIn) > 0
 	cpuMean := 0.0
 	if cpuOK {
-		cpuMean = busySum / float64(len(cpuW))
+		cpuMean = busySum / float64(len(cpuIn))
 	}
 	stats := SummarizeResources(obs, cpuMean, cpuOK, cpuW)
+	// The iowait means come from the same interior rows as the CPU mean.
+	in := SummarizeResources(nil, cpuMean, cpuOK, cpuIn)
+	stats.Summary.MeanIOWaitPct = in.Summary.MeanIOWaitPct
+	stats.Summary.MeanCPUExIOWaitPct = in.Summary.MeanCPUExIOWaitPct
 	if softN > 0 {
 		stats.Summary.MeanSoftPct = ptrF64(softSum / float64(softN))
 	}
-	if pct, ok := processCPUPct(obs); ok {
+	if pct, ok := processCPUPct(obs, start, end); ok {
 		stats.Summary.SUTProcessCPUPct = ptrF64(pct)
 	}
 	stats.Window = &ResourceWindow{
 		Start:           start.UTC(),
 		End:             end.UTC(),
-		CPUSamples:      len(cpuW),
+		CPUSamples:      len(cpuIn),
 		ObserverSamples: len(obs),
 	}
 	return &stats, WindowOK
 }
 
+// mpstatInterior reports whether the mpstat row stamped sec lies strictly
+// inside [start, end]. A row is the mean over the second that ends at its
+// stamp, whose sub-second phase p in [0, 1) is not recorded, so row T
+// covers (T-1+p, T+p]. Row floor(start)+1 can still begin before start
+// (on the recorded #1583 column 03 it read 70.9 % busy against 3 % in
+// steady state) and row floor(end) can end after it, so the rows that
+// are inside whatever p is run floor(start)+2 .. floor(end)-1.
+func mpstatInterior(sec int64, start, end time.Time) bool {
+	return sec >= start.Unix()+2 && sec <= end.Unix()-1
+}
+
 // processCPUPct derives the SUT process's CPU over the window from the
-// first and last observer samples that carry cpu ticks: (utime+stime
-// delta / USER_HZ) / wall seconds × 100, i.e. percent of ONE core. ok is
-// false with fewer than two tick-bearing samples, a zero wall delta, or
-// a tick counter that went backwards (the observer pinned a PID the
-// respawn supervisor replaced, so the counter is not one process).
-func processCPUPct(obs []ObserverSample) (float64, bool) {
+// first and last observer samples that carry cpu ticks and lie strictly
+// inside it: (utime+stime delta / USER_HZ) / wall seconds × 100, i.e.
+// percent of ONE core. obs holds the rows of seconds floor(start) ..
+// floor(end).
+//
+// Strictly inside matters at both edges. The observer reads /proc once
+// per second at some phase p in [0, 1) and stamps the row with the whole
+// second, so the row stamped floor(start) may have been read before the
+// window began: the interval from it holds the closed-loop warm-up
+// (725 to 809 ticks/s against 53 to 57, +20 points of CPU over 35 s on
+// the recorded #1583 check row). Likewise the row stamped floor(end) may
+// have been read after the load stopped. A row stamped T is read at
+// T+p, so seconds floor(start)+1 .. floor(end)-1 are inside whatever p
+// is. When the row carries ts_ms the edge is judged on the millisecond
+// instead (start <= ts_ms <= end), and the wall time is the ms difference.
+//
+// ok is false with fewer than three seconds between the first and last
+// row used, or a tick counter that went backwards (the observer pinned a
+// PID the respawn supervisor replaced, so the counter is not one process).
+func processCPUPct(obs []ObserverSample, start, end time.Time) (float64, bool) {
+	s0, s1 := start.Unix()+1, end.Unix()-1
+	sMs, eMs := start.UnixMilli(), end.UnixMilli()
 	var first, last *ObserverSample
 	for i := range obs {
-		if !obs[i].CPUTicksOK {
+		o := &obs[i]
+		if !o.CPUTicksOK {
+			continue
+		}
+		if o.TSMs > 0 {
+			if o.TSMs < sMs || o.TSMs > eMs {
+				continue
+			}
+		} else if o.TSUnix < s0 || o.TSUnix > s1 {
 			continue
 		}
 		if first == nil {
-			first = &obs[i]
+			first = o
 		}
-		last = &obs[i]
+		last = o
 	}
-	if first == nil || last == nil || last == first {
+	if first == nil || last == first {
 		return 0, false
 	}
-	wall := last.TSUnix - first.TSUnix
+	wall := float64(last.TSUnix - first.TSUnix)
+	if first.TSMs > 0 && last.TSMs > 0 {
+		wall = float64(last.TSMs-first.TSMs) / 1000
+	}
 	ticks := last.CPUTicks - first.CPUTicks
-	if wall <= 0 || ticks < 0 {
+	if wall < 3 || ticks < 0 {
 		return 0, false
 	}
-	return float64(ticks) / userHZ / float64(wall) * 100, true
+	return float64(ticks) / userHZ / wall * 100, true
 }

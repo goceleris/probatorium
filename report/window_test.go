@@ -133,42 +133,49 @@ func TestWindowResourcesTwoScenarios(t *testing.T) {
 
 	const warmup = 2 * time.Second
 
-	// Scenario A ran 10:00:00..10:00:05; the 2 s warm-up trims it to
-	// rows 02..05: busy (30+40+50+60)/4 = 45, soft (3+4+5+6)/4 = 4.5.
-	// Untrimmed it would be (10+20+30+40+50+60)/6 = 35 — the trim is
-	// load-bearing. Process CPU over ticks[2]=1100 .. ticks[5]=1250 in 3 s
-	// = 150/100/3*100 = 50 % of one core.
-	sA, eA := ScenarioWindow(utc(t, "2026-09-13T10:00:00Z"), utc(t, "2026-09-13T10:00:05Z"), warmup)
+	// Scenario A ran 10:00:00..10:00:07; the 2 s warm-up trims it to
+	// 10:00:02..10:00:07. The CPU means use only rows strictly inside
+	// (mpstat rows 04..06, see mpstatInterior): busy (50+60+70)/3 = 60,
+	// soft (5+6+7)/3 = 6. Over every row of the window it would be
+	// (30+..+80)/6 = 55: the edge rows are load-bearing. Process CPU uses
+	// observer rows 03..06 (floor(start)+1 .. floor(end)-1): ticks[3]=1150
+	// .. ticks[6]=1500 in 3 s = 350/100/3*100 = 116.67 % of one core; the
+	// edge rows ticks[2]..ticks[7] (5 s) would read 130 %. The RSS peak and
+	// the observer sample count stay on every row of the window (02..07).
+	sA, eA := ScenarioWindow(utc(t, "2026-09-13T10:00:00Z"), utc(t, "2026-09-13T10:00:07Z"), warmup)
 	a, st := WindowResources(samples, cpu, sA, eA)
 	if st != WindowOK || a == nil {
 		t.Fatalf("A: status=%q stats=%v", st, a)
 	}
-	assertF(t, "A mean_cpu_pct", a.Summary.MeanCPUPct, 45)
-	assertF(t, "A mean_soft_pct", a.Summary.MeanSoftPct, 4.5)
-	assertF(t, "A sut_process_cpu_pct", a.Summary.SUTProcessCPUPct, 50)
-	if a.Window == nil || a.Window.CPUSamples != 4 || a.Window.ObserverSamples != 4 {
-		t.Fatalf("A window=%+v want 4/4 samples", a.Window)
+	assertF(t, "A mean_cpu_pct", a.Summary.MeanCPUPct, 60)
+	assertF(t, "A mean_soft_pct", a.Summary.MeanSoftPct, 6)
+	assertF(t, "A sut_process_cpu_pct", a.Summary.SUTProcessCPUPct, 350.0/3)
+	if a.Window == nil || a.Window.CPUSamples != 3 || a.Window.ObserverSamples != 6 {
+		t.Fatalf("A window=%+v want 3 cpu / 6 observer samples", a.Window)
 	}
 	if a.Window.Start != sA || a.Window.End != eA {
 		t.Errorf("A window bounds=%v..%v want %v..%v", a.Window.Start, a.Window.End, sA, eA)
 	}
-	if a.Summary.PeakRSSBytes == nil || *a.Summary.PeakRSSBytes != 105 {
-		t.Errorf("A peak_rss=%v want 105 (rows 02..05 only)", a.Summary.PeakRSSBytes)
+	if a.Summary.PeakRSSBytes == nil || *a.Summary.PeakRSSBytes != 107 {
+		t.Errorf("A peak_rss=%v want 107 (rows 02..07 only)", a.Summary.PeakRSSBytes)
 	}
 
-	// Scenario B ran 10:00:06..10:00:09; trimmed to rows 08..09: busy
-	// (90+96)/2 = 93, soft (9+10)/2 = 9.5. Process CPU: ticks[8]=1250+3*250
-	// = 2000 .. ticks[9]=2250 over 1 s = 250 %.
-	sB, eB := ScenarioWindow(utc(t, "2026-09-13T10:00:06Z"), utc(t, "2026-09-13T10:00:09Z"), warmup)
+	// Scenario B ran 10:00:05..10:00:11, window 10:00:07..10:00:11: mpstat
+	// rows 09..10 inside, busy (96+12)/2 = 54, soft (10+11)/2 = 10.5. The
+	// observer rows strictly inside are 08..10, 2 s apart: under 3 s, so
+	// sut_process_cpu_pct is absent rather than computed from a stub.
+	sB, eB := ScenarioWindow(utc(t, "2026-09-13T10:00:05Z"), utc(t, "2026-09-13T10:00:11Z"), warmup)
 	b, st := WindowResources(samples, cpu, sB, eB)
 	if st != WindowOK || b == nil {
 		t.Fatalf("B: status=%q stats=%v", st, b)
 	}
-	assertF(t, "B mean_cpu_pct", b.Summary.MeanCPUPct, 93)
-	assertF(t, "B mean_soft_pct", b.Summary.MeanSoftPct, 9.5)
-	assertF(t, "B sut_process_cpu_pct", b.Summary.SUTProcessCPUPct, 250)
-	if b.Window.CPUSamples != 2 || b.Window.ObserverSamples != 2 {
-		t.Fatalf("B window=%+v want 2/2 samples", b.Window)
+	assertF(t, "B mean_cpu_pct", b.Summary.MeanCPUPct, 54)
+	assertF(t, "B mean_soft_pct", b.Summary.MeanSoftPct, 10.5)
+	if b.Summary.SUTProcessCPUPct != nil {
+		t.Errorf("B sut_process_cpu_pct=%v want nil (under 3 s inside the window)", *b.Summary.SUTProcessCPUPct)
+	}
+	if b.Window.CPUSamples != 2 || b.Window.ObserverSamples != 5 {
+		t.Fatalf("B window=%+v want 2 cpu / 5 observer samples", b.Window)
 	}
 
 	// The two slices differ from each other and from the column mean —
