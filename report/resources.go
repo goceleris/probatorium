@@ -39,6 +39,7 @@ const steadyTrailingFraction = 0.8
 // signal for non-Go competitors.
 type ObserverSample struct {
 	TSUnix         int64
+	TSMs           int64 // unix ms of the tick (column ts_ms; TSUnix is its floor); 0 when the DB lacks the column
 	FDCount        int64
 	RSSBytes       int64
 	Goroutines     int64
@@ -136,16 +137,20 @@ func ParseObserverDB(path string) ([]ObserverSample, error) {
 	}
 	defer func() { _ = db.Close() }()
 
-	// The cpu tick columns (schema v5.9) and the engine egress columns
-	// (schema v5.17) are optional: a DB written by an older observer has
-	// no such column and SELECTing it would fail the whole parse, so probe
-	// the table layout first and only read the columns that exist.
+	// The ts_ms column, the cpu tick columns (schema v5.9) and the engine
+	// egress columns (schema v5.17) are optional: a DB written by an older
+	// observer has no such column and SELECTing it would fail the whole
+	// parse, so probe the table layout first and only read the columns
+	// that exist.
 	cols, err := observerColumns(db)
 	if err != nil {
 		return nil, fmt.Errorf("table_info %s: %w", path, err)
 	}
 	hasTicks := cols["cpu_utime_ticks"] && cols["cpu_stime_ticks"]
 	q := `SELECT ts, fd_count, rss_bytes, goroutine_count, heap_inuse_bytes, gc_pause_p99_ns`
+	if cols["ts_ms"] {
+		q += `, ts_ms`
+	}
 	if hasTicks {
 		q += `, cpu_utime_ticks, cpu_stime_ticks`
 	}
@@ -168,7 +173,11 @@ func ParseObserverDB(path string) ([]ObserverSample, error) {
 		var s ObserverSample
 		var ut, st sql.NullInt64
 		eg := make([]sql.NullInt64, len(egressIdx))
+		var tsMs sql.NullInt64
 		dest := []any{&s.TSUnix, &s.FDCount, &s.RSSBytes, &s.Goroutines, &s.HeapInuseBytes, &s.GCPauseP99Ns}
+		if cols["ts_ms"] {
+			dest = append(dest, &tsMs)
+		}
 		if hasTicks {
 			dest = append(dest, &ut, &st)
 		}
@@ -177,6 +186,9 @@ func ParseObserverDB(path string) ([]ObserverSample, error) {
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("scan %s: %w", path, err)
+		}
+		if tsMs.Valid && tsMs.Int64 > 0 {
+			s.TSMs = tsMs.Int64
 		}
 		// A 0 total is "unreadable", not a measurement: the observer
 		// writes 0/0 when /proc/<pid>/stat is gone (the respawn

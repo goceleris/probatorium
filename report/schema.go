@@ -367,7 +367,24 @@ import (
 //     loadgen_version. Empty for a pass run by a loadgen that predates them
 //     (v1.4.15 and earlier). Nothing is gated and nothing published changes
 //     value. Additive; older readers ignore both fields.
-const SchemaVersion = "5.25"
+//   - 5.26 — the per-scenario CPU figures are computed from rows strictly
+//     inside the window (probatorium#625). A row at the window edge can hold
+//     the closed-loop warm-up (its whole-second stamp was read before the
+//     window began) or the idle after the load stopped, which made the
+//     check row of run 49178154629 read 73 to 77 % in 13 of 24 columns
+//     against 53 to 56 % in the rest. The VALUES of sut_process_cpu_pct
+//     (observer rows floor(start)+1 .. floor(end)-1), mean_cpu_pct,
+//     mean_soft_pct, mean_iowait_pct and mean_cpu_ex_iowait_pct (mpstat rows
+//     floor(start)+2 .. floor(end)-1) and window.cpu_samples (the number of
+//     mpstat rows behind those means, no longer every row of the window)
+//     change for the same run; a document of 5.25 or earlier holds the edge
+//     rows, so these six fields must not be compared across the two. The
+//     observer also records ts_ms next to ts (the tick in milliseconds),
+//     which the report uses only for the elapsed time between the two rows
+//     it takes. The series, the column-wide resources, peak/steady RSS, FD,
+//     goroutine, GC and the egress deltas, rate and p99 are unchanged.
+//     No field is added or removed.
+const SchemaVersion = "5.26"
 
 // SchemaAtLeast reports whether version (a "major.minor" string as
 // emitted in SchemaVersion) is at least want. Malformed input is
@@ -1467,8 +1484,10 @@ type ResourceStats struct {
 // ResourceWindow describes the slice a per-scenario ResourceStats was
 // computed over (schema v5.9+, celeris#585). Start is the scenario's
 // runner started_at plus the warm-up, End its completed_at; both
-// inclusive at 1 s resolution. The counts are the samples that fell
-// inside — the denominators behind every mean in the summary.
+// inclusive at 1 s resolution. ObserverSamples counts the observer rows of
+// the window; CPUSamples (since 5.26) counts the mpstat rows strictly
+// inside it, the denominator behind mean_cpu_pct, mean_soft_pct and the
+// iowait means. The series keeps every row of the window.
 type ResourceWindow struct {
 	Start           time.Time `json:"start"`
 	End             time.Time `json:"end"`
@@ -1487,8 +1506,9 @@ type ResourceSummary struct {
 	GoroutineHWM   *int64   `json:"goroutine_hwm,omitempty"`
 	FDHWM          *int64   `json:"fd_hwm,omitempty"`
 
-	// MeanSoftPct is the mean mpstat %soft (softirq) over the window
-	// (schema v5.9+). Nil when the cpu.log carried no %soft column or the
+	// MeanSoftPct is the mean mpstat %soft (softirq) over the mpstat rows
+	// strictly inside the window (schema v5.9+; interior rows only since
+	// 5.26, as MeanCPUPct). Nil when the cpu.log carried no %soft column or the
 	// stats were not windowed per scenario.
 	MeanSoftPct *float64 `json:"mean_soft_pct,omitempty"`
 
@@ -1496,16 +1516,21 @@ type ResourceSummary struct {
 	// (schema v5.9+): (utime+stime delta from /proc/<pid>/stat) / wall
 	// time, in percent of ONE core (so 3200 means every one of 32 cores),
 	// the same convention as top/pidstat. Separates the server's CPU from
-	// host-wide softirq/kernel work that mean_cpu_pct folds in. Nil when
-	// the observer wrote no cpu tick columns (pre-v5.9 observer) or fewer
-	// than two ticks samples fell in the window.
+	// host-wide softirq/kernel work that mean_cpu_pct folds in. Taken
+	// between the first and last observer row of seconds floor(start)+1 ..
+	// floor(end)-1 (since 5.26; before it the rows of floor(start) and
+	// floor(end), which can hold the warm-up or the idle after the load).
+	// Nil when the observer wrote no cpu tick columns (pre-v5.9 observer)
+	// or those rows are less than three seconds apart.
 	SUTProcessCPUPct *float64 `json:"sut_process_cpu_pct,omitempty"`
 
 	// MeanIOWaitPct is the mean mpstat %iowait over the rows whose
 	// %iowait parsed (a non-negative value), and MeanCPUExIOWaitPct the
 	// mean of (100 - %idle - %iowait) over those same rows: host CPU that
 	// was actually executing (schema v5.17, celeris#585). MeanCPUPct stays
-	// the mean over every valid CPU row, iowait column or not. It counts
+	// the mean over the same rows, iowait column or not (on a per-scenario
+	// slice the mpstat rows floor(start)+2 .. floor(end)-1 since 5.26; the
+	// column-wide aggregate is every valid CPU row). It counts
 	// %iowait as busy, and io_uring charges a worker waiting in
 	// io_uring_enter as iowait, so an io_uring column's MeanCPUPct is not
 	// comparable with an epoll column's; this pair is. Nil when no row
