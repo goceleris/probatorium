@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -304,5 +306,49 @@ func TestSample_PIDZeroSkipsProcSampling(t *testing.T) {
 	}
 	if obs.TS != 1700000000 || obs.Host != "testhost" || obs.PID != 0 {
 		t.Errorf("envelope fields: %+v", obs)
+	}
+}
+
+// TestSample_TSMsIsTheTickInMilliseconds: ts_ms is the tick instant in unix
+// milliseconds and ts is its floor, so a reader can place a row on either
+// side of a window edge inside its second.
+func TestSample_TSMsIsTheTickInMilliseconds(t *testing.T) {
+	tick := time.Unix(1700000000, 326_000_000)
+	obs := sample(context.Background(), &http.Client{Timeout: time.Second}, Config{}, "testhost", tick)
+	if obs.TSMs != 1700000000326 || obs.TS != 1700000000 {
+		t.Errorf("ts=%d ts_ms=%d, want 1700000000 / 1700000000326", obs.TS, obs.TSMs)
+	}
+}
+
+// TestSchemaInsertWritesTSMs: the schema carries ts_ms next to ts and the
+// insert statement fills it (a placeholder count that disagrees with the
+// column list would otherwise fail only at run time, per tick).
+func TestSchemaInsertWritesTSMs(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "observer.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(schemaSQL); err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	obs := Observation{TS: 1700000000, TSMs: 1700000000326, Host: "h", PID: 7, CPUUtimeTicks: 5, CPUStimeTicks: 6}
+	if _, err := db.Exec(insertSQL,
+		obs.TS, obs.TSMs, obs.Host, obs.PID,
+		obs.FDCount, obs.RSSBytes, obs.GoroutineCount,
+		obs.HeapInuseBytes, obs.GCPauseP99Ns,
+		obs.AcceptedConnTotal, obs.ClosedConnTotal, obs.PanicCount,
+		obs.CPUUtimeTicks, obs.CPUStimeTicks,
+		obs.EngineZCSendsSubmitted, obs.EngineZCNotifs,
+		obs.EngineInlineBytes, obs.EngineRingBytes, obs.EngineBytesWritten,
+	); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	var ts, tsMs, ut int64
+	if err := db.QueryRow(`SELECT ts, ts_ms, cpu_utime_ticks FROM observations`).Scan(&ts, &tsMs, &ut); err != nil {
+		t.Fatal(err)
+	}
+	if ts != 1700000000 || tsMs != 1700000000326 || ut != 5 {
+		t.Errorf("row: ts=%d ts_ms=%d utime=%d", ts, tsMs, ut)
 	}
 }
