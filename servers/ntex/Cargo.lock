@@ -707,9 +707,9 @@ dependencies = [
 
 [[package]]
 name = "ntex"
-version = "4.12.1"
+version = "4.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73724958501f32433bc9d149b98e835075fba6631727044dd0c04159b753e171"
+checksum = "e7c7c42d35cc84b49821df12e2f84887a41f0b607906ac1fa7b00940a3d30e4a"
 dependencies = [
  "atoi_simd",
  "base64",
@@ -721,6 +721,7 @@ dependencies = [
  "httparse",
  "httpdate",
  "log",
+ "memchr",
  "mime",
  "ntex-bytes",
  "ntex-codec",
@@ -744,6 +745,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "simdutf8",
+ "slab",
  "sonic-rs",
  "thiserror",
  "urly",
