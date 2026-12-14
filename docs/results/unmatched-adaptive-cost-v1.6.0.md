@@ -1,6 +1,6 @@
 # Unmatched requests and HTTP/2 response fields: cost of celeris #1690 and #1697 in v1.6.0, and of #1713
 
-Measured on the benchmark cluster, amd64 (msa2-server) and arm64 (msr1), on 12 and 13 Dec 2026. Part 1 (celeris #1690, the unmatched chain is adaptive under the sync default) is measured in the probatorium runs [49028207617](https://github.com/goceleris/probatorium/actions/runs/49028207617) (amd64 cells), [49035316806](https://github.com/goceleris/probatorium/actions/runs/49035316806) (arm64 cells), [49046381113](https://github.com/goceleris/probatorium/actions/runs/49046381113) (amd64, with a layout control), [49061363751](https://github.com/goceleris/probatorium/actions/runs/49061363751) (arm64 repeat), [49044432702](https://github.com/goceleris/probatorium/actions/runs/49044432702) (go-benchmark of the unmatched request path) and [49100839847](https://github.com/goceleris/probatorium/actions/runs/49100839847) (router lookup go-benchmark). Part 2 (celeris #1697, no connection-specific response fields over HTTP/2) is measured in [49065292485](https://github.com/goceleris/probatorium/actions/runs/49065292485) and [49050131787](https://github.com/goceleris/probatorium/actions/runs/49050131787) (go-benchmarks of the encoder) and in [49052465145](https://github.com/goceleris/probatorium/actions/runs/49052465145) (amd64) and [49056500255](https://github.com/goceleris/probatorium/actions/runs/49056500255) (arm64), the cluster cells. Part 3 (celeris #1713, no connection-specific response fields over HTTP/2 on the std engine) is measured in [49140218033](https://github.com/goceleris/probatorium/actions/runs/49140218033) (go-benchmark of the std engine's HTTP/2 response write). Every figure below is copied from the read file of its run or from the files listed with it (the file names are listed at the end); no figure is computed on this page: every difference and percentage is the one the read prints.
+Measured on the benchmark cluster, amd64 (msa2-server) and arm64 (msr1), on 12 and 13 Dec 2026. Part 1 (celeris #1690, the unmatched chain is adaptive under the sync default) is measured in the probatorium runs [49028207617](https://github.com/goceleris/probatorium/actions/runs/49028207617) (amd64 cells), [49035316806](https://github.com/goceleris/probatorium/actions/runs/49035316806) (arm64 cells), [49046381113](https://github.com/goceleris/probatorium/actions/runs/49046381113) (amd64, with a layout control), [49061363751](https://github.com/goceleris/probatorium/actions/runs/49061363751) (arm64 repeat), [49044432702](https://github.com/goceleris/probatorium/actions/runs/49044432702) (go-benchmark of the unmatched request path) and [49100839847](https://github.com/goceleris/probatorium/actions/runs/49100839847) (router lookup go-benchmark). Part 2 (celeris #1697, no connection-specific response fields over HTTP/2) is measured in [49065292485](https://github.com/goceleris/probatorium/actions/runs/49065292485) and [49050131787](https://github.com/goceleris/probatorium/actions/runs/49050131787) (go-benchmarks of the encoder) and in [49052465145](https://github.com/goceleris/probatorium/actions/runs/49052465145) (amd64) and [49056500255](https://github.com/goceleris/probatorium/actions/runs/49056500255) (arm64), the cluster cells. Part 3 (celeris #1713, no connection-specific response fields over HTTP/2 on the std engine) is measured in [49140218033](https://github.com/goceleris/probatorium/actions/runs/49140218033) (go-benchmark of the std engine's HTTP/2 response write). Every figure below, except the server-CPU figures, is copied from the read file of its run or from the files listed with it (the file names are listed at the end); no figure is computed on this page: every difference and percentage is the one the read prints, except those of the server-CPU figures, which are re-derived from the raw samples of the runs listed above. The server-CPU figures on this page use the in-window statistic, corrected on 14 December 2026 ([probatorium #625](https://github.com/goceleris/probatorium/pull/625)).
 
 The measured changes are celeris #1690 (merged as f17b4a73), celeris #1697 (merged as f7139a58) and celeris #1713 (merged as 3d116843 on 13 Dec 2026; measured before the merge on its head 4f717adc against main f17b4a73).
 
@@ -58,12 +58,12 @@ Notes on the table:
 
 | host | run | base | A2 | A2 minus base | twin minus base |
 |---|---|---|---|---|---|
-| amd64 | 49028207617 | 13112 | 13285 | +173 | +52 |
-| amd64 | 49046381113 | 13083 | 13462 | +379 | -74 |
-| arm64 | 49035316806 | 17336 | 18226 | +890 | +49 |
-| arm64 | 49061363751 | 17461 | 18234 | +773 | +47 |
+| amd64 | 49028207617 | 13271 | 13439 | +168 | -107 |
+| amd64 | 49046381113 | 13176 | 13580 | +404 | -78 |
+| arm64 | 49035316806 | 17545 | 18437 | +892 | -43 |
+| arm64 | 49061363751 | 17534 | 18282 | +748 | -25 |
 
-In run 49046381113 the layout control read 13332 ns, +249 ns against base.
+In run 49046381113 the layout control read 13498 ns, +322 ns against base.
 
 ### Result: the unmatched cell, p99 on amd64 (microseconds)
 
@@ -76,12 +76,12 @@ In run 49028207617 the p99 of A2 read +5.54 % against v1.5.11. The p99 on arm64 
 
 ### Result: the matched-route control (get-simple)
 
-| host | run | base | A2 | A2 against base | read verdict | A2 against v1.5.11 | server CPU, A2 minus base |
-|---|---|---|---|---|---|---|---|
-| amd64 | 49028207617 | 1041783 | 1053210 | +1.10 % | CLEAR | +1.06 % | +51 ns |
-| amd64 | 49046381113 | 1039125 | 1046421 | +0.70 % | CLEAR | not in this run | +51 ns |
-| arm64 | 49035316806 | 502875 | 503215 | +0.07 % | CLEAR | +1.89 % | +180 ns |
-| arm64 | 49061363751 | 499473 | 500788 | +0.26 % | CLEAR | +3.64 % | +33 ns |
+| host | run | base | A2 | A2 against base | read verdict | A2 against v1.5.11 |
+|---|---|---|---|---|---|---|
+| amd64 | 49028207617 | 1041783 | 1053210 | +1.10 % | CLEAR | +1.06 % |
+| amd64 | 49046381113 | 1039125 | 1046421 | +0.70 % | CLEAR | not in this run |
+| arm64 | 49035316806 | 502875 | 503215 | +0.07 % | CLEAR | +1.89 % |
+| arm64 | 49061363751 | 499473 | 500788 | +0.26 % | CLEAR | +3.64 % |
 
 The matched route did not move in any run (the read prints `MATCHED CONTROL A2: CLEAR` for each).
 
@@ -89,8 +89,8 @@ The matched route did not move in any run (the read prints `MATCHED CONTROL A2: 
 
 | host | run | base | A2 | A2 against base | read verdict | v1.5.11 | A2 against v1.5.11 | twin against base | server CPU, A2 minus base |
 |---|---|---|---|---|---|---|---|---|---|
-| amd64 | 49028207617 | 602512 | 595919 | -1.09 % | CLEAR | 594636 | +0.22 % | -1.59 % | -912 ns |
-| arm64 | 49035316806 | 380718 | 515273 | +35.34 % | CLEAR (better than the band) | 438553 | +17.49 % | -1.90 % | -6030 ns |
+| amd64 | 49028207617 | 602512 | 595919 | -1.09 % | CLEAR | 594636 | +0.22 % | -1.59 % | -855 ns |
+| arm64 | 49035316806 | 380718 | 515273 | +35.34 % | CLEAR (better than the band) | 438553 | +17.49 % | -1.90 % | -6091 ns |
 
 On amd64 the p99 of A2 read 833.0 us against 863.7 us for the base (-3.56 %, band 3.44 %). On arm64 the base arm itself read 13.19 % below v1.5.11 in the same run (380718 against 438553 req/s). The page does not read the arm64 figure as a gain of the change: the base arm is the one that sits low here. On the same host and cell, in the earlier run [49015216664](https://github.com/goceleris/probatorium/actions/runs/49015216664) (read file READ-ROWS56arm64-r2-20261212.txt, #1689's head against main), the rate read -10.91 % with its own placement control at -10.15 %, and the read's verdict was PLACEMENT. The arm64 repeat did not read this cell.
 
@@ -256,7 +256,7 @@ The cell `hdr1695-h2` sends a header-heavy HTTP/2 response (13 fields with `:sta
 
 - The reads' host verdicts for the first shape are: "PR 1697 on msa2-server: NOT CLEAR (hdr1695-h2: COST; get-json-h2: PLACEMENT; get-simple: CLEAR)" and "PR 1697 on msr1: NOT CLEAR (hdr1695-h2: COST; get-json-h2: CLEAR; get-simple: CLEAR)". PLACEMENT is the reader's word for a cell where the control moved as the change did.
 - p99, amd64: 676.9 us for the base, 856.6 us for the first shape (+26.55 %), and the twin moved +26.40 % (the read verdict is COST for p99, band 26.40 %). p99, arm64: 702.5 us to 757.8 us (+7.87 %), twin +26.38 %, CLEAR.
-- Server CPU per request: amd64 base 11306 ns, first shape 11907 ns (+601 ns; twin +549, control +317). arm64 base 16982 ns, first shape 17048 ns (+66 ns; twin +126, control -133).
+- Server CPU per request: amd64 base 11459 ns, first shape 12107 ns (+648 ns; twin +566, control +191). arm64 base 16982 ns, first shape 17046 ns (+64 ns; twin +124, control -134).
 - The cells that run no changed code: `get-json-h2` (pre-encoded block) rate against base -2.65 % on amd64 with its control at -2.65 % (the read verdict is PLACEMENT) and -1.98 % on arm64 (CLEAR); `get-simple` (HTTP/1.1) +0.32 % on amd64 and +0.19 % on arm64 (CLEAR).
 - These cells were not repeated for the shipped shape.
 
