@@ -568,6 +568,22 @@
     - inventory_hostname == "msa2-client"
     - hostvars[bench_target].cell_bound | default(false) | bool
 
+- name: "{{ cell.1 }} run={{ cell.0 }} | window recorder: before the runner (columns gbe-* only)"
+  # ONE snapshot of the placement and host state per column, taken before the runner starts (so before the first warm-up),
+  # and the 1 Hz frequency sampler (perf stat too when perf is installed). Nothing else runs during a window. The runner
+  # invocation below is not changed. The recorder never fails a column (failed_when false, and the script exits 0).
+  become: true
+  ansible.builtin.shell: |
+    {{ bench_root }}/window_recorder.sh pre {{ cell_dir }} $(cat {{ cell_dir }}/server.pid) {{ cell_guard_seconds }}
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false
+  when:
+    - inventory_hostname == bench_target
+    - cell_bound | bool
+    - cell.1 is match('^gbe-')
+
 - name: "{{ cell.1 }} run={{ cell.0 }} | run runner against bench target"
   # Flag names must match the runner CLI in cmd/runner/main.go:
   #   -target / -server-name / -runs / -duration / -warmup /
@@ -670,6 +686,21 @@
     - inventory_hostname == "msa2-client"
     - hostvars[bench_target].cell_bound | default(false) | bool
     - (runner_run.rc | default(0)) != 0
+
+- name: "{{ cell.1 }} run={{ cell.0 }} | window recorder: after the runner (columns gbe-* only)"
+  # The second snapshot, after the runner returned (after the last window) and before the observer and the server are stopped,
+  # so the server pid is still alive. Stops the 1 Hz sampler.
+  become: true
+  ansible.builtin.shell: |
+    {{ bench_root }}/window_recorder.sh post {{ cell_dir }} $(cat {{ cell_dir }}/server.pid)
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false
+  when:
+    - inventory_hostname == bench_target
+    - cell_bound | bool
+    - cell.1 is match('^gbe-')
 
 # ---------- teardown for this cell ----------
 - name: "{{ cell.1 }} run={{ cell.0 }} | stop mpstat sampler (loadgen side)"

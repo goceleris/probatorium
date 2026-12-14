@@ -224,6 +224,17 @@
         - inventory_hostname == bench_target
         - bench_needs_dbservices | default(false) | bool
 
+    - name: window recorder | stage the per-column recorder script (columns gbe-* of the GOB1583BRE r2 lane only)
+      # tasks/run_bench_cell.yml runs it once before the runner and once after it, for the columns named gbe-*
+      # (ansible/files/window_recorder.sh). Staged only when the cells name such a column.
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/window_recorder.sh"
+        dest: "{{ bench_root }}/window_recorder.sh"
+        mode: '0755'
+      when:
+        - inventory_hostname == bench_target
+        - (bench_cells | default('')) is search('gbe-')
+
     - name: dbservices | start postgres + redis + memcached (fixed ports)
       ansible.builtin.shell: |
         docker rm -f -v probatorium-pg probatorium-redis probatorium-mc 2>/dev/null
