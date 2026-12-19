@@ -312,6 +312,28 @@ build_env_record() {
 	} >>"$STRESS_FACTS" 2>&1 || true
 }
 
+# overlay_apply DIR PKG ARM (bench; lane 884BOX2, 19 Dec 2026, this branch only, not main): copies every
+# tools/stresstally/_overlay/<PKG without ./>/*_test.go into DIR/<PKG>, untracked, BEFORE the arm's test binary is built, so
+# the benchmark file of the lane is compiled into every arm and the same bytes run against each arm's own code. Go ignores
+# directories that start with an underscore, so nothing here is built by probatorium itself. HEAD of the checkout is
+# unchanged. Each file is noted with its sha256 and the arm's count in the host facts (stress-host-<arch>); a failed copy
+# refuses every observation.
+overlay_apply() {
+	local dir=$1 pkg=$2 arm=$3 od="$here/_overlay/${2#./}" of n=0
+	if [ -d "$od" ]; then
+		for of in "$od"/*_test.go; do
+			[ -f "$of" ] || continue
+			if cp "$of" "$dir/${pkg#./}/"; then
+				note "prebuild $arm: overlay ${pkg#./}/${of##*/} sha256=$(sha256sum "$of" | awk '{print $1}')"
+				n=$((n + 1))
+			else
+				pre_refuse="${pre_refuse:+$pre_refuse; }arm $arm: the overlay file ${of##*/} could not be copied"
+			fi
+		done
+	fi
+	note "prebuild $arm: overlay_files=$n"
+}
+
 # prebuild_bench (bench): build every arm's test binary once, with -trimpath
 # (and -tags when asked), into $TMPDIR/bench/ARM.test, and KEEP it: the
 # observations run these bytes. The same toolchain builds every arm (setup-go
@@ -335,6 +357,7 @@ prebuild_bench() {
 		resolve_pkg "celeris-$arm" "${asked[0]}"
 		bench_pkg[$arm]=$pkg_out
 		[ "$pkg_out" = "${asked[0]}" ] || note "prebuild $arm: package ${asked[0]} -> $pkg_out (not a package at this arm's commit as named)"
+		overlay_apply "celeris-$arm" "$pkg_out" "$arm"
 		rc=0
 		# shellcheck disable=SC2016 # $1 and $@ are the inner shell's
 		in_session bash -c 'cd "$1" && shift && exec go test -c "$@"' _ "celeris-$arm" -o "$out" "${build[@]}" "$pkg_out" \
