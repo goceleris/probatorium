@@ -198,7 +198,7 @@ const (
 	clusterBootstrapMinutes = 25
 	clusterTeardownMinutes  = 15
 
-	maxArms     = 4
+	maxArms     = 5 // lane CRFIX (19 Dec 2026): five arms (Main, Fix, Rel, RelB, Pre); main keeps 4
 	defaultCPUs = 4
 	maxCPUs     = 16
 )

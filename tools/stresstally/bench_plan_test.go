@@ -86,7 +86,7 @@ func TestBenchPlanRefuses(t *testing.T) {
 		"two packages":     {func(in *Inputs) { in.Packages = "./middleware/sse ./middleware" }, "exactly one package"},
 		"dots":             {func(in *Inputs) { in.Packages = "./middleware/..." }, "no ... pattern"},
 		"three arms of 20": {func(in *Inputs) { in.Shards = "20" }, "multiple of 6"},
-		"five arms":        {func(in *Inputs) { in.CelerisRef += ",D=" + testSHA + ",E=" + testSHA }, "1 to 4 arms"},
+		"six arms":         {func(in *Inputs) { in.CelerisRef += ",D=" + testSHA + ",E=" + testSHA + ",F=" + testSHA }, "1 to 5 arms"},
 		"short":            {func(in *Inputs) { in.Extra = "-short" }, "not used by mode bench"},
 		"parallel":         {func(in *Inputs) { in.Extra = "-benchtime=1s -parallel=2" }, "not used by mode bench"},
 		"memlock":          {func(in *Inputs) { in.Memlock = "8m" }, "own limit"},

@@ -111,7 +111,7 @@ from the summary: `extra=-shuffle=<seed>`.
 
 | input | allowed | default |
 |---|---|---|
-| `celeris_ref` | branch, tag, full 40-hex commit sha, or `refs/pull/N/head` (github only); `mode: timing`: 2 to 4 arms, `NAME=REF NAME=REF ...`; `mode: bench`: 1 to 4 arms, `NAME=REF,NAME=REF,...` (commas or spaces) | `main` |
+| `celeris_ref` | branch, tag, full 40-hex commit sha, or `refs/pull/N/head` (github only); `mode: timing`: 2 to 5 arms, `NAME=REF NAME=REF ...`; `mode: bench`: 1 to 5 arms, `NAME=REF,NAME=REF,...` (commas or spaces) | `main` |
 | `packages` | up to 16 patterns under the celeris module: `.` (the root package), `./dir`, `./dir/...`, `./...` | `./internal/engine/iouring` |
 | `run` | a Go regexp, printable ASCII without spaces, up to 2048 characters; empty runs every test; `mode: bench`: the `-bench` regexp, required | empty |
 | `count` | 1 to 1000: `-count`, the iterations inside each process | 10 |
