@@ -239,10 +239,35 @@ func bench885Socketpair(b *testing.B) (int, int) {
 	return fds[0], fds[1]
 }
 
-// bench885Src is the source address of the i-th dial: rotating 127.0.x.y keeps the loopback's TIME_WAIT sockets from
-// exhausting the ephemeral ports of one address over tens of thousands of connections per observation.
-func bench885Src(i uint64) *net.TCPAddr {
-	return &net.TCPAddr{IP: net.IPv4(127, 0, byte(1+(i/250)%200), byte(1+i%250))}
+// bench885Src is the source address of the n-th dial of this process (n from 1). The loopback's TIME_WAIT sockets last 60 s and
+// bench885Seq is a package variable, so it restarts at 1 in every observation's process: a counter alone would start every
+// observation on the same low addresses as the block before it. So the counter is added to a base that depends on the wall
+// clock second the process started in: base = (unix seconds mod 160) * 103000, and the index maps to 127.a.b.c with a in 1..254,
+// b in 0..255, c in 1..254 (never a .0 or .255 host), 254*256*254 = 16,516,096 addresses. One process dials 100,005 times
+// (five cells of 20000 and one calibration dial each) plus its dial retries, so its slot is 103,000 addresses, not 100,000: with 100,000
+// the five extra dials would reach into the slot of a process started one second later; two processes within 160 s start
+// in different 103,000-address slots, so within the 60 s of a TIME_WAIT (and within a window of 96 processes) no address is reused
+// by a later process, and one process never uses an address twice. TestBench885SrcRotation covers it.
+const (
+	bench885SrcSlot  = 103000
+	bench885SrcSeeds = 160
+	bench885SrcTotal = 254 * 256 * 254
+)
+
+func bench885SrcBase(unixSec int64) uint64 { return uint64(unixSec%bench885SrcSeeds) * bench885SrcSlot }
+
+func bench885SrcOctets(i uint64) (a, b, c byte) {
+	i %= bench885SrcTotal
+	c = byte(1 + i%254)
+	i /= 254
+	return byte(1 + i/256), byte(i % 256), c
+}
+
+var bench885Base = bench885SrcBase(time.Now().Unix())
+
+func bench885Src(n uint64) *net.TCPAddr {
+	a, b, c := bench885SrcOctets(bench885Base + n - 1)
+	return &net.TCPAddr{IP: net.IPv4(127, a, b, c)}
 }
 
 var (
@@ -411,6 +436,7 @@ func bench885Churn(b *testing.B, eng *Engine, ci int) {
 		b.ReportMetric(float64(skipped), "skipped-slots")
 	}
 	b.ReportMetric(float64(waits), "feeder-waits")
+	b.ReportMetric(float64(bench885Seq.Load()), "src-dials") // source addresses this process has used so far, one per dial try
 	b.ReportMetric(float64(errs), "write-errs")
 	b.ReportMetric(float64(retries.Load()), "dial-retries")
 	if short {
@@ -439,9 +465,53 @@ func BenchmarkCloseWithContendedDriverWrite(b *testing.B) {
 			" Loop_addr_mod64=" + strings.Join(addrs, ",") + " driverMu_addr_mod64=" + strings.Join(mus, ",") +
 			" driverMu_off=" + strconv.FormatUint(uint64(unsafe.Offsetof(eng.loops[0].driverMu)), 10),
 	}
+	sa, sb, sc := bench885SrcOctets(bench885Base)
+	bench885Hdr = append(bench885Hdr, "bench885 src base="+strconv.FormatUint(bench885Base, 10)+" first=127."+strconv.Itoa(int(sa))+"."+strconv.Itoa(int(sb))+"."+strconv.Itoa(int(sc))+" slot="+strconv.Itoa(bench885SrcSlot)+" addresses="+strconv.Itoa(bench885SrcTotal))
 	bench885Hdr = append(bench885Hdr, bench885Pin(eng.loops, startup)...)
 	bench885Hdr = append(bench885Hdr, "bench885 layout "+bench885Layout(rl), "bench885 layout "+bench885Layout(reflect.TypeFor[driverConn]()))
 	for ci, c := range bench885Cells {
 		b.Run(c.name, func(b *testing.B) { bench885Churn(b, eng, ci) })
+	}
+}
+
+// TestBench885SrcRotation: one process never repeats a source address, every address is a 127.a.b.c host with a in 1..254 and
+// c in 1..254, the index-to-address map is injective over the whole range (it round-trips), and processes that start 15 s apart
+// (or any number of seconds apart under 160) use disjoint slots. Run with -test.run '^TestBench885SrcRotation$' (the cluster job
+// runs the benchmark only).
+func TestBench885SrcRotation(t *testing.T) {
+	const dials = bench885SrcSlot // a process's 100,005 dials plus up to 2,995 retries must stay inside its slot
+	decode := func(a, b, c byte) uint64 { return (uint64(a)-1)*256*254 + uint64(b)*254 + (uint64(c) - 1) }
+	for i := range uint64(bench885SrcTotal) {
+		a, b, c := bench885SrcOctets(i)
+		if a < 1 || a > 254 || c < 1 || c > 254 || decode(a, b, c) != i {
+			t.Fatalf("index %d maps to 127.%d.%d.%d, which does not round-trip or is a .0 or .255 host", i, a, b, c)
+		}
+	}
+	base := bench885SrcBase(1_700_000_003)
+	seen := make(map[[3]byte]struct{}, dials)
+	for n := uint64(1); n <= dials; n++ {
+		a, b, c := bench885SrcOctets(base + n - 1)
+		k := [3]byte{a, b, c}
+		if _, dup := seen[k]; dup {
+			t.Fatalf("dial %d repeats source address 127.%d.%d.%d inside one process", n, a, b, c)
+		}
+		seen[k] = struct{}{}
+	}
+	for s := int64(1_700_000_000); s < 1_700_000_000+3*bench885SrcSeeds; s++ {
+		b1, b2 := bench885SrcBase(s), bench885SrcBase(s+15)
+		if b1+dials > b2 && b2+dials > b1 {
+			t.Fatalf("processes started at %d and %d s overlap: slots %d and %d", s, s+15, b1, b2)
+		}
+		if b1+dials > bench885SrcTotal {
+			t.Fatalf("the slot of %d (%d) runs past the %d addresses", s, b1, bench885SrcTotal)
+		}
+	}
+	for s := int64(0); s < bench885SrcSeeds; s++ {
+		for d := int64(1); d < bench885SrcSeeds; d++ {
+			b1, b2 := bench885SrcBase(s), bench885SrcBase(s+d)
+			if b1 == b2 {
+				t.Fatalf("seeds %d and %d share a slot", s, s+d)
+			}
+		}
 	}
 }
