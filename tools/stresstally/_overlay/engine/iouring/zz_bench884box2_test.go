@@ -23,6 +23,9 @@ package iouring
 // no connState.sendIsZC; every other name below exists in all three trees). The send shapes of row 63 are not here: the
 // box is about the close path, and v1.5.11 has no sendZC gate to compare them with.
 //
+// r3 (19 Dec 2026): the timed loop is bench884b2Loop of zz_bench884box2_loop_test.go, a second overlay file whose default (noteClosedInflight,
+// as every old arm's close path calls it) every arm gets and which the Fix arm alone replaces with the close path's selection.
+//
 // The first benchmark that runs logs the layout of Worker and connState as this binary has it (name@offset+size per
 // field, from reflect) and which optional fields the setup found; it appears in the observation's log as a BENCH block.
 
@@ -99,11 +102,7 @@ func bench884b2CloseRetire(b *testing.B, zcNotif bool) {
 	})
 	b.ReportAllocs()
 	b.ResetTimer()
-	for range b.N {
-		cs.kernelInflight = 1
-		w.noteClosedInflight(cs)
-		w.staleConnCQE(c, fd, c.UserData)
-	}
+	bench884b2Loop(b, w, cs, c, fd)
 	b.StopTimer()
 	if _, ok := w.closedOps[encodeConnOpKey(fd, gen)]; ok {
 		b.Fatal("the identity was not retired")

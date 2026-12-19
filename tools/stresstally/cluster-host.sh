@@ -331,7 +331,21 @@ overlay_apply() {
 			fi
 		done
 	fi
-	note "prebuild $arm: overlay_files=$n"
+	# r3 (lane CRFIX): a directory arm-<ARM> beside the files, if there is one, holds files of the same names that replace the
+	# common ones for that arm alone (the Fix arm's loop); each is noted with its sha256 and the count of the arm's own files.
+	local an=0
+	if [ -d "$od/arm-$arm" ]; then
+		for of in "$od/arm-$arm"/*_test.go; do
+			[ -f "$of" ] || continue
+			if cp "$of" "$dir/${pkg#./}/"; then
+				note "prebuild $arm: overlay-arm ${pkg#./}/${of##*/} sha256=$(sha256sum "$of" | awk '{print $1}')"
+				an=$((an + 1))
+			else
+				pre_refuse="${pre_refuse:+$pre_refuse; }arm $arm: the arm overlay file ${of##*/} could not be copied"
+			fi
+		done
+	fi
+	note "prebuild $arm: overlay_files=$n overlay_arm_files=$an"
 }
 
 # prebuild_bench (bench): build every arm's test binary once, with -trimpath
