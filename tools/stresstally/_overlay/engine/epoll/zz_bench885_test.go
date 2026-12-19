@@ -17,29 +17,36 @@ package epoll
 //   - a churn of N real TCP connections: the clients dial and close, the loop accepts each (acceptAll) and closes each when it
 //     reads the EOF (closeConn). One op is one connection through accept and close, as in BenchmarkCloseChurn.
 //   - K driver goroutines PER LOOP, each with its OWN driver connection registered on its loop (a socketpair, RegisterConn), each
-//     calling Loop.Write(fd, nil) in a tight loop for the whole churn: a zero-length write does lookupDriver (the read lock),
-//     takes the driver conn's own lock and returns, with no system call. It is the lock path and nothing else, flat out: the
-//     worst case of the read side, not a driver's real request rate.
-// The sub-benchmarks are K=0 (no driver goroutine: the baseline), K=1 and K=2 per loop (two and four goroutines in all). Metrics: ns/op (a) is the time per closed
-// connection of the whole churn (the clock runs until the engine has counted every close); ns/write (b) is the time per
-// driver Write, from the driver goroutines' own clocks (K >= 1); writes/close how many writes ran per close; write-errs and
-// dial-retries are integrity counters that must be 0. The kernel's connect and close are in (a): it is read against an A/A twin.
+//     calling Loop.Write(fd, nil): a zero-length write does lookupDriver (the read lock), takes the driver conn's own lock and
+//     returns, with no system call. It is the lock path and nothing else. The writers follow a FIXED SCHEDULE, the same in every
+//     arm: a batch of bench885Batch writes at the start of each bench885Period slot, the slots computed from the writer's start
+//     time (staggered over the period between writers), the wait for a slot a sleep of a millisecond or more and a yield-spin
+//     below that (a shorter sleep is rounded up by the runtime). The OFFERED load is therefore equal in every arm as long as a
+//     batch fits in its period; a batch that ends after its slot is LATE: it is counted (late-batches), the slots it overran
+//     are skipped (skipped-slots, no catch-up burst) and the schedule resumes on the grid. In an arm whose write lock throttles
+//     the readers (Pre, Main) late batches mean the offered load was NOT met, which is itself a result about the lock; the
+//     rate achieved is printed (writes/s per writer). The load is deliberately well below what v1.5.11 can do flat out (flat out
+//     the writers hold every P of the four-CPU process and starve the loop threads: a container run showed 2.3 ms per close).
+// The sub-benchmarks are K=0 (no driver goroutine: the baseline), K=1 and K=2 per loop (two and four goroutines in all).
+// Metrics: ns/op (a) is the pipeline's time per closed connection: the clock runs until the engine has counted every close, the
+// two loops work in parallel and four dialers feed them, so it is neither one loop's cost nor half of it, but valid as a ratio
+// between arms; ns/write (b) is the time per driver Write, from the writers' own clocks (K >= 1), the lock's cost to a driver;
+// writes/s is the achieved rate per writer, writes/close, batches, late-batches and skipped-slots describe the schedule;
+// write-errs, dial-retries and feeder-waits are integrity counters (the first two must be 0). The churn is bounded: the feeder
+// sends a connection only while sent minus closed (the engine-wide closeCount) is at most bench885Window, so the listen
+// backlog cannot fill and a SYN retransmit stall cannot enter ns/op. The kernel's connect and close are in (a): it is read
+// against an A/A twin.
 //
 // Placement control inside the benchmark. v1.5.11 and the commit before #960 pin a loop thread to CPU number i of
 // DistributeWorkers (CPU 0 for loop 0), whatever the process's CPU set, while main plans from the allowed set. Under a
 // taskset that would move the loop thread to a different CPU in the older arms. After the engine is up this file moves every
-// thread whose affinity is the one CPU of a loop's cpuID to the i-th CPU of the
-// process's startup mask (loop i), in every arm, and logs what it found and moved.
+// thread whose affinity is the one CPU of a loop's cpuID to the i-th CPU of the process's startup mask (loop i), in every arm,
+// re-reads the thread's affinity after the move, and logs what it found, moved and read back.
 //
 // Each run logs, through the b.Logf of the K=0 sub-benchmark (a parent benchmark's own output is printed only under -test.v;
 // a leaf's always is, after its result line), lines that start with "bench885 ": setup, the pin outcome, and the reflect layout
 // of Loop and driverConn as this very binary has them, and the address of the Loop and of driverMu modulo 64; each cell adds
-// one line of its own. The driver goroutines sleep after every batch of 256 writes (outside their clock): flat out they would hold
-// every P of a four-CPU process (GOMAXPROCS) and the loop threads, which need a P back after each blocking system call, would
-// starve; in an arm that takes no write lock on the close and accept path (v1.5.11) nothing makes the readers wait, and a first
-// container run showed it (close of 2.3 ms against 25 microseconds in the arms that do take one). The writers are therefore a
-// duty cycle of a few tens of percent of a CPU each, with the lock taken in bursts of 256 reads: what is measured is the lock, not
-// the Go scheduler.
+// one line of its own.
 
 import (
 	"net"
@@ -58,9 +65,10 @@ import (
 )
 
 const (
-	bench885Dialers = 4                     // client goroutines dialling and closing
-	bench885Batch   = 256                   // driver Writes between two reads of the clock
-	bench885Gap     = 20 * time.Microsecond // a driver goroutine sleeps this long (a timer slack of tens of microseconds more) after each batch
+	bench885Dialers = 4                    // client goroutines dialling and closing
+	bench885Batch   = 2048                 // driver Writes per slot of a writer's schedule
+	bench885Period  = 4 * time.Millisecond // the slot: 512 thousand writes per second per writer offered
+	bench885Window  = 1024                 // the feeder keeps sent minus closed at or below this
 )
 
 func bench885Layout(t reflect.Type) string {
@@ -156,10 +164,20 @@ func bench885Pin(loops []*Loop, startup unix.CPUSet) []string {
 						moved++
 					}
 				}
+				var after unix.CPUSet
+				if unix.SchedGetaffinity(tid, &after) != nil {
+					after.Zero()
+				}
+				head += " tid=" + strconv.Itoa(tid) + " after=" + bench885CPUs(&after)
+				if after.Count() != 1 || !after.IsSet(target) {
+					moved = -1
+				}
 				break
 			}
 			if found > 0 {
 				switch {
+				case moved < 0:
+					out = append(out, head+" moved=0 reason=affinity_not_applied")
 				case moved > 0:
 					out = append(out, head+" moved="+strconv.Itoa(moved)+" reason=ok")
 				case cpuID == target:
@@ -180,9 +198,11 @@ func bench885Pin(loops []*Loop, startup unix.CPUSet) []string {
 }
 
 type bench885Driver struct {
-	l           *Loop
-	local, peer int
-	n, ns, errs int64
+	l                      *Loop
+	local, peer            int
+	n, ns, errs            int64
+	batches, late, skipped int64
+	start, end             time.Time
 }
 
 func bench885Socketpair(b *testing.B) (int, int) {
@@ -239,27 +259,46 @@ func bench885Churn(b *testing.B, eng *Engine, k int) {
 	}
 	var stop atomic.Bool
 	var wg, ready sync.WaitGroup
-	for _, d := range drivers {
+	for i, d := range drivers {
 		wg.Add(1)
 		ready.Add(1)
 		go func() {
 			defer wg.Done()
+			d.start = time.Now()
+			slot := d.start.Add(time.Duration(i) * bench885Period / time.Duration(len(drivers)))
 			first := true
 			for !stop.Load() {
+				if wait := time.Until(slot); wait >= time.Millisecond {
+					time.Sleep(wait)
+				} else {
+					for time.Now().Before(slot) && !stop.Load() {
+						runtime.Gosched()
+					}
+				}
 				t0 := time.Now()
 				for range bench885Batch {
 					if d.l.Write(d.local, nil) != nil {
 						d.errs++
 					}
 				}
-				d.ns += int64(time.Since(t0))
+				end := time.Now()
+				d.ns += int64(end.Sub(t0))
 				d.n += bench885Batch
-				time.Sleep(bench885Gap)
+				d.batches++
+				slot = slot.Add(bench885Period)
+				if end.After(slot) {
+					d.late++
+					for !slot.After(end) {
+						slot = slot.Add(bench885Period)
+						d.skipped++
+					}
+				}
 				if first {
 					first = false
 					ready.Done()
 				}
 			}
+			d.end = time.Now()
 		}()
 	}
 	ready.Wait()
@@ -294,10 +333,16 @@ func bench885Churn(b *testing.B, eng *Engine, k int) {
 			}
 		}()
 	}
+	var sent, waits int64
 	for range b.N {
 		if dialFailed.Load() {
 			break
 		}
+		for sent-int64(closes.Load()-base) > bench885Window && !dialFailed.Load() {
+			waits++
+			time.Sleep(100 * time.Microsecond)
+		}
+		sent++
 		next <- struct{}{}
 	}
 	close(next)
@@ -314,11 +359,16 @@ func bench885Churn(b *testing.B, eng *Engine, k int) {
 	b.StopTimer()
 	stop.Store(true)
 	wg.Wait()
-	var n, ns, errs int64
+	var n, ns, errs, batches, late, skipped int64
+	var secs float64
 	for _, d := range drivers {
 		n += d.n
 		ns += d.ns
 		errs += d.errs
+		batches += d.batches
+		late += d.late
+		skipped += d.skipped
+		secs += d.end.Sub(d.start).Seconds()
 		_ = d.l.UnregisterConn(d.local)
 		_ = unix.Close(d.local)
 		_ = unix.Close(d.peer)
@@ -326,7 +376,12 @@ func bench885Churn(b *testing.B, eng *Engine, k int) {
 	if k > 0 && n > 0 {
 		b.ReportMetric(float64(ns)/float64(n), "ns/write")
 		b.ReportMetric(float64(n)/float64(b.N), "writes/close")
+		b.ReportMetric(float64(n)/secs, "writes/s")
+		b.ReportMetric(float64(batches), "batches")
+		b.ReportMetric(float64(late), "late-batches")
+		b.ReportMetric(float64(skipped), "skipped-slots")
 	}
+	b.ReportMetric(float64(waits), "feeder-waits")
 	b.ReportMetric(float64(errs), "write-errs")
 	b.ReportMetric(float64(retries.Load()), "dial-retries")
 	if short {
