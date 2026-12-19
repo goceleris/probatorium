@@ -2,10 +2,11 @@
 
 package epoll
 
-// BENCH (lane LANE885, celeris#885 box 1), evidence only. This file is never in a PR: probatorium's lane branch carries it
+// BENCH (lane ISO885, the isolation lane of celeris#885 box 1, 19 Dec 2026; r4's fixed-schedule benchmark with the batch size a
+// parameter of the cell), evidence only. This file is never in a PR: probatorium's lane branch carries it
 // under tools/stresstally/_overlay and cluster-host.sh copies it, untracked, into every arm's checkout before the arm's test
-// binary is built, so the arms (v1.5.11, the commit before #960, main) run THE SAME BYTES of this file against their own
-// engine code. The one thing that cannot be the same bytes is the engine constructor: it names packages that moved with
+// binary is built, so the arms (main, c4827204 = #960's merge commit, its parent fe7600a5 twice) run THE SAME BYTES of this file
+// against their own engine code. The one thing that cannot be the same bytes is the engine constructor: it names packages that moved with
 // celeris#443 (engine/epoll uses resource and protocol/h2/stream, internal/engine/epoll uses internal/resource and
 // internal/protocol/h2/stream), so each layout has a small adapter file, zz_bench885_adapter_test.go, that defines
 // bench885NewEngine. Nothing else differs.
@@ -19,7 +20,7 @@ package epoll
 //   - K driver goroutines PER LOOP, each with its OWN driver connection registered on its loop (a socketpair, RegisterConn), each
 //     calling Loop.Write(fd, nil): a zero-length write does lookupDriver (the read lock), takes the driver conn's own lock and
 //     returns, with no system call. It is the lock path and nothing else. The writers follow a FIXED SCHEDULE, the same in every
-//     arm: a batch of bench885Batch writes at the start of each bench885Period slot, the slots computed from the writer's start
+//     arm: a batch of the cell's batch size (2048 or 200 writes) at the start of each bench885Period slot, the slots computed from the writer's start
 //     time (staggered over the period between writers), the wait for a slot a sleep of a millisecond or more and a yield-spin
 //     below that (a shorter sleep is rounded up by the runtime). The OFFERED load is therefore equal in every arm as long as a
 //     batch fits in its period; a batch that ends after its slot is LATE: it is counted (late-batches), the slots it overran
@@ -27,7 +28,10 @@ package epoll
 //     the readers (Pre, Main) late batches mean the offered load was NOT met, which is itself a result about the lock; the
 //     rate achieved is printed (writes/s per writer). The load is deliberately well below what v1.5.11 can do flat out (flat out
 //     the writers hold every P of the four-CPU process and starve the loop threads: a container run showed 2.3 ms per close).
-// The sub-benchmarks are K=0 (no driver goroutine: the baseline), K=1 and K=2 per loop (two and four goroutines in all).
+// The sub-benchmarks (the cells) are K=0 (no driver goroutine: the baseline), K=1 and K=2 per loop (two and four goroutines in all)
+// at 512 thousand writes per second per writer (a batch of 2048 per 4 ms slot: a STRESS rate, K=1@512k and K=2@512k, as in r4), and
+// K=1 and K=2 per loop at 50 thousand writes per second per writer (a batch of 200 per 4 ms slot: the rate a real driver conn
+// reaches, K=1@50k and K=2@50k). The name of a cell carries its rate and the cell's log line names its batch.
 // Metrics: ns/op (a) is the pipeline's time per closed connection: the clock runs until the engine has counted every close, the
 // two loops work in parallel and four dialers feed them, so it is neither one loop's cost nor half of it, but valid as a ratio
 // between arms; ns/write (b) is the time per driver Write, from the writers' own clocks (K >= 1), the lock's cost to a driver;
@@ -66,10 +70,26 @@ import (
 
 const (
 	bench885Dialers = 4                    // client goroutines dialling and closing
-	bench885Batch   = 2048                 // driver Writes per slot of a writer's schedule
-	bench885Period  = 4 * time.Millisecond // the slot: 512 thousand writes per second per writer offered
+	bench885Period  = 4 * time.Millisecond // the slot of a writer's schedule
 	bench885Window  = 1024                 // the feeder keeps sent minus closed at or below this
 )
+
+// bench885Cell is one sub-benchmark: k driver goroutines per loop, each doing a batch of batch zero-length Writes per slot.
+// 2048 per 4 ms is 512 thousand writes per second per writer (stress); 200 per 4 ms is 50 thousand (a driver conn's real rate).
+type bench885Cell struct {
+	name  string
+	k     int
+	batch int
+	rate  int // offered writes per second per writer
+}
+
+var bench885Cells = []bench885Cell{
+	{"K=0", 0, 0, 0},
+	{"K=1@512k", 1, 2048, 512000},
+	{"K=2@512k", 2, 2048, 512000},
+	{"K=1@50k", 1, 200, 50000},
+	{"K=2@50k", 2, 200, 50000},
+}
 
 func bench885Layout(t reflect.Type) string {
 	var sb strings.Builder
@@ -231,16 +251,18 @@ var (
 	bench885Once [8]sync.Once
 )
 
-func bench885Churn(b *testing.B, eng *Engine, k int) {
+func bench885Churn(b *testing.B, eng *Engine, ci int) {
+	c := bench885Cells[ci]
+	k := c.k
 	l := eng.loops[0]
 	nl := len(eng.loops)
-	bench885Once[k].Do(func() {
-		if k == 0 {
+	bench885Once[ci].Do(func() {
+		if ci == 0 {
 			for _, h := range bench885Hdr {
 				b.Logf("%s", h)
 			}
 		}
-		b.Logf("bench885 cell K=%d writers_per_loop=%d loops=%d dialers=%d N_first=%d", k, k, nl, bench885Dialers, b.N)
+		b.Logf("bench885 cell %s writers_per_loop=%d batch=%d period_us=%d offered_per_writer=%d loops=%d dialers=%d N_first=%d", c.name, k, c.batch, bench885Period.Microseconds(), c.rate, nl, bench885Dialers, b.N)
 	})
 	addr := eng.Addr().String()
 	closes := l.closeCount
@@ -276,14 +298,14 @@ func bench885Churn(b *testing.B, eng *Engine, k int) {
 					}
 				}
 				t0 := time.Now()
-				for range bench885Batch {
+				for range c.batch {
 					if d.l.Write(d.local, nil) != nil {
 						d.errs++
 					}
 				}
 				end := time.Now()
 				d.ns += int64(end.Sub(t0))
-				d.n += bench885Batch
+				d.n += int64(c.batch)
 				d.batches++
 				slot = slot.Add(bench885Period)
 				if end.After(slot) {
@@ -334,12 +356,19 @@ func bench885Churn(b *testing.B, eng *Engine, k int) {
 		}()
 	}
 	var sent, waits int64
+	startWait := time.Now()
 	for range b.N {
 		if dialFailed.Load() {
 			break
 		}
 		for sent-int64(closes.Load()-base) > bench885Window && !dialFailed.Load() {
 			waits++
+			// A feeder that has waited for the closes for 30 s ends the cell (a Fatalf below) instead of the test timeout ending
+			// the process: a healthy cell takes about a second.
+			if waits%2000 == 0 && time.Since(startWait) > 30*time.Second {
+				dialFailed.Store(true)
+				break
+			}
 			time.Sleep(100 * time.Microsecond)
 		}
 		sent++
@@ -412,7 +441,7 @@ func BenchmarkCloseWithContendedDriverWrite(b *testing.B) {
 	}
 	bench885Hdr = append(bench885Hdr, bench885Pin(eng.loops, startup)...)
 	bench885Hdr = append(bench885Hdr, "bench885 layout "+bench885Layout(rl), "bench885 layout "+bench885Layout(reflect.TypeFor[driverConn]()))
-	for _, k := range []int{0, 1, 2} {
-		b.Run("K="+strconv.Itoa(k), func(b *testing.B) { bench885Churn(b, eng, k) })
+	for ci, c := range bench885Cells {
+		b.Run(c.name, func(b *testing.B) { bench885Churn(b, eng, ci) })
 	}
 }
