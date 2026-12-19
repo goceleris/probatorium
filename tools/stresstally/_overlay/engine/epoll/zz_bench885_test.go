@@ -13,14 +13,14 @@ package epoll
 // What it measures. celeris#960 made closeConn clear the connection-table slot under the WRITE lock of Loop.driverMu (before
 // it, v1.5.11 wrote the slot bare and the commit before #960 took only read locks at the top of closeConn). A driver
 // connection's Write calls lookupDriver, which takes the READ lock of the same mutex. Nothing measured the two together.
-// BenchmarkCloseWithContendedDriverWrite runs, on one epoll loop:
+// BenchmarkCloseWithContendedDriverWrite runs, on the engine's loops (two: config validation refuses fewer, resource.MinWorkers):
 //   - a churn of N real TCP connections: the clients dial and close, the loop accepts each (acceptAll) and closes each when it
 //     reads the EOF (closeConn). One op is one connection through accept and close, as in BenchmarkCloseChurn.
-//   - K driver goroutines, each with its OWN driver connection registered on that loop (a socketpair, RegisterConn), each
+//   - K driver goroutines PER LOOP, each with its OWN driver connection registered on its loop (a socketpair, RegisterConn), each
 //     calling Loop.Write(fd, nil) in a tight loop for the whole churn: a zero-length write does lookupDriver (the read lock),
 //     takes the driver conn's own lock and returns, with no system call. It is the lock path and nothing else, flat out: the
 //     worst case of the read side, not a driver's real request rate.
-// The sub-benchmarks are K=0 (no driver goroutine: the baseline), K=1 and K=4. Metrics: ns/op (a) is the time per closed
+// The sub-benchmarks are K=0 (no driver goroutine: the baseline), K=1 and K=2 per loop (two and four goroutines in all). Metrics: ns/op (a) is the time per closed
 // connection of the whole churn (the clock runs until the engine has counted every close); ns/write (b) is the time per
 // driver Write, from the driver goroutines' own clocks (K >= 1); writes/close how many writes ran per close; write-errs and
 // dial-retries are integrity counters that must be 0. The kernel's connect and close are in (a): it is read against an A/A twin.
@@ -28,15 +28,18 @@ package epoll
 // Placement control inside the benchmark. v1.5.11 and the commit before #960 pin a loop thread to CPU number i of
 // DistributeWorkers (CPU 0 for loop 0), whatever the process's CPU set, while main plans from the allowed set. Under a
 // taskset that would move the loop thread to a different CPU in the older arms. After the engine is up this file moves every
-// thread whose affinity is the one CPU of the loop's cpuID (when that is not the process's own mask) to the first CPU of the
-// process's startup mask, in every arm, and logs what it found and moved.
+// thread whose affinity is the one CPU of a loop's cpuID to the i-th CPU of the
+// process's startup mask (loop i), in every arm, and logs what it found and moved.
 //
 // Each run logs, through the b.Logf of the K=0 sub-benchmark (a parent benchmark's own output is printed only under -test.v;
 // a leaf's always is, after its result line), lines that start with "bench885 ": setup, the pin outcome, and the reflect layout
 // of Loop and driverConn as this very binary has them, and the address of the Loop and of driverMu modulo 64; each cell adds
-// one line of its own. The driver goroutines yield the processor after every batch (outside their clock), so that the loop
-// thread, which needs a P back after every blocking system call, is not starved by spinners holding every P for a scheduler
-// quantum: what is measured is the lock, not the Go scheduler.
+// one line of its own. The driver goroutines sleep after every batch of 256 writes (outside their clock): flat out they would hold
+// every P of a four-CPU process (GOMAXPROCS) and the loop threads, which need a P back after each blocking system call, would
+// starve; in an arm that takes no write lock on the close and accept path (v1.5.11) nothing makes the readers wait, and a first
+// container run showed it (close of 2.3 ms against 25 microseconds in the arms that do take one). The writers are therefore a
+// duty cycle of a few tens of percent of a CPU each, with the lock taken in bursts of 256 reads: what is measured is the lock, not
+// the Go scheduler.
 
 import (
 	"net"
@@ -55,8 +58,9 @@ import (
 )
 
 const (
-	bench885Dialers = 4   // client goroutines dialling and closing
-	bench885Batch   = 256 // driver Writes between two reads of the clock
+	bench885Dialers = 4                     // client goroutines dialling and closing
+	bench885Batch   = 256                   // driver Writes between two reads of the clock
+	bench885Gap     = 20 * time.Microsecond // a driver goroutine sleeps this long (a timer slack of tens of microseconds more) after each batch
 )
 
 func bench885Layout(t reflect.Type) string {
@@ -97,52 +101,86 @@ func bench885First(s *unix.CPUSet) int {
 	return -1
 }
 
-// bench885Pin moves the loop thread to the first CPU of the process's startup mask when the engine pinned it to another one.
-// It returns the line to log. It only touches threads whose whole affinity is the single CPU l.cpuID.
-func bench885Pin(l *Loop, startup unix.CPUSet) string {
-	target := bench885First(&startup)
-	cpuID := l.cpuID
-	head := "bench885 pin startup_mask=" + bench885CPUs(&startup) + " cpuID=" + strconv.Itoa(cpuID) + " target=" + strconv.Itoa(target)
-	if cpuID < 0 || target < 0 {
-		return head + " moved=0 reason=loop_unpinned_or_no_mask"
-	}
-	if startup.Count() == 1 && startup.IsSet(cpuID) {
-		return head + " moved=0 reason=cpuID_is_the_only_CPU_of_the_startup_mask"
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		moved := 0
-		ents, err := os.ReadDir("/proc/self/task")
-		if err != nil {
-			return head + " moved=0 reason=" + strconv.Quote(err.Error())
+func bench885CPUList(s *unix.CPUSet) []int {
+	var l []int
+	for c := range 1024 {
+		if s.IsSet(c) {
+			l = append(l, c)
 		}
-		for _, e := range ents {
-			tid, err := strconv.Atoi(e.Name())
+	}
+	return l
+}
+
+// bench885Pin moves the thread of loop i, when the engine pinned it to one CPU (l.cpuID), to the i-th CPU of the process's startup
+// mask, the same rule in every arm (v1.5.11 and fe7600a5 pin loop i to CPU number i whatever the process's CPU set; main plans from the
+// allowed set). It touches only a thread whose whole affinity is the single CPU l.cpuID, one thread per loop. It returns one line per loop.
+func bench885Pin(loops []*Loop, startup unix.CPUSet) []string {
+	cpus := bench885CPUList(&startup)
+	used := map[int]bool{}
+	var out []string
+	for i, l := range loops {
+		cpuID := l.cpuID
+		target := -1
+		if len(cpus) > 0 {
+			target = cpus[i%len(cpus)]
+		}
+		head := "bench885 pin loop=" + strconv.Itoa(i) + " startup_mask=" + bench885CPUs(&startup) + " cpuID=" + strconv.Itoa(cpuID) + " target=" + strconv.Itoa(target)
+		if cpuID < 0 || target < 0 {
+			out = append(out, head+" moved=0 reason=loop_unpinned_or_no_mask")
+			continue
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			found, moved := 0, 0
+			ents, err := os.ReadDir("/proc/self/task")
 			if err != nil {
-				continue
+				out = append(out, head+" moved=0 reason="+strconv.Quote(err.Error()))
+				break
 			}
-			var m unix.CPUSet
-			if unix.SchedGetaffinity(tid, &m) != nil || m.Count() != 1 || !m.IsSet(cpuID) {
-				continue
+			for _, e := range ents {
+				tid, err := strconv.Atoi(e.Name())
+				if err != nil || used[tid] {
+					continue
+				}
+				var m unix.CPUSet
+				if unix.SchedGetaffinity(tid, &m) != nil || m.Count() != 1 || !m.IsSet(cpuID) {
+					continue
+				}
+				used[tid] = true
+				found++
+				if cpuID != target {
+					var want unix.CPUSet
+					want.Zero()
+					want.Set(target)
+					if unix.SchedSetaffinity(tid, &want) == nil {
+						moved++
+					}
+				}
+				break
 			}
-			var want unix.CPUSet
-			want.Zero()
-			want.Set(target)
-			if unix.SchedSetaffinity(tid, &want) == nil {
-				moved++
+			if found > 0 {
+				switch {
+				case moved > 0:
+					out = append(out, head+" moved="+strconv.Itoa(moved)+" reason=ok")
+				case cpuID == target:
+					out = append(out, head+" moved=0 reason=already_on_target")
+				default:
+					out = append(out, head+" moved=0 reason=setaffinity_failed")
+				}
+				break
 			}
+			if time.Now().After(deadline) {
+				out = append(out, head+" moved=0 reason=no_thread_with_the_cpuID_mask")
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
-		if moved > 0 {
-			return head + " moved=" + strconv.Itoa(moved) + " reason=ok"
-		}
-		if time.Now().After(deadline) {
-			return head + " moved=0 reason=no_thread_with_the_cpuID_mask"
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
+	return out
 }
 
 type bench885Driver struct {
+	l           *Loop
 	local, peer int
 	n, ns, errs int64
 }
@@ -175,24 +213,29 @@ var (
 
 func bench885Churn(b *testing.B, eng *Engine, k int) {
 	l := eng.loops[0]
+	nl := len(eng.loops)
 	bench885Once[k].Do(func() {
 		if k == 0 {
 			for _, h := range bench885Hdr {
 				b.Logf("%s", h)
 			}
 		}
-		b.Logf("bench885 cell K=%d loops=%d dialers=%d N_first=%d", k, len(eng.loops), bench885Dialers, b.N)
+		b.Logf("bench885 cell K=%d writers_per_loop=%d loops=%d dialers=%d N_first=%d", k, k, nl, bench885Dialers, b.N)
 	})
 	addr := eng.Addr().String()
 	closes := l.closeCount
-	drivers := make([]*bench885Driver, k)
-	for i := range drivers {
-		d := &bench885Driver{}
-		d.local, d.peer = bench885Socketpair(b)
-		if err := l.RegisterConn(d.local, func([]byte) {}, func(error) {}); err != nil {
-			b.Fatalf("RegisterConn: %v", err)
+	// K driver goroutines PER LOOP, each with its own driver conn on its loop: with two loops (the engine's minimum) the churn's
+	// connections are spread over both by SO_REUSEPORT, so every close happens on a loop whose driverMu has K readers.
+	var drivers []*bench885Driver
+	for _, lp := range eng.loops {
+		for range k {
+			d := &bench885Driver{l: lp}
+			d.local, d.peer = bench885Socketpair(b)
+			if err := lp.RegisterConn(d.local, func([]byte) {}, func(error) {}); err != nil {
+				b.Fatalf("RegisterConn: %v", err)
+			}
+			drivers = append(drivers, d)
 		}
-		drivers[i] = d
 	}
 	var stop atomic.Bool
 	var wg, ready sync.WaitGroup
@@ -205,13 +248,13 @@ func bench885Churn(b *testing.B, eng *Engine, k int) {
 			for !stop.Load() {
 				t0 := time.Now()
 				for range bench885Batch {
-					if l.Write(d.local, nil) != nil {
+					if d.l.Write(d.local, nil) != nil {
 						d.errs++
 					}
 				}
 				d.ns += int64(time.Since(t0))
 				d.n += bench885Batch
-				runtime.Gosched()
+				time.Sleep(bench885Gap)
 				if first {
 					first = false
 					ready.Done()
@@ -276,7 +319,7 @@ func bench885Churn(b *testing.B, eng *Engine, k int) {
 		n += d.n
 		ns += d.ns
 		errs += d.errs
-		_ = l.UnregisterConn(d.local)
+		_ = d.l.UnregisterConn(d.local)
 		_ = unix.Close(d.local)
 		_ = unix.Close(d.peer)
 	}
@@ -298,18 +341,23 @@ func BenchmarkCloseWithContendedDriverWrite(b *testing.B) {
 	}
 	eng, stop := bench885NewEngine(b)
 	defer stop()
-	l := eng.loops[0]
 	rl := reflect.TypeFor[Loop]()
+	var addrs, mus []string
+	var cpuIDs []string
+	for _, l := range eng.loops {
+		addrs = append(addrs, strconv.FormatUint(uint64(uintptr(unsafe.Pointer(l))&63), 10))
+		mus = append(mus, strconv.FormatUint(uint64(uintptr(unsafe.Pointer(&l.driverMu))&63), 10))
+		cpuIDs = append(cpuIDs, strconv.Itoa(l.cpuID))
+	}
 	bench885Hdr = []string{
 		"bench885 setup goarch=" + runtime.GOARCH + " loops=" + strconv.Itoa(len(eng.loops)) + " GOMAXPROCS=" + strconv.Itoa(runtime.GOMAXPROCS(0)) + " NumCPU=" + strconv.Itoa(runtime.NumCPU()) +
-			" cpuID=" + strconv.Itoa(l.cpuID) + " sizeof_Loop=" + strconv.FormatUint(uint64(rl.Size()), 10) + " sizeof_driverConn=" + strconv.FormatUint(uint64(reflect.TypeFor[driverConn]().Size()), 10) +
-			" Loop_addr_mod64=" + strconv.FormatUint(uint64(uintptr(unsafe.Pointer(l))&63), 10) + " driverMu_addr_mod64=" + strconv.FormatUint(uint64(uintptr(unsafe.Pointer(&l.driverMu))&63), 10) +
-			" driverMu_off=" + strconv.FormatUint(uint64(unsafe.Offsetof(l.driverMu)), 10),
-		bench885Pin(l, startup),
-		"bench885 layout " + bench885Layout(rl),
-		"bench885 layout " + bench885Layout(reflect.TypeFor[driverConn]()),
+			" cpuID=" + strings.Join(cpuIDs, ",") + " sizeof_Loop=" + strconv.FormatUint(uint64(rl.Size()), 10) + " sizeof_driverConn=" + strconv.FormatUint(uint64(reflect.TypeFor[driverConn]().Size()), 10) +
+			" Loop_addr_mod64=" + strings.Join(addrs, ",") + " driverMu_addr_mod64=" + strings.Join(mus, ",") +
+			" driverMu_off=" + strconv.FormatUint(uint64(unsafe.Offsetof(eng.loops[0].driverMu)), 10),
 	}
-	for _, k := range []int{0, 1, 4} {
+	bench885Hdr = append(bench885Hdr, bench885Pin(eng.loops, startup)...)
+	bench885Hdr = append(bench885Hdr, "bench885 layout "+bench885Layout(rl), "bench885 layout "+bench885Layout(reflect.TypeFor[driverConn]()))
+	for _, k := range []int{0, 1, 2} {
 		b.Run("K="+strconv.Itoa(k), func(b *testing.B) { bench885Churn(b, eng, k) })
 	}
 }
