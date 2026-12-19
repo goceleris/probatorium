@@ -132,6 +132,20 @@ for p in "${asked[@]}"; do
 	pkgs+=("$pkg_out")
 	[ "$pkg_out" = "$p" ] || echo "package $p runs as $pkg_out ($pkg_why)"
 done
+# Lane overlay (SMALLJOB lane, 19 Dec 2026; this branch only, not main): files named
+# _overlay/<package dir>/*_test.go are copied into the checkout's directory of a package
+# that was asked for, before go test. They are untracked, so HEAD stays the planned commit
+# (checked below). The header says how many files were copied and the sha256 of each.
+overlay_hdr=()
+for op in "${pkgs[@]}"; do
+	od="$here/_overlay/${op#./}"
+	[ -d "$od" ] || continue
+	for of in "$od"/*_test.go; do
+		[ -f "$of" ] || continue
+		cp "$of" "$celeris_dir/${op#./}/"
+		overlay_hdr+=("${op#./}/${of##*/} sha256=$(sha256sum "$of" | cut -d' ' -f1)")
+	done
+done
 read -r -a envs <<<"$STRESS_ENV"
 args+=("${flags[@]}" "${pkgs[@]}")
 for kv in "${envs[@]}"; do
@@ -159,6 +173,8 @@ hdr job_timeout_minutes "${STRESS_JOB_TIMEOUT-}"
 hdr run "$STRESS_RUN"
 hdr packages "$STRESS_PACKAGES"
 hdr packages_resolved "${pkgs[*]}"
+hdr overlay_files "${#overlay_hdr[@]}"
+for ((oi = 0; oi < ${#overlay_hdr[@]}; oi++)); do hdr "overlay_file_$((oi + 1))" "${overlay_hdr[$oi]}"; done
 hdr flags "$STRESS_FLAGS"
 hdr env "$STRESS_ENV"
 hdr machine "$machine"
