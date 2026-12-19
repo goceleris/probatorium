@@ -265,6 +265,101 @@ func bench885SrcOctets(i uint64) (a, b, c byte) {
 
 var bench885Base = bench885SrcBase(time.Now().Unix())
 
+// The kernel's connection bookkeeping, logged around every cell, OUTSIDE the timed region, by plain reads of /proc files (a file that is
+// absent prints "-"): the connection-tracking table (nf_conntrack_count against nf_conntrack_max), the TCP socket counts (sockstat
+// tw, alloc, inuse), TcpExt counters of /proc/net/netstat (ListenOverflows, ListenDrops, TCPReqQFullDrop, TCPReqQFullDoCookies, TW,
+// TWRecycled, TWKilled, TCPTimeWaitOverflow, TCPSynRetrans, TCPTimeouts) and Tcp counters of /proc/net/snmp (ActiveOpens, PassiveOpens,
+// AttemptFails, EstabResets, RetransSegs, OutRsts). The line "bench885 net <cell> ..." carries the DELTAS over the cell (d<Name>), the
+// conntrack count after the cell against its maximum, and the socket counts after it. It is evidence for a stalled observation (a
+// dropped SYN waits 1, 2, 4 ... s) and changes nothing the cell does.
+type bench885Net struct {
+	ct, ctMax string
+	sock      map[string]string
+	ctr       map[string]int64
+}
+
+func bench885Read(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "-"
+	}
+	s := strings.Join(strings.Fields(string(b)), "-")
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// bench885Pairs reads the name line and value line pairs of /proc/net/netstat and /proc/net/snmp ("Tcp: Name ..." then "Tcp: 1 2 ...").
+func bench885Pairs(path, prefix string, into map[string]int64) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	lines := strings.Split(string(b), "\n")
+	for i := 0; i+1 < len(lines); i++ {
+		if !strings.HasPrefix(lines[i], prefix+":") || !strings.HasPrefix(lines[i+1], prefix+":") {
+			continue
+		}
+		names, vals := strings.Fields(lines[i])[1:], strings.Fields(lines[i+1])[1:]
+		for j := range names {
+			if j < len(vals) {
+				if v, err := strconv.ParseInt(vals[j], 10, 64); err == nil {
+					into[names[j]] = v
+				}
+			}
+		}
+		i++
+	}
+}
+
+func bench885NetSnap() bench885Net {
+	s := bench885Net{ct: bench885Read("/proc/sys/net/netfilter/nf_conntrack_count"), ctMax: bench885Read("/proc/sys/net/netfilter/nf_conntrack_max"), sock: map[string]string{}, ctr: map[string]int64{}}
+	bench885Pairs("/proc/net/netstat", "TcpExt", s.ctr)
+	snmp := map[string]int64{}
+	bench885Pairs("/proc/net/snmp", "Tcp", snmp)
+	for k, v := range snmp {
+		s.ctr["Tcp."+k] = v
+	}
+	if b, err := os.ReadFile("/proc/net/sockstat"); err == nil {
+		for _, l := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(l); len(f) > 1 && f[0] == "TCP:" {
+				for j := 1; j+1 < len(f); j += 2 {
+					s.sock[f[j]] = f[j+1]
+				}
+			}
+		}
+	}
+	return s
+}
+
+func bench885NetLine(cell string, before, after bench885Net) string {
+	get := func(m map[string]string, k string) string {
+		if v, ok := m[k]; ok {
+			return v
+		}
+		return "-"
+	}
+	d := func(k string) string {
+		a, ok1 := after.ctr[k]
+		b, ok2 := before.ctr[k]
+		if !ok1 || !ok2 {
+			return "-"
+		}
+		return strconv.FormatInt(a-b, 10)
+	}
+	return "bench885 net " + cell + " conntrack=" + after.ct + "/" + after.ctMax + " conntrack_before=" + before.ct + " tw=" + get(after.sock, "tw") + " alloc=" + get(after.sock, "alloc") + " inuse=" + get(after.sock, "inuse") +
+		" dListenOverflows=" + d("ListenOverflows") + " dListenDrops=" + d("ListenDrops") + " dReqQFullDrop=" + d("TCPReqQFullDrop") + " dReqQFullDoCookies=" + d("TCPReqQFullDoCookies") +
+		" dTW=" + d("TW") + " dTWRecycled=" + d("TWRecycled") + " dTWKilled=" + d("TWKilled") + " dTimeWaitOverflow=" + d("TCPTimeWaitOverflow") + " dSynRetrans=" + d("TCPSynRetrans") + " dTimeouts=" + d("TCPTimeouts") +
+		" dActiveOpens=" + d("Tcp.ActiveOpens") + " dPassiveOpens=" + d("Tcp.PassiveOpens") + " dAttemptFails=" + d("Tcp.AttemptFails") + " dEstabResets=" + d("Tcp.EstabResets") + " dRetransSegs=" + d("Tcp.RetransSegs") + " dOutRsts=" + d("Tcp.OutRsts")
+}
+
+func bench885SysctlLine() string {
+	return "bench885 sysctl nf_conntrack_max=" + bench885Read("/proc/sys/net/netfilter/nf_conntrack_max") + " nf_conntrack_tcp_timeout_time_wait=" + bench885Read("/proc/sys/net/netfilter/nf_conntrack_tcp_timeout_time_wait") +
+		" tcp_max_tw_buckets=" + bench885Read("/proc/sys/net/ipv4/tcp_max_tw_buckets") + " tcp_tw_reuse=" + bench885Read("/proc/sys/net/ipv4/tcp_tw_reuse") + " ip_local_port_range=" + bench885Read("/proc/sys/net/ipv4/ip_local_port_range") +
+		" somaxconn=" + bench885Read("/proc/sys/net/core/somaxconn") + " tcp_max_syn_backlog=" + bench885Read("/proc/sys/net/ipv4/tcp_max_syn_backlog") + " tcp_syncookies=" + bench885Read("/proc/sys/net/ipv4/tcp_syncookies")
+}
+
 func bench885Src(n uint64) *net.TCPAddr {
 	a, b, c := bench885SrcOctets(bench885Base + n - 1)
 	return &net.TCPAddr{IP: net.IPv4(127, a, b, c)}
@@ -279,6 +374,7 @@ var (
 func bench885Churn(b *testing.B, eng *Engine, ci int) {
 	c := bench885Cells[ci]
 	k := c.k
+	netBefore := bench885NetSnap() // outside the timed region: before the cell's writers and dialers exist
 	l := eng.loops[0]
 	nl := len(eng.loops)
 	bench885Once[ci].Do(func() {
@@ -427,6 +523,9 @@ func bench885Churn(b *testing.B, eng *Engine, ci int) {
 		_ = unix.Close(d.local)
 		_ = unix.Close(d.peer)
 	}
+	if b.N > 1 {
+		b.Logf("%s", bench885NetLine(c.name, netBefore, bench885NetSnap())) // after StopTimer: outside the timed region
+	}
 	if k > 0 && n > 0 {
 		b.ReportMetric(float64(ns)/float64(n), "ns/write")
 		b.ReportMetric(float64(n)/float64(b.N), "writes/close")
@@ -467,6 +566,7 @@ func BenchmarkCloseWithContendedDriverWrite(b *testing.B) {
 	}
 	sa, sb, sc := bench885SrcOctets(bench885Base)
 	bench885Hdr = append(bench885Hdr, "bench885 src base="+strconv.FormatUint(bench885Base, 10)+" first=127."+strconv.Itoa(int(sa))+"."+strconv.Itoa(int(sb))+"."+strconv.Itoa(int(sc))+" slot="+strconv.Itoa(bench885SrcSlot)+" addresses="+strconv.Itoa(bench885SrcTotal))
+	bench885Hdr = append(bench885Hdr, bench885SysctlLine())
 	bench885Hdr = append(bench885Hdr, bench885Pin(eng.loops, startup)...)
 	bench885Hdr = append(bench885Hdr, "bench885 layout "+bench885Layout(rl), "bench885 layout "+bench885Layout(reflect.TypeFor[driverConn]()))
 	for ci, c := range bench885Cells {
