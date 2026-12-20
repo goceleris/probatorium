@@ -69,6 +69,8 @@ var clientLoadTable = map[string]ClientLoad{
 	"get-json":              LoadHeavy, // 1.03M | 380k rps
 	"get-json-h2":           LoadHeavy, // 541k | 398k rps
 	"get-simple":            LoadHeavy, // 967k | 377k rps
+	"get-simple-64c":        LoadHeavy, // lane L886S2, not measured
+	"get-simple-104c":       LoadHeavy, // lane L886S2, not measured
 	"get-simple-128c":       LoadHeavy, // 943k | 400k rps
 	"get-simple-256c":       LoadHeavy, // 1.15M | 423k rps
 	"get-simple-512c":       LoadHeavy, // 1.32M | 427k rps

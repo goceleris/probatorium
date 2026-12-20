@@ -12,11 +12,13 @@ import (
 // engine ties through ~256c and pulls ahead by 512c, peaking at 1024c;
 // without them the sweep jumps 128c→1024c and hides the inflection.
 const (
-	ProfileSingle = "single-conn"
-	ProfileMid    = "128-conn"
-	ProfileMidHi  = "256-conn"
-	ProfileHi512  = "512-conn"
-	ProfileHigh   = "1024-conn"
+	ProfileSingle  = "single-conn"
+	ProfileLow64   = "64-conn"  // lane L886S2 (20 Dec 2026): 8 connections per loop on 8 loops
+	ProfileBand104 = "104-conn" // lane L886S2: 13 per loop on 8 loops, inside the 12 to 14 hysteresis band of an up point of 14
+	ProfileMid     = "128-conn"
+	ProfileMidHi   = "256-conn"
+	ProfileHi512   = "512-conn"
+	ProfileHigh    = "1024-conn"
 )
 
 // ConcurrencyScenario parameterises a static workload with one of the
@@ -103,6 +105,20 @@ func init() {
 		Method:      "GET",
 		Path:        "/",
 		Connections: 1,
+	})
+	Register(&ConcurrencyScenario{
+		name:        "get-simple-64c",
+		profile:     ProfileLow64,
+		Method:      "GET",
+		Path:        "/",
+		Connections: 64,
+	})
+	Register(&ConcurrencyScenario{
+		name:        "get-simple-104c",
+		profile:     ProfileBand104,
+		Method:      "GET",
+		Path:        "/",
+		Connections: 104,
 	})
 	Register(&ConcurrencyScenario{
 		name:        "get-simple-128c",
