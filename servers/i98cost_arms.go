@@ -7,7 +7,7 @@ package servers
 
 const (
 	I98MainVersion = "v1.5.12-0.20261220051559-8e3578a8eae8"
-	I98ChgVersion  = "v1.5.12-0.20261221103922-9cf7a2e27745"
+	I98ChgVersion  = "v1.5.12-0.20261221191301-625407ae0201"
 	I98MainModule  = "servers/celeris_i98m"
 	I98ChgModule   = "servers/celeris_i98c"
 )
