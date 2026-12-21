@@ -133,6 +133,13 @@ for p in "${asked[@]}"; do
 	[ "$pkg_out" = "$p" ] || echo "package $p runs as $pkg_out ($pkg_why)"
 done
 read -r -a envs <<<"$STRESS_ENV"
+# STRESS_USERNS=1 in the dispatch's extra: run each test binary in an
+# unprivileged user and network namespace (userns.sh), for a test that needs
+# CAP_NET_RAW. Off unless asked; timing mode already owns -exec. It goes before
+# the packages: a flag after them would reach the test binary.
+case " ${STRESS_ENV-} " in
+*" STRESS_USERNS=1 "*) [ "$mode" = "timing" ] || args+=("-exec=${here}/userns.sh") ;;
+esac
 args+=("${flags[@]}" "${pkgs[@]}")
 for kv in "${envs[@]}"; do
 	export "${kv?}"
