@@ -69,6 +69,9 @@ var clientLoadTable = map[string]ClientLoad{
 	"get-json":              LoadHeavy, // 1.03M | 380k rps
 	"get-json-h2":           LoadHeavy, // 541k | 398k rps
 	"get-simple":            LoadHeavy, // 967k | 377k rps
+	"get-simple-64c":        LoadHeavy, // lane ITM98-COST, not measured
+	"get-simple-104c":       LoadHeavy, // lane ITM98-COST, not measured
+	"get-simple-208c":       LoadHeavy, // lane ITM98-COST, not measured
 	"get-simple-128c":       LoadHeavy, // 943k | 400k rps
 	"get-simple-256c":       LoadHeavy, // 1.15M | 423k rps
 	"get-simple-512c":       LoadHeavy, // 1.32M | 427k rps
@@ -76,6 +79,54 @@ var clientLoadTable = map[string]ClientLoad{
 	"ws-echo":               LoadHeavy, // 796k | 224k rps
 	"ws-hub-broadcast-1024": LoadHeavy, // 961k | 324k frames/s read
 	"sse-fanout-1024":       LoadHeavy, // 997k | 872k events/s read
+
+	// lane ITM98-COST phase scenarios (heavy: not measured; churn is light by its cap)
+	"i98r-ph-1-burst":      LoadHeavy,
+	"i98r-ph-2-light-lo":   LoadHeavy,
+	"i98r-ph-2-light-band": LoadHeavy,
+	"i98r-hl-1-high":       LoadHeavy,
+	"i98r-rs-1-burst":      LoadHeavy,
+	"i98r-rs-2-light":      LoadHeavy,
+	"i98r-cy-01-hi":        LoadHeavy,
+	"i98r-cy-02-lo":        LoadHeavy,
+	"i98r-cy-03-hi":        LoadHeavy,
+	"i98r-cy-04-lo":        LoadHeavy,
+	"i98r-cy-05-hi":        LoadHeavy,
+	"i98r-cy-06-lo":        LoadHeavy,
+	"i98r-cy-07-hi":        LoadHeavy,
+	"i98r-cy-08-lo":        LoadHeavy,
+	"i98r-cy-09-hi":        LoadHeavy,
+	"i98r-cy-10-lo":        LoadHeavy,
+	"i98r-cy-11-hi":        LoadHeavy,
+	"i98r-cy-12-lo":        LoadHeavy,
+	"i98r-cy-13-hi":        LoadHeavy,
+	"i98r-cy-14-lo":        LoadHeavy,
+	"i98r-cy-15-hi":        LoadHeavy,
+	"i98r-cy-16-lo":        LoadHeavy,
+	"i98a-ph-1-burst":      LoadHeavy,
+	"i98a-ph-2-light-lo":   LoadHeavy,
+	"i98a-ph-2-light-band": LoadHeavy,
+	"i98a-hl-1-high":       LoadHeavy,
+	"i98a-rs-1-burst":      LoadHeavy,
+	"i98a-rs-2-light":      LoadHeavy,
+	"i98a-cy-01-hi":        LoadHeavy,
+	"i98a-cy-02-lo":        LoadHeavy,
+	"i98a-cy-03-hi":        LoadHeavy,
+	"i98a-cy-04-lo":        LoadHeavy,
+	"i98a-cy-05-hi":        LoadHeavy,
+	"i98a-cy-06-lo":        LoadHeavy,
+	"i98a-cy-07-hi":        LoadHeavy,
+	"i98a-cy-08-lo":        LoadHeavy,
+	"i98a-cy-09-hi":        LoadHeavy,
+	"i98a-cy-10-lo":        LoadHeavy,
+	"i98a-cy-11-hi":        LoadHeavy,
+	"i98a-cy-12-lo":        LoadHeavy,
+	"i98a-cy-13-hi":        LoadHeavy,
+	"i98a-cy-14-lo":        LoadHeavy,
+	"i98a-cy-15-hi":        LoadHeavy,
+	"i98a-cy-16-lo":        LoadHeavy,
+	"i98r-ph-2-churn":      LoadLight,
+	"i98a-ph-2-churn":      LoadLight,
 
 	// not scheduled on the cluster today (no TLS terminator, -tls-terminator
 	// empty), so never measured: heavy until a run says otherwise.

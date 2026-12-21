@@ -1169,6 +1169,9 @@ func buildCellConfig(cell interleave.Cell, baseURL string, cfg Config) loadgen.C
 		lgCfg.URL = baseURL + "/"
 	}
 	lgCfg.Duration = cfg.Duration
+	if dm, ok := cell.Scenario.(scenarios.DurationMultiplier); ok && dm.DurationMult() > 1 { // lane ITM98-COST
+		lgCfg.Duration = cfg.Duration * time.Duration(dm.DurationMult())
+	}
 	lgCfg.Warmup = cfg.Warmup
 	if lgCfg.Connections > 0 {
 		// loadgen sizes EVERY driver's concurrency from Workers, never
@@ -1344,9 +1347,17 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 
 	lgCfg := buildCellConfig(cell, lgURL, cfg)
 
-	timeout := 5*cfg.Warmup + 2*cfg.Duration + 60*time.Second
+	timeout := 5*cfg.Warmup + 2*lgCfg.Duration + 60*time.Second
 	cellCtx, cellCancel := context.WithTimeout(parent, timeout)
 	defer cellCancel()
+	if rh, ok := cell.Scenario.(scenarios.ResidentHost); ok { // lane ITM98-COST: the residents of the cost gate's added cell (b)
+		if sp := rh.Residents(); sp != nil {
+			residents.start(parent, lgURL, sp)
+		}
+		if rh.ClosesResidents() {
+			defer residents.stopAndWrite(cfg.Out)
+		}
+	}
 
 	bm, err := loadgen.New(lgCfg)
 	if err != nil {
