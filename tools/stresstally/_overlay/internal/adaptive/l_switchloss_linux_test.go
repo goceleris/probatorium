@@ -2,6 +2,14 @@
 
 package adaptive
 
+// ITM98VAL ADAPTATION (21 Dec 2026) of l_switchloss_linux_test-acc98.go (sha256 4417b4f0...), the item 98 VALIDATION LANE test: the same test binary is
+// built from TWO celeris code bases (main 8e3578a8 and the change) and run in interleaved windows on one host; this file measures the reset rate of
+// new connections dialled during an adaptive switch (fwd, rev) and the no-switch control, with the accept ledger (acc98) carried in every cell. The
+// plans "itm98val" (per window: msr1 fwd 88, rev 38, ctl 8; msa2 fwd 50, rev 50, ctl 8) and "itm98valsmoke" (5 per switch set, 3 control), the capweight
+// arm is the engine's own default (cw=na: live on msr1, absent on msa2), every line carries the arm identity (arm, case, arm_sha, blk) and the ENV line
+// carries the arm's ref SHA, the kernel and the async-cancel probe's answer. No engine code, no unexported name that the acc98 file did not already use.
+// Every difference from the acc98 file is in the diff file of the lane.
+
 // ACC98 ADAPTATION (21 Dec 2026) of l_switchloss_linux_test-diag98-v3.go (sha256 01f5eef1...), the ACCEPT-STAGE test: in which stage is a dialing
 // client's failure during the reverse switch? S1: the kernel completed the connection and NO engine accepted it (it is reset when the listener is
 // shut down or closed); S2: an engine accepted it. Test-only, no engine code. The plans "acc98" and "acc98smoke" (reverse and control cycles of the
@@ -126,6 +134,7 @@ type swlParams struct {
 	linger     time.Duration // wait after the rev pre-step switch before the clients connect
 	force      bool          // CELERIS_SWLOSS_FORCE=1: run fwd and rev cycles although io_uring is not viable (their line is then NOTSWITCHED)
 	cw         []string      // CELERIS_SWLOSS_CW: the capweight arms, "on" and/or "off" ("na": the engine's own default, no knob; the default)
+	revCycles  int           // ITM98VAL: CELERIS_SWLOSS_REV_CYCLES, cycles of a rev set (-1: the same as cycles)
 	accSettle  time.Duration // ACC98: CELERIS_SWLOSS_ACC_SETTLE_MS (default 500): the time after the dialers stopped (server still running) before the seen lookup and the AcceptCount read; never under the original 300 ms
 }
 
@@ -173,6 +182,16 @@ var swlPlans = map[string][][2]string{
 	// and 3.82 s per control cycle plus 0.2 s of settle; 29 minutes at 4.8 s per cycle), the box stops new blocks after 50 minutes.
 	"acc98": {{"CELERIS_SWLOSS_DIRS", "rev,none"}, {"CELERIS_SWLOSS_CLIENTS", "dial"}, {"CELERIS_SWLOSS_HANDLERS", "async"}, {"CELERIS_SWLOSS_CW", "on,off"},
 		{"CELERIS_SWLOSS_CYCLES", "150"}, {"CELERIS_SWLOSS_OFF_CYCLES", "0"}, {"CELERIS_SWLOSS_CTL_CYCLES", "30"}, {"CELERIS_SWLOSS_BOX_MIN", "50"}},
+	// itm98val (the validation lane: one WINDOW of one arm; the dispatch runs 4 blocks of two windows, MAIN and CHG, in the plan's counterbalanced order): forward,
+	// reverse and no-switch control, the dial client, the async handler, the engine's own capweight default (cw=na). The per-arch composition is the plan's
+	// "itm98val@<GOARCH>" entries (below). Box 20 minutes per window (a window takes about 11 minutes on msr1 and 10 on msa2; the dispatch gives go test 25 minutes per window).
+	"itm98val": {{"CELERIS_SWLOSS_DIRS", "fwd,rev,none"}, {"CELERIS_SWLOSS_CLIENTS", "dial"}, {"CELERIS_SWLOSS_HANDLERS", "async"}, {"CELERIS_SWLOSS_CW", "na"},
+		{"CELERIS_SWLOSS_OFF_CYCLES", "0"}, {"CELERIS_SWLOSS_BOX_MIN", "20"}},
+	"itm98val@arm64": {{"CELERIS_SWLOSS_CYCLES", "88"}, {"CELERIS_SWLOSS_REV_CYCLES", "38"}, {"CELERIS_SWLOSS_CTL_CYCLES", "8"}},
+	"itm98val@amd64": {{"CELERIS_SWLOSS_CYCLES", "50"}, {"CELERIS_SWLOSS_REV_CYCLES", "50"}, {"CELERIS_SWLOSS_CTL_CYCLES", "8"}},
+	// itm98valsmoke: 5 cycles per switch set and 3 per control set (13 cycles per window, about 1.2 minutes), no box, on both hosts.
+	"itm98valsmoke": {{"CELERIS_SWLOSS_DIRS", "fwd,rev,none"}, {"CELERIS_SWLOSS_CLIENTS", "dial"}, {"CELERIS_SWLOSS_HANDLERS", "async"}, {"CELERIS_SWLOSS_CW", "na"},
+		{"CELERIS_SWLOSS_CYCLES", "5"}, {"CELERIS_SWLOSS_REV_CYCLES", "5"}, {"CELERIS_SWLOSS_OFF_CYCLES", "0"}, {"CELERIS_SWLOSS_CTL_CYCLES", "3"}},
 	// acc98smoke: the same sets, 5 cycles per reverse set and 3 per control set (16 cycles, about 1.5 minutes), no box.
 	"acc98smoke": {{"CELERIS_SWLOSS_DIRS", "rev,none"}, {"CELERIS_SWLOSS_CLIENTS", "dial"}, {"CELERIS_SWLOSS_HANDLERS", "async"}, {"CELERIS_SWLOSS_CW", "on,off"},
 		{"CELERIS_SWLOSS_CYCLES", "5"}, {"CELERIS_SWLOSS_OFF_CYCLES", "0"}, {"CELERIS_SWLOSS_CTL_CYCLES", "3"}},
@@ -190,6 +209,8 @@ func swlApplyPlan(t *testing.T) string {
 	if !ok {
 		return "unknown:" + name
 	}
+	// ITM98VAL: a plan may carry per-arch entries under "<name>@<GOARCH>" (the one queue token serves both hosts).
+	vars = append(append([][2]string{}, vars...), swlPlans[name+"@"+runtime.GOARCH]...)
 	for _, kv := range vars {
 		if _, set := os.LookupEnv(kv[0]); !set {
 			t.Setenv(kv[0], kv[1])
@@ -219,6 +240,7 @@ func swlParamsFromEnv() swlParams {
 		force:      os.Getenv("CELERIS_SWLOSS_FORCE") == "1",
 		linger:     deferlinger.Linger() + time.Duration(swlEnvInt("CELERIS_SWLOSS_LINGER_EXTRA_MS", 800))*time.Millisecond,
 		cw:         swlEnvList("CELERIS_SWLOSS_CW", "na"),
+		revCycles:  swlEnvInt("CELERIS_SWLOSS_REV_CYCLES", -1),
 		accSettle:  time.Duration(max(300, swlEnvInt("CELERIS_SWLOSS_ACC_SETTLE_MS", 500))) * time.Millisecond,
 	}
 	for _, f := range swlEnvList("CELERIS_SWLOSS_NS", "64,256") {
@@ -1065,14 +1087,14 @@ func swlLine(v swlVariant, p swlParams, k int, r swlResult) string {
 		"placed_pre=%d placed_other_pre=%d src_left=%d dst_conns=%d active_after=%s switches=%d detached=%d stale_xplant=%d stale_closed=%d stale_unattr=%d "+
 		"handoff_inflight=%d reaps=%d reap_miss=%d held=%d rescued=%d double_claim=%d t_stranded=%d slot_occ=%d refused=%d drain_stopped=%d adopt_refused=%d "+
 		"engine_errs=%d promoted=%d warns=%d warn_first=%s elapsed_ms=%d "+
-		"cw=%s capweight=%s cw_members_pre=%d cw_members_post=%d loops_pre=%d loops_post=%d dial_kinds=%s knet=%s %s",
+		"cw=%s capweight=%s cw_members_pre=%d cw_members_post=%d loops_pre=%d loops_post=%d dial_kinds=%s knet=%s %s %s",
 		v.dir, v.handler, v.client, depth, r.n, k, r.migrated, ty.sent.Load(), ty.ok.Load(), ty.stranded.Load(), ty.eof.Load()+ty.rst.Load(), ty.timeoutPartial.Load(),
 		ty.dialfail(), r.msSwitch,
 		v.tp, r.status, ty.eof.Load(), ty.rst.Load(), ty.mismatch.Load(), ty.lostreq.Load(), ty.initfail.Load(), ty.dials.Load(), ty.dialRefused.Load(), ty.dialReset.Load(), ty.dialTimeout.Load(), ty.dialMismatch.Load(),
 		r.placedPre, r.placedPost, r.srcLeft, r.dstConns, strings.ReplaceAll(r.activeAfter, " ", "_"), r.switchesSeen, r.led.detached, r.led.staleXplant, r.led.staleClosed, r.led.staleUnattr,
 		r.led.inflight, r.led.reaps, r.led.reapMiss, r.led.held, r.led.rescued, r.led.doubleClaim, r.led.stranded, r.led.slotOcc, r.led.refused, r.led.drainStopped, r.led.adoptRefused,
 		r.led.errs, r.led.promoted, r.warns, warn, r.elapsedMs,
-		r.cw, r.capObs, r.cwPre, r.cwPost, r.loopsPre, r.loopsPost, ty.swlKindsText(), r.knet, swlAccText(r.acc))
+		r.cw, r.capObs, r.cwPre, r.cwPost, r.loopsPre, r.loopsPost, ty.swlKindsText(), r.knet, swlAccText(r.acc), swlIdentText())
 }
 
 // swlVariants builds the variant sets in the declared order: for each direction, handler and client, the
@@ -1103,9 +1125,13 @@ func swlVariants(p swlParams, ioViable bool) (vs []swlVariant, plan map[swlVaria
 						}
 					default:
 						v := swlVariant{dir: d, handler: hd, client: cl, tp: "on", cw: cw}
-						if p.cycles > 0 {
+						nc := p.cycles
+						if d == "rev" && p.revCycles >= 0 {
+							nc = p.revCycles // ITM98VAL: the reverse set has its own count
+						}
+						if nc > 0 {
 							vs = append(vs, v)
-							plan[v] = p.cycles
+							plan[v] = nc
 						}
 						if p.offCycles > 0 && has(p.offClients, cl) {
 							o := swlVariant{dir: d, handler: hd, client: cl, tp: "off", cw: cw}
@@ -1143,13 +1169,14 @@ func TestSwitchLossSWL(t *testing.T) {
 		total += plan[v]
 	}
 	t.Logf("swloss ENV plan=%s arch=%s kernel=%s io_uring_tier=%v io_uring_viable=%v gomaxprocs=%d numcpu=%d cycles=%d off_cycles=%d ctl_cycles=%d force=%v dirs=%s handlers=%s clients=%s off_clients=%s ns=%v depth=%d think_us=%d pre_ms=%d post_ms=%d strand_ms=%d dialers=%d dial_pause_ms=%d block=%d box_min=%d linger_ms=%d memlock_cur=%d sets=%d cycles_planned=%d go=%s "+
-		"tcp_migrate_req=%s cap=%s loops_plan=%d host_differ=%v cw_arms=%s knet_names=%s acc_settle_ms=%d acc_fields=%s",
+		"tcp_migrate_req=%s cap=%s loops_plan=%d host_differ=%v cw_arms=%s knet_names=%s acc_settle_ms=%d acc_fields=%s rev_cycles=%d async_cancel=%s %s",
 		planName, runtime.GOARCH, strings.TrimSpace(swlReadFile("/proc/sys/kernel/osrelease")), prof.IOUringTier, ioViable, runtime.GOMAXPROCS(0), runtime.NumCPU(),
 		p.cycles, p.offCycles, p.ctlCycles, p.force, strings.Join(p.dirs, ","), strings.Join(p.handlers, ","), strings.Join(p.clients, ","), strings.Join(p.offClients, ","),
 		p.ns, p.depth, p.think.Microseconds(), p.pre.Milliseconds(), p.post.Milliseconds(), p.strand.Milliseconds(), p.dialers, p.dialPause.Milliseconds(), p.block, int(p.box.Minutes()),
 		p.linger.Milliseconds(), ru.Cur, len(vs), total, runtime.Version(),
 		swlTCPMigrateReq(), swlCapName(swlHostPlan().Capacity), len(swlHostPlan().CPUs), swlHostDiffer(), strings.Join(p.cw, ","), strings.Join(swlKnetPresent(), ","),
-		p.accSettle.Milliseconds(), "fail_seen,fail_unseen,fail_noreq,connect_ok,acc_base,acc_delta,acc_gap,ok_unseen,seen_total,fail_got,fail_detail_trunc,fail_detail")
+		p.accSettle.Milliseconds(), "fail_seen,fail_unseen,fail_noreq,connect_ok,acc_base,acc_delta,acc_gap,ok_unseen,seen_total,fail_got,fail_detail_trunc,fail_detail",
+		p.revCycles, swlAsyncCancelProbe(), swlIdentText())
 	if !ioViable {
 		t.Logf("swloss SKIP io_uring not viable")
 	}
@@ -1662,4 +1689,196 @@ func TestSwitchLossSWLAcc(t *testing.T) {
 		t.Errorf("reset without reading: ok=%d dialfail=%d kinds=%s acc=%+v accepted=%d", tl.ok.Load(), tl.dialfail(), tl.swlKindsText(), acc, accepted)
 	}
 	t.Logf("acc unit test, reset without reading: %s", swlAccText(acc)[:min(400, len(swlAccText(acc)))])
+}
+
+// ---- ITM98VAL (21 Dec 2026): the validation lane's additions ----
+
+// swlItm98MainSHA is the main commit the validation lane compares against (celeris main at the lane's pin). An arm whose checkout is this commit is "main"; any other
+// full commit is "change"; no commit in the environment is "unknown" (which the reader refuses).
+const swlItm98MainSHA = "8e3578a8eae8b1c2d8da0c21f4705af96cc3cb34"
+
+// swlArmOf maps the celeris commit of the arm's checkout (STRESS_CELERIS_SHA, which the host script exports to every shard and so to the test binary) to the arm's role.
+func swlArmOf(sha string) string {
+	if sha == swlItm98MainSHA {
+		return "main"
+	}
+	if len(sha) != 40 {
+		return "unknown"
+	}
+	for _, c := range sha {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "unknown"
+		}
+	}
+	return "change"
+}
+
+// swlIdentText is the arm identity every line ends with: arm (main, change or unknown), case (the plan's name of the arm, STRESS_CASE: MAIN, CHG, or the stress
+// mode's "stress"), arm_sha (the commit the binary was built from), blk (the block of the dispatch, STRESS_SHARD) and the architecture.
+func swlIdentText() string {
+	clean := func(s string) string {
+		if s == "" {
+			return "na"
+		}
+		return strings.Map(func(r rune) rune {
+			if r == ' ' || r == '\t' || r == '\n' {
+				return '_'
+			}
+			return r
+		}, s)
+	}
+	sha := os.Getenv("STRESS_CELERIS_SHA")
+	return fmt.Sprintf("arm=%s case=%s arm_sha=%s blk=%s", swlArmOf(sha), clean(os.Getenv("STRESS_CASE")), clean(sha), clean(os.Getenv("STRESS_SHARD")))
+}
+
+// swlAsyncCancelProbe asks the running kernel the question the engine's own probe asks (internal/engine/iouring probeAsyncCancel): an IORING_OP_ASYNC_CANCEL with
+// IORING_ASYNC_CANCEL_ALL for a user_data nothing carries. It is self-contained (raw syscalls on a private 8-entry ring) because the code bases under test
+// differ in what they export: main has no accessor for the answer and the change's accessor does not exist on main. The word is the engine's own:
+//
+//	accepted      the flags were accepted (cqe.res >= 0 or -ENOENT): IORING_ASYNC_CANCEL is present (Linux 5.19 and later)
+//	rejected      -EINVAL: the kernel does not know the flags
+//	unexpected_X  any other result X
+//	noanswer_why  no answer (setup, mmap, submit or the wait failed: why)
+func swlAsyncCancelProbe() string {
+	const (
+		sqeSize    = 64
+		cqeSize    = 16
+		offSQRing  = 0
+		offCQRing  = 0x8000000
+		offSQEs    = 0x10000000
+		opCancel   = 14
+		cancelAll  = 1
+		probeTag   = 0xCA4CE17A6
+		probeAimed = 0xCA4CE17A26E7
+	)
+	var prm [120]byte
+	fd, _, en := unix.Syscall(unix.SYS_IO_URING_SETUP, 8, uintptr(unsafe.Pointer(&prm[0])), 0)
+	if en != 0 {
+		return "noanswer_setup_" + strings.ReplaceAll(en.Error(), " ", "_")
+	}
+	defer func() { _ = unix.Close(int(fd)) }()
+	u32 := func(off int) uint32 { return *(*uint32)(unsafe.Pointer(&prm[off])) }
+	sqEntries, cqEntries := u32(0), u32(4)
+	sqHead, sqTail, sqMask, sqArray := u32(40), u32(44), u32(48), u32(64)
+	cqHead, cqTail, cqMask, cqCqes := u32(80), u32(84), u32(88), u32(100)
+	_ = sqHead
+	sq, err := unix.Mmap(int(fd), offSQRing, int(sqArray+sqEntries*4), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED|unix.MAP_POPULATE)
+	if err != nil {
+		return "noanswer_mmap_sq"
+	}
+	defer func() { _ = unix.Munmap(sq) }()
+	cq, err := unix.Mmap(int(fd), offCQRing, int(cqCqes+cqEntries*cqeSize), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED|unix.MAP_POPULATE)
+	if err != nil {
+		return "noanswer_mmap_cq"
+	}
+	defer func() { _ = unix.Munmap(cq) }()
+	sqes, err := unix.Mmap(int(fd), offSQEs, int(sqEntries*sqeSize), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED|unix.MAP_POPULATE)
+	if err != nil {
+		return "noanswer_mmap_sqes"
+	}
+	defer func() { _ = unix.Munmap(sqes) }()
+	sqes[0] = opCancel
+	*(*uint64)(unsafe.Pointer(&sqes[16])) = probeAimed
+	*(*uint32)(unsafe.Pointer(&sqes[28])) = cancelAll
+	*(*uint64)(unsafe.Pointer(&sqes[32])) = probeTag
+	*(*uint32)(unsafe.Pointer(&sq[sqArray])) = 0
+	atomic.StoreUint32((*uint32)(unsafe.Pointer(&sq[sqTail])), 1)
+	if n, _, en := unix.Syscall6(unix.SYS_IO_URING_ENTER, fd, 1, 0, 0, 0, 0); en != 0 || n != 1 {
+		return "noanswer_submit"
+	}
+	_ = sqMask
+	for i := 0; i < 100; i++ {
+		head := atomic.LoadUint32((*uint32)(unsafe.Pointer(&cq[cqHead])))
+		tail := atomic.LoadUint32((*uint32)(unsafe.Pointer(&cq[cqTail])))
+		if head != tail {
+			off := int(cqCqes + (head&*(*uint32)(unsafe.Pointer(&cq[cqMask])))*cqeSize)
+			ud := *(*uint64)(unsafe.Pointer(&cq[off]))
+			res := *(*int32)(unsafe.Pointer(&cq[off+8]))
+			if ud != probeTag {
+				return "noanswer_other_cqe"
+			}
+			switch {
+			case res >= 0, res == -int32(unix.ENOENT):
+				return "accepted"
+			case res == -int32(unix.EINVAL):
+				return "rejected"
+			}
+			return fmt.Sprintf("unexpected_%d", res)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return "noanswer_no_cqe"
+}
+
+// TestSwitchLossSWLItm98 checks the validation lane's additions without io_uring: the per-arch plan entries and the reverse count, the arm
+// mapping, the identity text (from the environment the host script gives a shard) and the async-cancel probe's word (any of the documented ones).
+func TestSwitchLossSWLItm98(t *testing.T) {
+	for arch, want := range map[string][3]string{"arm64": {"88", "38", "8"}, "amd64": {"50", "50", "8"}} {
+		got := swlPlans["itm98val@"+arch]
+		have := map[string]string{}
+		for _, kv := range got {
+			have[kv[0]] = kv[1]
+		}
+		if have["CELERIS_SWLOSS_CYCLES"] != want[0] || have["CELERIS_SWLOSS_REV_CYCLES"] != want[1] || have["CELERIS_SWLOSS_CTL_CYCLES"] != want[2] {
+			t.Errorf("plan itm98val@%s = %v, want fwd %s rev %s ctl %s", arch, have, want[0], want[1], want[2])
+		}
+	}
+	p := swlParams{dirs: []string{"fwd", "rev", "none"}, handlers: []string{"async"}, clients: []string{"dial"}, cw: []string{"na"}, cycles: 88, revCycles: 38, ctlCycles: 8}
+	vs, plan := swlVariants(p, true)
+	got := map[string]int{}
+	for _, v := range vs {
+		got[v.dir] = plan[v]
+	}
+	if len(vs) != 3 || got["fwd"] != 88 || got["rev"] != 38 || got["none"] != 8 {
+		t.Errorf("variants %v plan %v, want fwd 88 rev 38 none 8 in 3 sets", vs, got)
+	}
+	p.revCycles = -1
+	vs, plan = swlVariants(p, true)
+	for _, v := range vs {
+		if v.dir == "rev" && plan[v] != 88 {
+			t.Errorf("rev count with no REV_CYCLES = %d, want the fwd count 88", plan[v])
+		}
+	}
+	for sha, want := range map[string]string{swlItm98MainSHA: "main", "0123456789abcdef0123456789abcdef01234567": "change", "": "unknown", "HEAD": "unknown",
+		"0123456789ABCDEF0123456789ABCDEF01234567": "unknown", swlItm98MainSHA + "0": "unknown"} {
+		if g := swlArmOf(sha); g != want {
+			t.Errorf("swlArmOf(%q)=%s, want %s", sha, g, want)
+		}
+	}
+	t.Setenv("STRESS_CELERIS_SHA", swlItm98MainSHA)
+	t.Setenv("STRESS_CASE", "MAIN")
+	t.Setenv("STRESS_SHARD", "3")
+	if g, want := swlIdentText(), "arm=main case=MAIN arm_sha="+swlItm98MainSHA+" blk=3"; g != want {
+		t.Errorf("swlIdentText()=%q, want %q", g, want)
+	}
+	t.Setenv("STRESS_CELERIS_SHA", "")
+	t.Setenv("STRESS_CASE", "")
+	t.Setenv("STRESS_SHARD", "")
+	if g, want := swlIdentText(), "arm=unknown case=na arm_sha=na blk=na"; g != want {
+		t.Errorf("swlIdentText() with no environment = %q, want %q", g, want)
+	}
+	// the plan applies the arch entries of THIS host and the environment still wins
+	t.Setenv("CELERIS_SWLOSS_PLAN", "itm98val")
+	if name := swlApplyPlan(t); name != "itm98val" {
+		t.Errorf("swlApplyPlan = %q", name)
+	}
+	wantFwd, wantRev := "88", "38"
+	if runtime.GOARCH == "amd64" {
+		wantFwd, wantRev = "50", "50"
+	}
+	if os.Getenv("CELERIS_SWLOSS_CYCLES") != wantFwd || os.Getenv("CELERIS_SWLOSS_REV_CYCLES") != wantRev || os.Getenv("CELERIS_SWLOSS_DIRS") != "fwd,rev,none" ||
+		os.Getenv("CELERIS_SWLOSS_CW") != "na" || os.Getenv("CELERIS_SWLOSS_BOX_MIN") != "20" {
+		t.Errorf("plan itm98val on %s set cycles=%q rev=%q dirs=%q cw=%q box=%q", runtime.GOARCH, os.Getenv("CELERIS_SWLOSS_CYCLES"), os.Getenv("CELERIS_SWLOSS_REV_CYCLES"),
+			os.Getenv("CELERIS_SWLOSS_DIRS"), os.Getenv("CELERIS_SWLOSS_CW"), os.Getenv("CELERIS_SWLOSS_BOX_MIN"))
+	}
+	atoi := func(s string) int { n, _ := strconv.Atoi(s); return n }
+	if pp := swlParamsFromEnv(); pp.cycles != atoi(wantFwd) || pp.revCycles != atoi(wantRev) || pp.ctlCycles != 8 || pp.box != 20*time.Minute {
+		t.Errorf("params from the plan: cycles %d rev %d box %v", pp.cycles, pp.revCycles, pp.box)
+	}
+	w := swlAsyncCancelProbe()
+	ok := w == "accepted" || w == "rejected" || strings.HasPrefix(w, "unexpected_") || strings.HasPrefix(w, "noanswer_")
+	if !ok || strings.ContainsAny(w, " \t") {
+		t.Errorf("swlAsyncCancelProbe()=%q, want accepted, rejected, unexpected_N or noanswer_why", w)
+	}
+	t.Logf("async_cancel probe on this kernel: %s", w)
 }

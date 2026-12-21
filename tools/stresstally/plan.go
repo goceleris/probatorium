@@ -534,7 +534,9 @@ func checkClusterRef(name, ref string) error {
 // parseArms reads a timing's celeris_ref: 2 to maxArms NAME=REF tokens,
 // names distinct. Two arms may name the same ref (an A/A control).
 func parseArms(s string, bad func(string, ...any)) []Arm {
-	toks := strings.Fields(s)
+	// ITM98VAL lane (21 Dec 2026; this branch only): arms are separated by a space or by a comma, because the queue dispatcher splits a
+	// queue line on spaces and so cannot carry `A=<ref> B=<ref>` as one value; a ref never contains a comma (refRe), so nothing is ambiguous.
+	toks := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' })
 	if len(toks) < 2 || len(toks) > maxArms {
 		bad("celeris_ref %q: a timing names 2 to %d arms as NAME=REF, e.g. A=9f4d89b171db7838dbcc3ece2107191bc15b25f8 B=fix/branch", s, maxArms)
 		return nil

@@ -190,6 +190,22 @@ pick_cpus() {
 	printf '%s\n' "${pick[@]}" | sort -n | tail -n "$n" | paste -sd, -
 }
 
+# itm98_unpinned (ITM98VAL lane, 21 Dec 2026; this branch only, never for main): the validation lane runs the SAME unpinned test on both hosts, because the
+# quantity it measures needs every loop of the host (msr1: 8 loops on CPUs of four capacities, which is what makes capacity weighting live; msa2: 16 loops).
+# pick_cpus gives one CPU on msr1 (the fastest class is cpus 0 and 1, cpu0's core is excluded) and at most 7 on msa2 (8 cores, SMT), so a timing of this
+# lane would run on a different host than the one the lane sizes. The lane's one queue token (extra=CELERIS_SWLOSS_PLAN=itm98val*) is the signal: it is in
+# STRESS_ENV. The observation is still wrapped by taskset (shard.sh), with the job's own allowed CPU set: a no-op pin.
+itm98_unpinned() {
+	[ "${STRESS_MODE-}" = timing ] || return 1
+	case " ${STRESS_ENV-} " in *" CELERIS_SWLOSS_PLAN=itm98val"*) return 0 ;; esac
+	return 1
+}
+
+# own_cpuset: the CPU list this process is allowed to run on (Cpus_allowed_list of the REAL /proc/self/status, as running() reads the real /proc), e.g. 0-11.
+own_cpuset() {
+	awk '/^Cpus_allowed_list:/ {gsub(/[ \t]/, "", $2); print $2; exit}' /proc/self/status 2>/dev/null | grep -E '^[0-9][0-9,-]*$'
+}
+
 # perf_probe sets perf_state: ok when `perf stat -e instructions:u` counts,
 # absent without perf, else unusable (with the paranoid level; perf's own
 # output is left in $TMPDIR/probe.perf and probe.err for the host facts).
@@ -415,7 +431,15 @@ main() {
 	if [ "$STRESS_MODE" = "timing" ]; then
 		: "${STRESS_CPUS:?}" "${STRESS_PMU:?}"
 		command -v taskset >/dev/null || pre_refuse="taskset is not installed"
-		if cpuset=$(pick_cpus "$STRESS_CPUS" 2>"$TMPDIR/pick.err"); then
+		if itm98_unpinned; then
+			# ITM98VAL lane (21 Dec 2026; this branch only): see itm98_unpinned.
+			cpuset=$(own_cpuset) || cpuset=""
+			if [ -n "$cpuset" ]; then
+				note "cpu classes: ITM98VAL lane: no class is picked; every observation keeps the job's own CPU set"
+			else
+				pre_refuse="${pre_refuse:+$pre_refuse; }ITM98VAL lane: the job's own CPU set cannot be read from /proc/self/status"
+			fi
+		elif cpuset=$(pick_cpus "$STRESS_CPUS" 2>"$TMPDIR/pick.err"); then
 			note "cpu classes: $(cat "$TMPDIR/pick.err")"
 		else
 			cpuset=""
