@@ -255,6 +255,7 @@ var celerisTestEnv = []string{
 	"PPROF_TOKEN",                  // middleware/pprof/example_test.go
 	"SOAK_CLIENTS",                 // middleware/websocket/soak_test.go
 	"SOAK_DURATION",                // middleware/websocket/soak_test.go
+	"STRESS_USERNS",                // NOT a variable celeris reads: a wrapper switch for ONE test (shard.sh adds -exec=userns.sh, an unprivileged user and network namespace, for the steering test that needs CAP_NET_RAW); throwaway branch stress/userns-steer-v160 only, never merged
 	"TESTING_STRICT_ALLOC_BUDGETS", // driver/*, middleware/* alloc_guard tests
 	"WS482_BP",                     // middleware/websocket/pause_cancel_linux_test.go
 	"WS482_BURSTS",
