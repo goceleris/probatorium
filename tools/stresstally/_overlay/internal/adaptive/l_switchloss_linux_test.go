@@ -2,6 +2,15 @@
 
 package adaptive
 
+// ACC98 ADAPTATION (21 Dec 2026) of l_switchloss_linux_test-diag98-v3.go (sha256 01f5eef1...), the ACCEPT-STAGE test: in which stage is a dialing
+// client's failure during the reverse switch? S1: the kernel completed the connection and NO engine accepted it (it is reset when the listener is
+// shut down or closed); S2: an engine accepted it. Test-only, no engine code. The plans "acc98" and "acc98smoke" (reverse and control cycles of the
+// dial client, async handler, capweight on and off); the HANDLER records every request path it receives in a per-cycle set (swlSeen); every
+// dialer records every failed dial (path, phase, kind, bytes got, whether a request was written) and its successful connects; after the
+// dialers stopped and a settle, before the server stops, each failed dial that wrote a request is looked up in the handler's set, and the
+// adaptive engine's AcceptCount delta of the cycle is read. Eleven new fields at the END of the cycle line, after knet= (see swlAccText).
+// Every difference from the diag98 file is in the diff file of the lane.
+
 // DIAG98 ADAPTATION (21 Dec 2026) of l_switchloss_linux_test-v3.go (sha256 975fe930...), the accept-side diagnostic lane: the plan
 // "diag98" (dial client only, async handler, capweight on and off arms), the capweight knob (resource.Config.DisableCapacityWeighting,
 // the field the adaptive engine itself sets for a caller's ReusePort), the dial failure kinds, the host's TCP counters around a cycle
@@ -53,6 +62,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -67,9 +77,13 @@ import (
 
 // swlHandler answers every request with its own path as the body, so a client can check that the response
 // it reads belongs to the request it sent (a sequence number rides in the path).
-type swlHandler struct{}
+//
+// ACC98: seen, when not nil, is the cycle's record of the paths the handler received (nil: the handler records nothing, as before). The path is
+// recorded FIRST, before the response is written, so a client that read a response has its path in the set already.
+type swlHandler struct{ seen *swlSeen }
 
-func (swlHandler) HandleStream(_ context.Context, s *stream.Stream) error {
+func (h swlHandler) HandleStream(_ context.Context, s *stream.Stream) error {
+	h.seen.mark(s.Path)
 	if s.ResponseWriter == nil {
 		return nil
 	}
@@ -112,6 +126,7 @@ type swlParams struct {
 	linger     time.Duration // wait after the rev pre-step switch before the clients connect
 	force      bool          // CELERIS_SWLOSS_FORCE=1: run fwd and rev cycles although io_uring is not viable (their line is then NOTSWITCHED)
 	cw         []string      // CELERIS_SWLOSS_CW: the capweight arms, "on" and/or "off" ("na": the engine's own default, no knob; the default)
+	accSettle  time.Duration // ACC98: CELERIS_SWLOSS_ACC_SETTLE_MS (default 500): the time after the dialers stopped (server still running) before the seen lookup and the AcceptCount read; never under the original 300 ms
 }
 
 func swlEnvInt(name string, def int) int {
@@ -153,6 +168,14 @@ var swlPlans = map[string][][2]string{
 	// what they say and the new fields print.
 	"diag98smoke": {{"CELERIS_SWLOSS_DIRS", "fwd,rev,none"}, {"CELERIS_SWLOSS_CLIENTS", "dial"}, {"CELERIS_SWLOSS_HANDLERS", "async"}, {"CELERIS_SWLOSS_CW", "on,off"},
 		{"CELERIS_SWLOSS_CYCLES", "5"}, {"CELERIS_SWLOSS_OFF_CYCLES", "0"}, {"CELERIS_SWLOSS_CTL_CYCLES", "5"}},
+	// acc98 (the accept-stage test): the REVERSE direction and the no-switch control only, the dial client only, the async handler only, capweight on and off
+	// arms as in diag98; 150 cycles per reverse set and 30 per control set: 2 x 150 + 2 x 30 = 360 cycles (about 36 minutes at the measured 6.14 s per reverse
+	// and 3.82 s per control cycle plus 0.2 s of settle; 29 minutes at 4.8 s per cycle), the box stops new blocks after 50 minutes.
+	"acc98": {{"CELERIS_SWLOSS_DIRS", "rev,none"}, {"CELERIS_SWLOSS_CLIENTS", "dial"}, {"CELERIS_SWLOSS_HANDLERS", "async"}, {"CELERIS_SWLOSS_CW", "on,off"},
+		{"CELERIS_SWLOSS_CYCLES", "150"}, {"CELERIS_SWLOSS_OFF_CYCLES", "0"}, {"CELERIS_SWLOSS_CTL_CYCLES", "30"}, {"CELERIS_SWLOSS_BOX_MIN", "50"}},
+	// acc98smoke: the same sets, 5 cycles per reverse set and 3 per control set (16 cycles, about 1.5 minutes), no box.
+	"acc98smoke": {{"CELERIS_SWLOSS_DIRS", "rev,none"}, {"CELERIS_SWLOSS_CLIENTS", "dial"}, {"CELERIS_SWLOSS_HANDLERS", "async"}, {"CELERIS_SWLOSS_CW", "on,off"},
+		{"CELERIS_SWLOSS_CYCLES", "5"}, {"CELERIS_SWLOSS_OFF_CYCLES", "0"}, {"CELERIS_SWLOSS_CTL_CYCLES", "3"}},
 }
 
 // swlApplyPlan sets the variables of the named plan that the environment does not already set (t.Setenv puts
@@ -196,6 +219,7 @@ func swlParamsFromEnv() swlParams {
 		force:      os.Getenv("CELERIS_SWLOSS_FORCE") == "1",
 		linger:     deferlinger.Linger() + time.Duration(swlEnvInt("CELERIS_SWLOSS_LINGER_EXTRA_MS", 800))*time.Millisecond,
 		cw:         swlEnvList("CELERIS_SWLOSS_CW", "na"),
+		accSettle:  time.Duration(max(300, swlEnvInt("CELERIS_SWLOSS_ACC_SETTLE_MS", 500))) * time.Millisecond,
 	}
 	for _, f := range swlEnvList("CELERIS_SWLOSS_NS", "64,256") {
 		if n, err := strconv.Atoi(f); err == nil && n > 0 {
@@ -374,7 +398,10 @@ func swlKeepAlive(addr string, id, depth int, think, strand time.Duration, stop 
 // by a later cycle, so the client side never runs short of ports or sits in a TIME_WAIT of an old cycle),
 // sends one request and reads the response, then closes. A refused or reset dial, a dial or first response
 // that does not come within strand, or a wrong body is a dial failure.
-func swlDialer(addr string, src net.IP, id int, pause, strand time.Duration, stop <-chan struct{}, t *swlTally) {
+//
+// ACC98: rec is the dialer's OWN record (no lock: one goroutine writes it, the cycle reads it after wg.Wait): every successful connect, every
+// failed dial (path, phase, kind, bytes got, whether a request was written) and every OK dial whose path the handler's set (seen) does not hold.
+func swlDialer(addr string, src net.IP, id int, pause, strand time.Duration, stop <-chan struct{}, t *swlTally, seen *swlSeen, rec *swlDialRec) {
 	seq := 0
 	for {
 		select {
@@ -389,13 +416,14 @@ func swlDialer(addr string, src net.IP, id int, pause, strand time.Duration, sto
 		t.sent.Add(1)
 		c, err := d.Dial("tcp", addr)
 		if err != nil {
-			t.swlDialFail("connect", err, 0)
+			rec.fail(id, seq, path, "connect", t.swlDialFail("connect", err, 0), 0, false)
 			time.Sleep(pause)
 			continue
 		}
+		rec.connectOK++
 		_ = c.SetWriteDeadline(time.Now().Add(strand))
 		if _, werr := c.Write([]byte("GET " + path + " HTTP/1.1\r\nHost: x\r\n\r\n")); werr != nil {
-			t.swlDialFail("write", werr, 0)
+			rec.fail(id, seq, path, "write", t.swlDialFail("write", werr, 0), 0, true)
 			_ = c.Close()
 			time.Sleep(pause)
 			continue
@@ -405,12 +433,16 @@ func swlDialer(addr string, src net.IP, id int, pause, strand time.Duration, sto
 		_ = c.Close()
 		switch {
 		case rerr != nil:
-			t.swlDialFail("read", rerr, got)
+			rec.fail(id, seq, path, "read", t.swlDialFail("read", rerr, got), got, true)
 		case body != path:
 			t.dialMismatch.Add(1)
 			t.swlKind("mismatch")
+			rec.fail(id, seq, path, "read", "mismatch", got, true)
 		default:
 			t.ok.Add(1)
+			if !seen.has(path) {
+				rec.okUnseen++
+			}
 		}
 		time.Sleep(pause)
 	}
@@ -428,10 +460,12 @@ func (t *swlTally) swlDialErr(err error) {
 	}
 }
 
-// swlDialFail files a failed dial under the original counters (swlDialErr, unchanged) and under its KIND (swlKindOf).
-func (t *swlTally) swlDialFail(phase string, err error, got int) {
+// swlDialFail files a failed dial under the original counters (swlDialErr, unchanged) and under its KIND (swlKindOf), and returns the kind (ACC98).
+func (t *swlTally) swlDialFail(phase string, err error, got int) string {
 	t.swlDialErr(err)
-	t.swlKind(swlKindOf(phase, err, got))
+	k := swlKindOf(phase, err, got)
+	t.swlKind(k)
+	return k
 }
 
 func (t *swlTally) swlKind(k string) {
@@ -530,6 +564,175 @@ func swlKindOf(phase string, err error, got int) string {
 		}
 	}
 	return "other:" + swlShort(phase+"_"+err.Error())
+}
+
+// ---- ACC98: the handler's set, the dialers' records and the cycle's accept ledger ----
+
+const swlSeenShards = 16
+
+type swlSeenShard struct {
+	mu sync.Mutex
+	m  map[string]struct{}
+}
+
+// swlSeen is the set of request paths the HANDLER received in one cycle. It is sharded by the dialer id (the number after "/d"; any other
+// path goes to shard 0) with one mutex per shard: each dialer has ONE dial in flight, so a shard's lock is taken by the handler goroutine of
+// that one request and by that one dialer (its has() after an OK response) and by nobody else: there is no contention, and the critical
+// section is one map operation on a short string. The handler allocates nothing for a path already present; a new path costs one string
+// copy (strings.Clone: the stream's Path is never retained) and one map insert, about 1000 to 2500 of them per cycle. A nil *swlSeen
+// records nothing (the handler of the unit tests).
+type swlSeen struct{ sh [swlSeenShards]swlSeenShard }
+
+func swlSeenIdx(path string) int {
+	if len(path) < 3 || path[0] != '/' || path[1] != 'd' {
+		return 0
+	}
+	n := 0
+	for i := 2; i < len(path) && path[i] >= '0' && path[i] <= '9'; i++ {
+		n = n*10 + int(path[i]-'0')
+		if n > 1<<20 {
+			break
+		}
+	}
+	return n % swlSeenShards
+}
+
+func (s *swlSeen) mark(path string) {
+	if s == nil {
+		return
+	}
+	sh := &s.sh[swlSeenIdx(path)]
+	sh.mu.Lock()
+	if sh.m == nil {
+		sh.m = make(map[string]struct{}, 512)
+	}
+	if _, ok := sh.m[path]; !ok {
+		sh.m[strings.Clone(path)] = struct{}{}
+	}
+	sh.mu.Unlock()
+}
+
+func (s *swlSeen) has(path string) bool {
+	if s == nil {
+		return false
+	}
+	sh := &s.sh[swlSeenIdx(path)]
+	sh.mu.Lock()
+	_, ok := sh.m[path]
+	sh.mu.Unlock()
+	return ok
+}
+
+// total is the number of DISTINCT paths the handler received.
+func (s *swlSeen) total() int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for i := range s.sh {
+		s.sh[i].mu.Lock()
+		n += len(s.sh[i].m)
+		s.sh[i].mu.Unlock()
+	}
+	return n
+}
+
+// swlFail is one failed dial as the client saw it: phase connect, write or read; kind as swlKindOf names it (or "mismatch"); got the bytes of
+// the response consumed; wrote false for a failed connect (no request written, so no path was ever sent).
+type swlFail struct {
+	id, seq           int
+	path, phase, kind string
+	got               int
+	wrote             bool
+}
+
+// swlDialRec is ONE dialer's own record (no lock: its goroutine writes it, the cycle reads it after wg.Wait).
+type swlDialRec struct {
+	fails     []swlFail
+	connectOK int64 // dials whose connect call succeeded
+	okUnseen  int64 // OK dials whose path the handler's set did not hold at the moment of the response (must be 0)
+}
+
+func (r *swlDialRec) fail(id, seq int, path, phase, kind string, got int, wrote bool) {
+	r.fails = append(r.fails, swlFail{id: id, seq: seq, path: path, phase: phase, kind: kind, got: got, wrote: wrote})
+}
+
+// swlAcc is what a cycle prints about the stage of its failed dials (see swlAccText).
+type swlAcc struct {
+	failSeen, failUnseen, failNoreq int
+	connectOK, accBase, accDelta    int64
+	okUnseen                        int64
+	seenTotal                       int
+	failGot                         int
+	detail                          []string // at most swlAccDetailMax entries
+	trunc                           int
+}
+
+const swlAccDetailMax = 40
+
+// swlAccFinish classifies every failed dial of the cycle against the handler's set: a failed dial that wrote a request is seen when the set
+// holds its path and unseen when not; a failed connect wrote nothing (noreq). The caller sets accBase and accDelta.
+func swlAccFinish(recs []*swlDialRec, seen *swlSeen) swlAcc {
+	var a swlAcc
+	var all []swlFail
+	for _, r := range recs {
+		a.connectOK += r.connectOK
+		a.okUnseen += r.okUnseen
+		all = append(all, r.fails...)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].id != all[j].id {
+			return all[i].id < all[j].id
+		}
+		return all[i].seq < all[j].seq
+	})
+	for _, f := range all {
+		label := "noreq"
+		switch {
+		case !f.wrote:
+			a.failNoreq++
+		case seen.has(f.path):
+			a.failSeen++
+			label = "seen"
+		default:
+			a.failUnseen++
+			label = "unseen"
+		}
+		if f.got > 0 {
+			a.failGot++
+		}
+		if len(a.detail) < swlAccDetailMax {
+			a.detail = append(a.detail, f.path+":"+f.phase+":"+f.kind+":"+label)
+		} else {
+			a.trunc++
+		}
+	}
+	a.seenTotal = seen.total()
+	return a
+}
+
+// swlAccText is the cycle line's new tail, scalar fields first and fail_detail last (always present: "none" when no dial failed):
+//
+//	fail_seen     failed dials that wrote a request and whose path the handler's set holds (the handler ran: a request lost on an engine-owned connection)
+//	fail_unseen   failed dials that wrote a request and whose path the set does not hold
+//	fail_noreq    failed connects (no request written)
+//	connect_ok    dials whose connect call succeeded
+//	acc_base      the adaptive engine's Metrics().AcceptCount when the dialers started (it sums both sub-engines, adaptive/engine.go:1663; cumulative
+//	              per engine, and every cycle builds a fresh engine, so it is 0 in a cycle whose engine accepted nothing before the dialers)
+//	acc_delta     AcceptCount after the settle minus acc_base
+//	acc_gap       connect_ok - acc_delta: connections the client completed that no engine counted as accepted
+//	ok_unseen     OK dials whose path the handler's set did not hold when the response came (must be 0)
+//	seen_total    distinct paths the handler received (must equal ok + fail_seen)
+//	fail_got      failed dials that had consumed at least one response byte
+//	fail_detail_trunc  failed dials beyond the first 40 (sorted by dialer id, sequence)
+//	fail_detail   path:phase:kind:seen|unseen|noreq,... (the kind may itself contain a colon, other:eof_partial)
+func swlAccText(a swlAcc) string {
+	d := "none"
+	if len(a.detail) > 0 {
+		d = strings.Join(a.detail, ",")
+	}
+	return fmt.Sprintf("fail_seen=%d fail_unseen=%d fail_noreq=%d connect_ok=%d acc_base=%d acc_delta=%d acc_gap=%d ok_unseen=%d seen_total=%d fail_got=%d fail_detail_trunc=%d fail_detail=%s",
+		a.failSeen, a.failUnseen, a.failNoreq, a.connectOK, a.accBase, a.accDelta, a.connectOK-a.accDelta, a.okUnseen, a.seenTotal, a.failGot, a.trunc, d)
 }
 
 var swlSrcSeq atomic.Int64
@@ -647,6 +850,7 @@ type swlResult struct {
 	cwPre, cwPost         int    // members of the capweight group of the cycle's address before the switch / after the post phase (0: not registered)
 	loopsPre, loopsPost   int    // Workers of the active sub-engine's own metrics before the switch / after the post phase: the loops it started
 	knet                  string // the host's TCP counter deltas over the cycle (swlKnetText)
+	acc                   swlAcc // ACC98: the stage evidence of the cycle's failed dials and the accept ledger (zero on a cycle that returned before its dialers started)
 }
 
 // swlRunCycle runs one cycle of v and returns what it saw. It does not touch t's pass/fail state.
@@ -664,9 +868,10 @@ func swlRunCycle(t *testing.T, p swlParams, v swlVariant, n int, spinOff bool) s
 	// "on" and "na" leave the field false: the engine's own default (weighted on a host whose loops' CPUs differ in capacity).
 	cfg.DisableCapacityWeighting = v.cw == "off"
 	res.cw = v.cw
-	var h stream.Handler = swlHandler{}
+	seen := &swlSeen{}
+	var h stream.Handler = swlHandler{seen: seen}
 	if v.handler == "async" {
-		h = swlAsyncHandler{}
+		h = swlAsyncHandler{swlHandler{seen: seen}}
 	}
 	e, err := New(cfg, h, nil)
 	if err != nil {
@@ -708,6 +913,8 @@ func swlRunCycle(t *testing.T, p swlParams, v swlVariant, n int, spinOff bool) s
 	// The host's TCP counters, read just before the clients start (after the rev pre-step and its linger) and again after the post
 	// phase: the deltas are the host's own (the clients are loopback), noise from other processes included; the control cycles show it.
 	k0 := swlReadKnet()
+	accBase := int64(e.Metrics().AcceptCount) // ACC98: read where the dialers are about to start (after the rev pre-step and its linger)
+	var recs []*swlDialRec
 	var registeredPre bool
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -716,11 +923,13 @@ func swlRunCycle(t *testing.T, p swlParams, v swlVariant, n int, spinOff bool) s
 	if v.client == "dial" {
 		src := swlSource()
 		for i := 0; i < p.dialers; i++ {
+			rec := &swlDialRec{}
+			recs = append(recs, rec)
 			wg.Add(1)
-			go func(i int) {
+			go func(i int, rec *swlDialRec) {
 				defer wg.Done()
-				swlDialer(addr, src, i, p.dialPause, p.strand, stop, tally)
-			}(i)
+				swlDialer(addr, src, i, p.dialPause, p.strand, stop, tally, seen, rec)
+			}(i, rec)
 		}
 		res.n = 0
 	} else {
@@ -820,6 +1029,14 @@ func swlRunCycle(t *testing.T, p swlParams, v swlVariant, n int, spinOff bool) s
 	wg.Wait()
 	time.Sleep(300 * time.Millisecond)
 	after := swlLedgerOf(e)
+	// ACC98: the settle (p.accSettle, at least the 300 ms above, the server STILL RUNNING: stopSrv is deferred), then the lookup of every failed
+	// dial's path in the handler's set and the AcceptCount read. Every dial had finished (wg.Wait), so no request is in flight on the client side.
+	if extra := p.accSettle - 300*time.Millisecond; extra > 0 {
+		time.Sleep(extra)
+	}
+	res.acc = swlAccFinish(recs, seen)
+	res.acc.accBase = accBase
+	res.acc.accDelta = int64(e.Metrics().AcceptCount) - accBase
 	res.led = after.minus(before)
 	res.migrated = int64(res.led.adopted)
 	if switching && res.status == "OK" && res.led.switches != 1 {
@@ -848,14 +1065,14 @@ func swlLine(v swlVariant, p swlParams, k int, r swlResult) string {
 		"placed_pre=%d placed_other_pre=%d src_left=%d dst_conns=%d active_after=%s switches=%d detached=%d stale_xplant=%d stale_closed=%d stale_unattr=%d "+
 		"handoff_inflight=%d reaps=%d reap_miss=%d held=%d rescued=%d double_claim=%d t_stranded=%d slot_occ=%d refused=%d drain_stopped=%d adopt_refused=%d "+
 		"engine_errs=%d promoted=%d warns=%d warn_first=%s elapsed_ms=%d "+
-		"cw=%s capweight=%s cw_members_pre=%d cw_members_post=%d loops_pre=%d loops_post=%d dial_kinds=%s knet=%s",
+		"cw=%s capweight=%s cw_members_pre=%d cw_members_post=%d loops_pre=%d loops_post=%d dial_kinds=%s knet=%s %s",
 		v.dir, v.handler, v.client, depth, r.n, k, r.migrated, ty.sent.Load(), ty.ok.Load(), ty.stranded.Load(), ty.eof.Load()+ty.rst.Load(), ty.timeoutPartial.Load(),
 		ty.dialfail(), r.msSwitch,
 		v.tp, r.status, ty.eof.Load(), ty.rst.Load(), ty.mismatch.Load(), ty.lostreq.Load(), ty.initfail.Load(), ty.dials.Load(), ty.dialRefused.Load(), ty.dialReset.Load(), ty.dialTimeout.Load(), ty.dialMismatch.Load(),
 		r.placedPre, r.placedPost, r.srcLeft, r.dstConns, strings.ReplaceAll(r.activeAfter, " ", "_"), r.switchesSeen, r.led.detached, r.led.staleXplant, r.led.staleClosed, r.led.staleUnattr,
 		r.led.inflight, r.led.reaps, r.led.reapMiss, r.led.held, r.led.rescued, r.led.doubleClaim, r.led.stranded, r.led.slotOcc, r.led.refused, r.led.drainStopped, r.led.adoptRefused,
 		r.led.errs, r.led.promoted, r.warns, warn, r.elapsedMs,
-		r.cw, r.capObs, r.cwPre, r.cwPost, r.loopsPre, r.loopsPost, ty.swlKindsText(), r.knet)
+		r.cw, r.capObs, r.cwPre, r.cwPost, r.loopsPre, r.loopsPost, ty.swlKindsText(), r.knet, swlAccText(r.acc))
 }
 
 // swlVariants builds the variant sets in the declared order: for each direction, handler and client, the
@@ -926,12 +1143,13 @@ func TestSwitchLossSWL(t *testing.T) {
 		total += plan[v]
 	}
 	t.Logf("swloss ENV plan=%s arch=%s kernel=%s io_uring_tier=%v io_uring_viable=%v gomaxprocs=%d numcpu=%d cycles=%d off_cycles=%d ctl_cycles=%d force=%v dirs=%s handlers=%s clients=%s off_clients=%s ns=%v depth=%d think_us=%d pre_ms=%d post_ms=%d strand_ms=%d dialers=%d dial_pause_ms=%d block=%d box_min=%d linger_ms=%d memlock_cur=%d sets=%d cycles_planned=%d go=%s "+
-		"tcp_migrate_req=%s cap=%s loops_plan=%d host_differ=%v cw_arms=%s knet_names=%s",
+		"tcp_migrate_req=%s cap=%s loops_plan=%d host_differ=%v cw_arms=%s knet_names=%s acc_settle_ms=%d acc_fields=%s",
 		planName, runtime.GOARCH, strings.TrimSpace(swlReadFile("/proc/sys/kernel/osrelease")), prof.IOUringTier, ioViable, runtime.GOMAXPROCS(0), runtime.NumCPU(),
 		p.cycles, p.offCycles, p.ctlCycles, p.force, strings.Join(p.dirs, ","), strings.Join(p.handlers, ","), strings.Join(p.clients, ","), strings.Join(p.offClients, ","),
 		p.ns, p.depth, p.think.Microseconds(), p.pre.Milliseconds(), p.post.Milliseconds(), p.strand.Milliseconds(), p.dialers, p.dialPause.Milliseconds(), p.block, int(p.box.Minutes()),
 		p.linger.Milliseconds(), ru.Cur, len(vs), total, runtime.Version(),
-		swlTCPMigrateReq(), swlCapName(swlHostPlan().Capacity), len(swlHostPlan().CPUs), swlHostDiffer(), strings.Join(p.cw, ","), strings.Join(swlKnetPresent(), ","))
+		swlTCPMigrateReq(), swlCapName(swlHostPlan().Capacity), len(swlHostPlan().CPUs), swlHostDiffer(), strings.Join(p.cw, ","), strings.Join(swlKnetPresent(), ","),
+		p.accSettle.Milliseconds(), "fail_seen,fail_unseen,fail_noreq,connect_ok,acc_base,acc_delta,acc_gap,ok_unseen,seen_total,fail_got,fail_detail_trunc,fail_detail")
 	if !ioViable {
 		t.Logf("swloss SKIP io_uring not viable")
 	}
@@ -1224,8 +1442,10 @@ func TestSwitchLossSWLKinds(t *testing.T) {
 	if k := dial("read", func(c net.Conn, _ <-chan struct{}) {
 		_ = c.(*net.TCPConn).SetLinger(0)
 		_ = c.Close()
-	}); k != "read_rst" {
-		t.Errorf("accept then close with SO_LINGER 0: kind %s, want read_rst", k)
+	}); k != "read_rst" && k != "connect_rst" {
+		// ACC98: the client's connect call can itself return ECONNRESET when the server accepts and resets before it returns (seen in the second
+		// Docker run of the ACC98 lane, 21 Dec 2026): the same connection, filed under the connect phase. The diag98 file expected read_rst only.
+		t.Errorf("accept then close with SO_LINGER 0: kind %s, want read_rst (or connect_rst when the reset wins the race with connect's return)", k)
 	}
 	if k := dial("read", func(c net.Conn, release <-chan struct{}) { <-release; _ = c.Close() }); k != "read_timeout" {
 		t.Errorf("silent peer: kind %s, want read_timeout", k)
@@ -1288,4 +1508,158 @@ func TestSwitchLossSWLKinds(t *testing.T) {
 	if got := swlKnetText(k0, k0); got != "none" {
 		t.Errorf("swlKnetText unchanged=%q", got)
 	}
+}
+
+// swlAccServer is a plain TCP server for TestSwitchLossSWLAcc, with the handler's recording (seen) and an accept counter (accepted):
+//
+//	ok             answers every request with its path as the body (the engine's handler)
+//	rst_after_read reads the request line, records the path, then closes with SO_LINGER 0 (the client gets a reset after the handler "ran")
+//	rst_no_read    accepts and closes at once with SO_LINGER 0 without reading (the handler never runs)
+func swlAccServer(t *testing.T, mode string) (addr string, stop func(), seen *swlSeen, accepted *atomic.Int64) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, accepted = &swlSeen{}, &atomic.Int64{}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			accepted.Add(1)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { _ = c.Close() }()
+				if mode == "rst_no_read" {
+					_ = c.(*net.TCPConn).SetLinger(0)
+					return
+				}
+				br := bufio.NewReader(c)
+				_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+				line, rerr := br.ReadString('\n')
+				if rerr != nil {
+					return
+				}
+				f := strings.Fields(line)
+				if len(f) < 2 {
+					return
+				}
+				seen.mark(f[1])
+				if mode == "rst_after_read" {
+					_ = c.(*net.TCPConn).SetLinger(0)
+					return
+				}
+				for { // the headers, up to the empty line
+					h, herr := br.ReadString('\n')
+					if herr != nil || h == "\r\n" {
+						break
+					}
+				}
+				body := f[1]
+				_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body))
+			}()
+		}
+	}()
+	return ln.Addr().String(), func() { _ = ln.Close(); wg.Wait() }, seen, accepted
+}
+
+// TestSwitchLossSWLAcc checks the ACC98 machinery without io_uring: the handler's set (a nil set, the shard rule, a key that must not follow a
+// reused buffer), the classification and the text of the failed dials (colon in a kind, the 40-entry cut), and the real dialer against three real
+// servers: a good one (every connect accepted, every OK dial seen, no failure), one that resets AFTER reading the request (every failed dial seen)
+// and one that resets WITHOUT reading it (every failed dial unseen). Runs only when asked (the lane's queue runs ^TestSwitchLossSWL$ only).
+func TestSwitchLossSWLAcc(t *testing.T) {
+	var nilSeen *swlSeen
+	nilSeen.mark("/d0-1")
+	if nilSeen.has("/d0-1") || nilSeen.total() != 0 {
+		t.Errorf("a nil swlSeen holds a path")
+	}
+	for path, want := range map[string]int{"/d0-1": 0, "/d17-5": 1, "/d33-2": 1, "/c4-2": 0, "/d": 0, "/dx-1": 0, "/d15-1": 15, "": 0} {
+		if got := swlSeenIdx(path); got != want {
+			t.Errorf("swlSeenIdx(%q)=%d, want %d", path, got, want)
+		}
+	}
+	buf := []byte("/d3-7")
+	set := &swlSeen{}
+	set.mark(unsafe.String(&buf[0], len(buf)))
+	buf[4] = '9'
+	set.mark("/d3-7")
+	if !set.has("/d3-7") || set.has("/d3-9") || set.total() != 1 {
+		t.Errorf("the set follows a reused buffer or double-counts: has(/d3-7)=%v has(/d3-9)=%v total=%d", set.has("/d3-7"), set.has("/d3-9"), set.total())
+	}
+
+	// classification and text
+	seen := &swlSeen{}
+	seen.mark("/d0-3")
+	seen.mark("/d2-1") // an OK dial
+	recs := []*swlDialRec{{connectOK: 5, okUnseen: 0}, {connectOK: 2, okUnseen: 1}, {}}
+	recs[1].fail(1, 1, "/d1-1", "write", "write_rst", 0, true)
+	recs[0].fail(0, 3, "/d0-3", "read", "other:eof_partial", 12, true)
+	recs[0].fail(0, 2, "/d0-2", "read", "read_rst", 0, true)
+	recs[0].fail(0, 1, "/d0-1", "connect", "connect_rst", 0, false)
+	a := swlAccFinish(recs, seen)
+	a.accBase, a.accDelta = 1, 4
+	want := "fail_seen=1 fail_unseen=2 fail_noreq=1 connect_ok=7 acc_base=1 acc_delta=4 acc_gap=3 ok_unseen=1 seen_total=2 fail_got=1 fail_detail_trunc=0 " +
+		"fail_detail=/d0-1:connect:connect_rst:noreq,/d0-2:read:read_rst:unseen,/d0-3:read:other:eof_partial:seen,/d1-1:write:write_rst:unseen"
+	if got := swlAccText(a); got != want {
+		t.Errorf("swlAccText=\n%s\nwant\n%s", got, want)
+	}
+	if got := swlAccText(swlAcc{}); got != "fail_seen=0 fail_unseen=0 fail_noreq=0 connect_ok=0 acc_base=0 acc_delta=0 acc_gap=0 ok_unseen=0 seen_total=0 fail_got=0 fail_detail_trunc=0 fail_detail=none" {
+		t.Errorf("the empty swlAccText=%q", got)
+	}
+	big := &swlDialRec{}
+	for i := 1; i <= 45; i++ {
+		big.fail(0, i, "/d0-"+strconv.Itoa(i), "connect", "connect_refused", 0, false)
+	}
+	ab := swlAccFinish([]*swlDialRec{big}, &swlSeen{})
+	if len(ab.detail) != 40 || ab.trunc != 5 || ab.failNoreq != 45 || !strings.Contains(swlAccText(ab), "fail_detail_trunc=5 ") {
+		t.Errorf("45 failed connects: detail %d trunc %d noreq %d", len(ab.detail), ab.trunc, ab.failNoreq)
+	}
+
+	// the real dialer against real servers
+	run := func(mode string) (*swlTally, swlAcc, int64) {
+		addr, stopSrv, srvSeen, accepted := swlAccServer(t, mode)
+		tl := &swlTally{}
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		var rs []*swlDialRec
+		src := swlSource()
+		for i := 0; i < 3; i++ {
+			r := &swlDialRec{}
+			rs = append(rs, r)
+			wg.Add(1)
+			go func(i int, r *swlDialRec) {
+				defer wg.Done()
+				swlDialer(addr, src, i, time.Millisecond, 2*time.Second, stop, tl, srvSeen, r)
+			}(i, r)
+		}
+		time.Sleep(400 * time.Millisecond)
+		close(stop)
+		wg.Wait()
+		time.Sleep(100 * time.Millisecond)
+		stopSrv()
+		return tl, swlAccFinish(rs, srvSeen), accepted.Load()
+	}
+	tl, acc, accepted := run("ok")
+	if tl.ok.Load() < 20 || tl.dialfail() != 0 || acc.failSeen+acc.failUnseen+acc.failNoreq != 0 || acc.okUnseen != 0 ||
+		acc.connectOK != accepted || acc.connectOK != tl.ok.Load() || int64(acc.seenTotal) != tl.ok.Load() {
+		t.Errorf("good server: ok=%d dialfail=%d acc=%+v accepted=%d", tl.ok.Load(), tl.dialfail(), acc, accepted)
+	}
+	tl, acc, accepted = run("rst_after_read")
+	if tl.dialfail() < 10 || tl.ok.Load() != 0 || acc.failSeen != int(tl.dialfail()) || acc.failUnseen != 0 || acc.failNoreq != 0 || acc.connectOK != accepted {
+		t.Errorf("reset after read: ok=%d dialfail=%d kinds=%s acc=%+v accepted=%d", tl.ok.Load(), tl.dialfail(), tl.swlKindsText(), acc, accepted)
+	}
+	tl, acc, accepted = run("rst_no_read")
+	// A failed CONNECT here is a connection the server accepted and reset before the client's connect call returned (connect_rst, seen in the first
+	// Docker run of this test): it counts as noreq and the server's accepted count is then ABOVE connect_ok. The declaration says what that does to the gap.
+	if tl.dialfail() < 10 || tl.ok.Load() != 0 || acc.failUnseen+acc.failNoreq != int(tl.dialfail()) || acc.failUnseen < 10 || acc.failSeen != 0 || acc.seenTotal != 0 ||
+		acc.connectOK != int64(acc.failUnseen) || accepted < acc.connectOK || accepted > acc.connectOK+int64(acc.failNoreq) {
+		t.Errorf("reset without reading: ok=%d dialfail=%d kinds=%s acc=%+v accepted=%d", tl.ok.Load(), tl.dialfail(), tl.swlKindsText(), acc, accepted)
+	}
+	t.Logf("acc unit test, reset without reading: %s", swlAccText(acc)[:min(400, len(swlAccText(acc)))])
 }
