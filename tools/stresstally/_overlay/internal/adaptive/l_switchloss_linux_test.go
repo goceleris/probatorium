@@ -2,6 +2,12 @@
 
 package adaptive
 
+// DIAG98 ADAPTATION (21 Dec 2026) of l_switchloss_linux_test-v3.go (sha256 975fe930...), the accept-side diagnostic lane: the plan
+// "diag98" (dial client only, async handler, capweight on and off arms), the capweight knob (resource.Config.DisableCapacityWeighting,
+// the field the adaptive engine itself sets for a caller's ReusePort), the dial failure kinds, the host's TCP counters around a cycle
+// and the ENV facts. Every cycle-line field of the original stays, in its order; the new fields are at the END of the line. Every
+// difference is in the diff file of the lane.
+
 // SWITCHLOSS lane (20 Dec 2026): does a LIVE engine switch strand or fail requests, per migrated
 // connection, by direction. An overlay test for the cluster lane (and runnable in Docker, where only the
 // no-switch control cycles run: Docker Desktop has no io_uring).
@@ -39,6 +45,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,8 +56,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/goceleris/celeris/internal/capweight"
 	"github.com/goceleris/celeris/internal/deferlinger"
 	"github.com/goceleris/celeris/internal/engine"
+	"github.com/goceleris/celeris/internal/platform"
 	"github.com/goceleris/celeris/internal/probe"
 	"github.com/goceleris/celeris/internal/protocol/h2/stream"
 	"github.com/goceleris/celeris/internal/resource"
@@ -102,6 +111,7 @@ type swlParams struct {
 	box        time.Duration // no new block starts after this much time (0: no box)
 	linger     time.Duration // wait after the rev pre-step switch before the clients connect
 	force      bool          // CELERIS_SWLOSS_FORCE=1: run fwd and rev cycles although io_uring is not viable (their line is then NOTSWITCHED)
+	cw         []string      // CELERIS_SWLOSS_CW: the capweight arms, "on" and/or "off" ("na": the engine's own default, no knob; the default)
 }
 
 func swlEnvInt(name string, def int) int {
@@ -134,6 +144,15 @@ var swlPlans = map[string][][2]string{
 	"smoke": {{"CELERIS_SWLOSS_DIRS", "fwd,rev,none"}, {"CELERIS_SWLOSS_CYCLES", "5"}, {"CELERIS_SWLOSS_OFF_CYCLES", "5"}, {"CELERIS_SWLOSS_CTL_CYCLES", "5"}},
 	"run1":  {{"CELERIS_SWLOSS_DIRS", "fwd,none"}, {"CELERIS_SWLOSS_OFF_CYCLES", "100"}, {"CELERIS_SWLOSS_BOX_MIN", "200"}},
 	"run2":  {{"CELERIS_SWLOSS_DIRS", "rev,none"}, {"CELERIS_SWLOSS_OFF_CYCLES", "60"}, {"CELERIS_SWLOSS_CTL_CYCLES", "100"}, {"CELERIS_SWLOSS_BOX_MIN", "270"}},
+	// diag98 (the accept-side diagnostic lane): forward, reverse and no-switch control, the dial client only, the async handler only,
+	// capweight on and off arms; 150 cycles per switch set and 60 per control set: 4 x 150 + 2 x 60 = 720 cycles (about 58 minutes),
+	// the box stops new blocks after 70 minutes (the planned run is 58 minutes, the job with its build stays under 80).
+	"diag98": {{"CELERIS_SWLOSS_DIRS", "fwd,rev,none"}, {"CELERIS_SWLOSS_CLIENTS", "dial"}, {"CELERIS_SWLOSS_HANDLERS", "async"}, {"CELERIS_SWLOSS_CW", "on,off"},
+		{"CELERIS_SWLOSS_CYCLES", "150"}, {"CELERIS_SWLOSS_OFF_CYCLES", "0"}, {"CELERIS_SWLOSS_CTL_CYCLES", "60"}, {"CELERIS_SWLOSS_BOX_MIN", "70"}},
+	// diag98smoke: the same sets, 5 cycles each (30 cycles, about 2.5 minutes), to prove on the host that the switches land, the arms are
+	// what they say and the new fields print.
+	"diag98smoke": {{"CELERIS_SWLOSS_DIRS", "fwd,rev,none"}, {"CELERIS_SWLOSS_CLIENTS", "dial"}, {"CELERIS_SWLOSS_HANDLERS", "async"}, {"CELERIS_SWLOSS_CW", "on,off"},
+		{"CELERIS_SWLOSS_CYCLES", "5"}, {"CELERIS_SWLOSS_OFF_CYCLES", "0"}, {"CELERIS_SWLOSS_CTL_CYCLES", "5"}},
 }
 
 // swlApplyPlan sets the variables of the named plan that the environment does not already set (t.Setenv puts
@@ -176,6 +195,7 @@ func swlParamsFromEnv() swlParams {
 		box:        time.Duration(swlEnvInt("CELERIS_SWLOSS_BOX_MIN", 0)) * time.Minute,
 		force:      os.Getenv("CELERIS_SWLOSS_FORCE") == "1",
 		linger:     deferlinger.Linger() + time.Duration(swlEnvInt("CELERIS_SWLOSS_LINGER_EXTRA_MS", 800))*time.Millisecond,
+		cw:         swlEnvList("CELERIS_SWLOSS_CW", "na"),
 	}
 	for _, f := range swlEnvList("CELERIS_SWLOSS_NS", "64,256") {
 		if n, err := strconv.Atoi(f); err == nil && n > 0 {
@@ -197,6 +217,7 @@ type swlVariant struct {
 	handler string // sync, async
 	client  string // b2b, pipe, dial
 	tp      string // on, off, na (dir none)
+	cw      string // the capweight arm: on, off, na (no knob)
 }
 
 func (v swlVariant) depth(p swlParams) int {
@@ -221,6 +242,8 @@ type swlTally struct {
 	dialRefused, dialReset    atomic.Int64
 	dialTimeout, dialMismatch atomic.Int64
 	connsUp                   atomic.Int64
+	kmu                       sync.Mutex
+	kinds                     map[string]int64 // dial failures by kind (swlKindOf)
 }
 
 func (t *swlTally) dialfail() int64 {
@@ -366,13 +389,13 @@ func swlDialer(addr string, src net.IP, id int, pause, strand time.Duration, sto
 		t.sent.Add(1)
 		c, err := d.Dial("tcp", addr)
 		if err != nil {
-			t.swlDialErr(err)
+			t.swlDialFail("connect", err, 0)
 			time.Sleep(pause)
 			continue
 		}
 		_ = c.SetWriteDeadline(time.Now().Add(strand))
 		if _, werr := c.Write([]byte("GET " + path + " HTTP/1.1\r\nHost: x\r\n\r\n")); werr != nil {
-			t.swlDialErr(werr)
+			t.swlDialFail("write", werr, 0)
 			_ = c.Close()
 			time.Sleep(pause)
 			continue
@@ -382,9 +405,10 @@ func swlDialer(addr string, src net.IP, id int, pause, strand time.Duration, sto
 		_ = c.Close()
 		switch {
 		case rerr != nil:
-			t.swlDialErr(rerr)
+			t.swlDialFail("read", rerr, got)
 		case body != path:
 			t.dialMismatch.Add(1)
+			t.swlKind("mismatch")
 		default:
 			t.ok.Add(1)
 		}
@@ -402,6 +426,110 @@ func (t *swlTally) swlDialErr(err error) {
 	default:
 		t.dialReset.Add(1)
 	}
+}
+
+// swlDialFail files a failed dial under the original counters (swlDialErr, unchanged) and under its KIND (swlKindOf).
+func (t *swlTally) swlDialFail(phase string, err error, got int) {
+	t.swlDialErr(err)
+	t.swlKind(swlKindOf(phase, err, got))
+}
+
+func (t *swlTally) swlKind(k string) {
+	t.kmu.Lock()
+	if t.kinds == nil {
+		t.kinds = map[string]int64{}
+	}
+	t.kinds[k]++
+	t.kmu.Unlock()
+}
+
+// swlKindsText is the cycle line's dial_kinds value: kind:count pairs by name, "none" when no dial failed.
+func (t *swlTally) swlKindsText() string {
+	t.kmu.Lock()
+	defer t.kmu.Unlock()
+	if len(t.kinds) == 0 {
+		return "none"
+	}
+	names := make([]string, 0, len(t.kinds))
+	for k := range t.kinds {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	parts := make([]string, len(names))
+	for i, k := range names {
+		parts[i] = k + ":" + strconv.FormatInt(t.kinds[k], 10)
+	}
+	return strings.Join(parts, ",")
+}
+
+// swlShort turns an error text into at most 24 characters of [a-z0-9_] for the "other:" kind.
+func swlShort(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			if b.Len() > 0 && !strings.HasSuffix(b.String(), "_") {
+				b.WriteByte('_')
+			}
+		}
+		if b.Len() >= 24 {
+			break
+		}
+	}
+	out := strings.TrimRight(b.String(), "_")
+	if out == "" {
+		return "unknown"
+	}
+	if len(out) > 24 {
+		out = out[:24]
+	}
+	return out
+}
+
+// swlKindOf names what a failed dial was, by the phase it failed in (connect, write, read) and the error:
+// connect_rst, connect_refused, connect_timeout, write_rst, read_rst, read_eof (EOF before any response byte),
+// read_timeout, else other:<errno name or short text>.
+func swlKindOf(phase string, err error, got int) string {
+	var ne net.Error
+	timeout := errors.As(err, &ne) && ne.Timeout()
+	switch phase {
+	case "connect":
+		switch {
+		case errors.Is(err, syscall.ECONNREFUSED):
+			return "connect_refused"
+		case timeout:
+			return "connect_timeout"
+		case errors.Is(err, syscall.ECONNRESET):
+			return "connect_rst"
+		}
+	case "write":
+		switch {
+		case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+			return "write_rst"
+		case timeout:
+			return "other:write_timeout"
+		}
+	case "read":
+		switch {
+		case timeout:
+			return "read_timeout"
+		case errors.Is(err, syscall.ECONNRESET):
+			return "read_rst"
+		case errors.Is(err, io.EOF) && got == 0:
+			return "read_eof"
+		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+			return "other:eof_partial"
+		}
+	}
+	var en syscall.Errno
+	if errors.As(err, &en) {
+		if n := unix.ErrnoName(en); n != "" {
+			return "other:" + swlShort(phase+"_"+n)
+		}
+	}
+	return "other:" + swlShort(phase+"_"+err.Error())
 }
 
 var swlSrcSeq atomic.Int64
@@ -514,17 +642,28 @@ type swlResult struct {
 	elapsedMs             int64
 	wantSwitchedTo        string
 	switchesSeen          uint64
+	cw                    string // the arm: on, off, na
+	capObs                string // what the capweight model showed: on, off, absent, unexpected_on, unexpected_absent
+	cwPre, cwPost         int    // members of the capweight group of the cycle's address before the switch / after the post phase (0: not registered)
+	loopsPre, loopsPost   int    // Workers of the active sub-engine's own metrics before the switch / after the post phase: the loops it started
+	knet                  string // the host's TCP counter deltas over the cycle (swlKnetText)
 }
 
 // swlRunCycle runs one cycle of v and returns what it saw. It does not touch t's pass/fail state.
 func swlRunCycle(t *testing.T, p swlParams, v swlVariant, n int, spinOff bool) swlResult {
 	t0 := time.Now()
-	res := swlResult{status: "OK", n: n, tally: &swlTally{}, activeAfter: "na"}
+	res := swlResult{status: "OK", n: n, tally: &swlTally{}, activeAfter: "na", capObs: "na", knet: "na"}
 	wc := &swlWarnCounter{}
 	cfg := resource.Config{
 		Addr: "127.0.0.1:0", Protocol: engine.HTTP1, AsyncHandlers: v.handler == "async",
 		Logger: slog.New(slog.NewTextHandler(wc, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	}
+	// The capweight knob: the arm "off" is resource.Config.DisableCapacityWeighting, the field the adaptive engine sets itself
+	// for a caller's ReusePort. New copies it to both sub-engines' configs, whose Listen passes CapacityWeighted() (false then)
+	// to capweight.Register, which returns nil: no group, so capweight.Listen and capweight.Leave are one atomic load. The arm
+	// "on" and "na" leave the field false: the engine's own default (weighted on a host whose loops' CPUs differ in capacity).
+	cfg.DisableCapacityWeighting = v.cw == "off"
+	res.cw = v.cw
 	var h stream.Handler = swlHandler{}
 	if v.handler == "async" {
 		h = swlAsyncHandler{}
@@ -566,6 +705,10 @@ func swlRunCycle(t *testing.T, p swlParams, v swlVariant, n int, spinOff bool) s
 		time.Sleep(p.linger)
 	}
 
+	// The host's TCP counters, read just before the clients start (after the rev pre-step and its linger) and again after the post
+	// phase: the deltas are the host's own (the clients are loopback), noise from other processes included; the control cycles show it.
+	k0 := swlReadKnet()
+	var registeredPre bool
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	var up sync.WaitGroup
@@ -606,6 +749,9 @@ func swlRunCycle(t *testing.T, p swlParams, v swlVariant, n int, spinOff bool) s
 		res.placedPost = swlConns(sec)
 	}
 	before := swlLedgerOf(e)
+	registeredPre, res.cwPre = swlCapGroup(e, addr)
+	res.loopsPre = swlWorkers(e)
+	res.capObs = swlCapStatus(v.cw, registeredPre, swlHostDiffer())
 
 	if switching {
 		want := engine.IOUring
@@ -662,6 +808,13 @@ func swlRunCycle(t *testing.T, p swlParams, v swlVariant, n int, spinOff bool) s
 		res.srcLeft, res.dstConns = swlConns(prim), swlConns(sec)
 	}
 	res.activeAfter = e.ActiveEngine().Type().String()
+	_, res.cwPost = swlCapGroup(e, addr)
+	res.loopsPost = swlWorkers(e)
+	if k1 := swlReadKnet(); k0 != nil && k1 != nil {
+		res.knet = swlKnetText(k0, k1)
+	} else {
+		res.knet = "na"
+	}
 
 	close(stop)
 	wg.Wait()
@@ -694,13 +847,15 @@ func swlLine(v swlVariant, p swlParams, k int, r swlResult) string {
 		"tp=%s status=%s eof=%d rst=%d mismatch=%d lostreq=%d initfail=%d dials=%d dial_refused=%d dial_reset=%d dial_timeout=%d dial_mismatch=%d "+
 		"placed_pre=%d placed_other_pre=%d src_left=%d dst_conns=%d active_after=%s switches=%d detached=%d stale_xplant=%d stale_closed=%d stale_unattr=%d "+
 		"handoff_inflight=%d reaps=%d reap_miss=%d held=%d rescued=%d double_claim=%d t_stranded=%d slot_occ=%d refused=%d drain_stopped=%d adopt_refused=%d "+
-		"engine_errs=%d promoted=%d warns=%d warn_first=%s elapsed_ms=%d",
+		"engine_errs=%d promoted=%d warns=%d warn_first=%s elapsed_ms=%d "+
+		"cw=%s capweight=%s cw_members_pre=%d cw_members_post=%d loops_pre=%d loops_post=%d dial_kinds=%s knet=%s",
 		v.dir, v.handler, v.client, depth, r.n, k, r.migrated, ty.sent.Load(), ty.ok.Load(), ty.stranded.Load(), ty.eof.Load()+ty.rst.Load(), ty.timeoutPartial.Load(),
 		ty.dialfail(), r.msSwitch,
 		v.tp, r.status, ty.eof.Load(), ty.rst.Load(), ty.mismatch.Load(), ty.lostreq.Load(), ty.initfail.Load(), ty.dials.Load(), ty.dialRefused.Load(), ty.dialReset.Load(), ty.dialTimeout.Load(), ty.dialMismatch.Load(),
 		r.placedPre, r.placedPost, r.srcLeft, r.dstConns, strings.ReplaceAll(r.activeAfter, " ", "_"), r.switchesSeen, r.led.detached, r.led.staleXplant, r.led.staleClosed, r.led.staleUnattr,
 		r.led.inflight, r.led.reaps, r.led.reapMiss, r.led.held, r.led.rescued, r.led.doubleClaim, r.led.stranded, r.led.slotOcc, r.led.refused, r.led.drainStopped, r.led.adoptRefused,
-		r.led.errs, r.led.promoted, r.warns, warn, r.elapsedMs)
+		r.led.errs, r.led.promoted, r.warns, warn, r.elapsedMs,
+		r.cw, r.capObs, r.cwPre, r.cwPost, r.loopsPre, r.loopsPost, ty.swlKindsText(), r.knet)
 }
 
 // swlVariants builds the variant sets in the declared order: for each direction, handler and client, the
@@ -721,23 +876,25 @@ func swlVariants(p swlParams, ioViable bool) (vs []swlVariant, plan map[swlVaria
 		}
 		for _, hd := range p.handlers {
 			for _, cl := range p.clients {
-				switch d {
-				case "none":
-					v := swlVariant{dir: d, handler: hd, client: cl, tp: "na"}
-					if p.ctlCycles > 0 {
-						vs = append(vs, v)
-						plan[v] = p.ctlCycles
-					}
-				default:
-					v := swlVariant{dir: d, handler: hd, client: cl, tp: "on"}
-					if p.cycles > 0 {
-						vs = append(vs, v)
-						plan[v] = p.cycles
-					}
-					if p.offCycles > 0 && has(p.offClients, cl) {
-						o := swlVariant{dir: d, handler: hd, client: cl, tp: "off"}
-						vs = append(vs, o)
-						plan[o] = p.offCycles
+				for _, cw := range p.cw {
+					switch d {
+					case "none":
+						v := swlVariant{dir: d, handler: hd, client: cl, tp: "na", cw: cw}
+						if p.ctlCycles > 0 {
+							vs = append(vs, v)
+							plan[v] = p.ctlCycles
+						}
+					default:
+						v := swlVariant{dir: d, handler: hd, client: cl, tp: "on", cw: cw}
+						if p.cycles > 0 {
+							vs = append(vs, v)
+							plan[v] = p.cycles
+						}
+						if p.offCycles > 0 && has(p.offClients, cl) {
+							o := swlVariant{dir: d, handler: hd, client: cl, tp: "off", cw: cw}
+							vs = append(vs, o)
+							plan[o] = p.offCycles
+						}
 					}
 				}
 			}
@@ -768,11 +925,13 @@ func TestSwitchLossSWL(t *testing.T) {
 	for _, v := range vs {
 		total += plan[v]
 	}
-	t.Logf("swloss ENV plan=%s arch=%s kernel=%s io_uring_tier=%v io_uring_viable=%v gomaxprocs=%d numcpu=%d cycles=%d off_cycles=%d ctl_cycles=%d force=%v dirs=%s handlers=%s clients=%s off_clients=%s ns=%v depth=%d think_us=%d pre_ms=%d post_ms=%d strand_ms=%d dialers=%d dial_pause_ms=%d block=%d box_min=%d linger_ms=%d memlock_cur=%d sets=%d cycles_planned=%d go=%s",
+	t.Logf("swloss ENV plan=%s arch=%s kernel=%s io_uring_tier=%v io_uring_viable=%v gomaxprocs=%d numcpu=%d cycles=%d off_cycles=%d ctl_cycles=%d force=%v dirs=%s handlers=%s clients=%s off_clients=%s ns=%v depth=%d think_us=%d pre_ms=%d post_ms=%d strand_ms=%d dialers=%d dial_pause_ms=%d block=%d box_min=%d linger_ms=%d memlock_cur=%d sets=%d cycles_planned=%d go=%s "+
+		"tcp_migrate_req=%s cap=%s loops_plan=%d host_differ=%v cw_arms=%s knet_names=%s",
 		planName, runtime.GOARCH, strings.TrimSpace(swlReadFile("/proc/sys/kernel/osrelease")), prof.IOUringTier, ioViable, runtime.GOMAXPROCS(0), runtime.NumCPU(),
 		p.cycles, p.offCycles, p.ctlCycles, p.force, strings.Join(p.dirs, ","), strings.Join(p.handlers, ","), strings.Join(p.clients, ","), strings.Join(p.offClients, ","),
 		p.ns, p.depth, p.think.Microseconds(), p.pre.Milliseconds(), p.post.Milliseconds(), p.strand.Milliseconds(), p.dialers, p.dialPause.Milliseconds(), p.block, int(p.box.Minutes()),
-		p.linger.Milliseconds(), ru.Cur, len(vs), total, runtime.Version())
+		p.linger.Milliseconds(), ru.Cur, len(vs), total, runtime.Version(),
+		swlTCPMigrateReq(), swlCapName(swlHostPlan().Capacity), len(swlHostPlan().CPUs), swlHostDiffer(), strings.Join(p.cw, ","), strings.Join(swlKnetPresent(), ","))
 	if !ioViable {
 		t.Logf("swloss SKIP io_uring not viable")
 	}
@@ -816,4 +975,317 @@ func TestSwitchLossSWL(t *testing.T) {
 	}
 	t.Logf("swloss SUMMARY sets=%d cycles_logged=%d cycles_planned=%d not_ok=%d sets_short=%d boxed=%v elapsed_s=%d",
 		len(vs), logged, total, notOK, short, boxed, int(time.Since(start).Seconds()))
+}
+
+// swlHostPlan is the CPU plan an engine of this process would get with the default worker count (the engines call
+// platform.PlanWorkerCPUsFor with the address as well; the rx-port rule it adds never raises the loop count and the loopback address
+// has no NIC vectors). Its length is the loop count; its Capacity says whether capweight can register (CapacityDiffer).
+var swlHostPlanOnce = sync.OnceValue(func() platform.CPUPlan {
+	workers := resource.Config{Protocol: engine.HTTP1}.WithDefaults().Resources.Resolve().Workers
+	return platform.PlanWorkerCPUsFor(workers, false, "")
+})
+
+func swlHostPlan() platform.CPUPlan { return swlHostPlanOnce() }
+
+// swlHostDiffer reports whether capweight registers on this host: loops on CPUs of different capacity (capweight.Register's own test).
+func swlHostDiffer() bool {
+	pl := swlHostPlan()
+	return pl.Capacity == platform.CapacityDiffer && len(pl.CPUs) >= 2 && len(pl.CPUs) <= capweight.MaxMembers
+}
+
+func swlCapName(c platform.CapacityState) string {
+	switch c {
+	case platform.CapacityAlike:
+		return "alike"
+	case platform.CapacityAbsent:
+		return "absent"
+	case platform.CapacityPartial:
+		return "partial"
+	case platform.CapacityDiffer:
+		return "differ"
+	}
+	return "notasked"
+}
+
+// swlWorkers is the number of loops the active sub-engine reports it started (EngineMetrics.Workers: epoll counts its loops,
+// io_uring its workers; io_uring can start fewer than the plan when the memlock limit cuts the plan).
+func swlWorkers(e *Engine) int {
+	if a := e.ActiveEngine(); a != nil {
+		return a.Metrics().Workers
+	}
+	return 0
+}
+
+// swlCapGroup reads the capweight model of the cycle's address (the key the engines register under is the adaptive engine's
+// resolved Config.Addr; the bound address is tried as well): whether it is registered and how many listen sockets it holds.
+func swlCapGroup(e *Engine, addr string) (registered bool, members int) {
+	for _, a := range []string{e.cfg.Addr, addr} {
+		if m, _, ok := capweight.Snapshot(a); ok {
+			return true, len(m)
+		}
+	}
+	return false, 0
+}
+
+// swlCapStatus is the line's capweight= value: what the model showed against what the arm asked.
+//
+//	on                  the arm is on (or na) and the group is registered: capweight is live
+//	off                 the arm is off and no group is registered
+//	absent              the arm is on (or na), no group, and this host's loops' CPUs do not differ (the engine registers nothing)
+//	unexpected_on       the arm is off and a group is registered: the knob did not work
+//	unexpected_absent   the arm is on (or na), the host differs and no group is registered
+func swlCapStatus(arm string, registered, hostDiffer bool) string {
+	switch {
+	case arm == "off" && registered:
+		return "unexpected_on"
+	case arm == "off":
+		return "off"
+	case registered:
+		return "on"
+	case hostDiffer:
+		return "unexpected_absent"
+	}
+	return "absent"
+}
+
+func swlTCPMigrateReq() string {
+	v := swlReadFile("/proc/sys/net/ipv4/tcp_migrate_req")
+	if v == "na" || v == "" {
+		return "absent"
+	}
+	return strings.ReplaceAll(v, " ", "_")
+}
+
+// swlKnetNames are the counters of /proc/net/netstat (TcpExt) and /proc/net/snmp (Tcp) a cycle reports the deltas of, whichever of
+// them the kernel has.
+var swlKnetNames = []string{
+	"ListenOverflows", "ListenDrops", "TCPAbortOnData", "TCPAbortOnClose", "TCPAbortOnMemory", "TCPAbortOnTimeout", "TCPAbortOnLinger",
+	"TCPAbortFailed", "EmbryonicRsts", "TCPReqQFullDrop", "TCPReqQFullDoCookies", "TCPMigrateReqSuccess", "TCPMigrateReqFailure",
+	"TCPSynRetrans", "TCPTimeouts",
+	"AttemptFails", "EstabResets", "OutRsts", "InErrs", "RetransSegs",
+}
+
+// swlParseProcNet parses a /proc/net/netstat or /proc/net/snmp text (a header line and a value line per protocol, both starting
+// with "Proto:") into the names of the protocol prefix wanted ("TcpExt:" or "Tcp:").
+func swlParseProcNet(text, prefix string, into map[string]uint64) {
+	lines := strings.Split(text, "\n")
+	for i := 0; i+1 < len(lines); i++ {
+		if !strings.HasPrefix(lines[i], prefix) || !strings.HasPrefix(lines[i+1], prefix) {
+			continue
+		}
+		names, vals := strings.Fields(lines[i]), strings.Fields(lines[i+1])
+		if len(names) != len(vals) {
+			continue
+		}
+		for j := 1; j < len(names); j++ {
+			if n, err := strconv.ParseUint(vals[j], 10, 64); err == nil {
+				into[names[j]] = n
+			}
+		}
+		i++
+	}
+}
+
+// swlReadKnet returns the wanted counters this kernel has (nil when neither file can be read).
+func swlReadKnet() map[string]uint64 {
+	ns, err1 := os.ReadFile("/proc/net/netstat")
+	sn, err2 := os.ReadFile("/proc/net/snmp")
+	if err1 != nil && err2 != nil {
+		return nil
+	}
+	all := map[string]uint64{}
+	swlParseProcNet(string(ns), "TcpExt:", all)
+	swlParseProcNet(string(sn), "Tcp:", all)
+	out := map[string]uint64{}
+	for _, n := range swlKnetNames {
+		if v, ok := all[n]; ok {
+			out[n] = v
+		}
+	}
+	return out
+}
+
+// swlKnetPresent lists the wanted counters this kernel has, for the ENV line.
+func swlKnetPresent() []string {
+	k := swlReadKnet()
+	var out []string
+	for _, n := range swlKnetNames {
+		if _, ok := k[n]; ok {
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"none"}
+	}
+	return out
+}
+
+// swlKnetText is the line's knet= value: name:delta of the counters that moved, in swlKnetNames order, "none" when none did.
+func swlKnetText(k0, k1 map[string]uint64) string {
+	var parts []string
+	for _, n := range swlKnetNames {
+		a, ok0 := k0[n]
+		b, ok1 := k1[n]
+		if ok0 && ok1 && b != a {
+			parts = append(parts, n+":"+strconv.FormatInt(int64(b)-int64(a), 10))
+		}
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ",")
+}
+
+// TestSwitchLossSWLCapweightKnob proves the capweight knob without a host whose CPUs differ: a resource.Config with
+// DisableCapacityWeighting reaches the adaptive engine's configs as CapacityWeighted() == false, and capweight.Register, called as the
+// engines' Listen call it (e.cfg.CapacityWeighted() as the enabled argument) with a plan of CapacityDiffer, returns no registration:
+// no group exists, capweight.Listen and capweight.Leave stay one atomic load. The other arm registers. It runs only when asked
+// (the lane's queue runs ^TestSwitchLossSWL$ only).
+func TestSwitchLossSWLCapweightKnob(t *testing.T) {
+	plan := platform.CPUPlan{CPUs: []int{0, 1, 2, 3}, Capacity: platform.CapacityDiffer, Capacities: map[int]int{0: 1024, 1: 1024, 2: 984, 3: 984}}
+	for _, arm := range []string{"on", "off"} {
+		cfg := resource.Config{Addr: "127.0.0.1:0", Protocol: engine.HTTP1}
+		cfg.DisableCapacityWeighting = arm == "off"
+		e, err := New(cfg, swlHandler{}, nil)
+		if err != nil {
+			t.Fatalf("arm %s: New: %v", arm, err)
+		}
+		if got, want := e.cfg.CapacityWeighted(), arm == "on"; got != want {
+			t.Fatalf("arm %s: the adaptive engine's config says CapacityWeighted()=%v, want %v", arm, got, want)
+		}
+		addr := "127.0.0.1:" + strconv.Itoa(40000+len(arm))
+		reg := capweight.Register(addr, plan, e.cfg.CapacityWeighted(), nil, "epoll")
+		_, _, registered := capweight.Snapshot(addr)
+		if (reg != nil) != (arm == "on") || registered != (arm == "on") {
+			t.Fatalf("arm %s: capweight.Register returned registration=%v, group registered=%v", arm, reg != nil, registered)
+		}
+		if st := swlCapStatus(arm, registered, true); st != arm {
+			t.Fatalf("arm %s: swlCapStatus=%s", arm, st)
+		}
+		reg.End()
+		if _, _, still := capweight.Snapshot(addr); still {
+			t.Fatalf("arm %s: the group is still registered after End", arm)
+		}
+		t.Logf("capweight knob arm=%s: e.cfg.CapacityWeighted()=%v, capweight.Register on a CapacityDiffer plan gave a registration=%v", arm, e.cfg.CapacityWeighted(), reg != nil)
+	}
+	// the line's status words
+	for _, c := range []struct {
+		arm       string
+		reg, diff bool
+		want      string
+	}{
+		{"on", true, true, "on"}, {"on", false, false, "absent"}, {"on", false, true, "unexpected_absent"},
+		{"off", false, true, "off"}, {"off", false, false, "off"}, {"off", true, true, "unexpected_on"}, {"na", true, true, "on"},
+	} {
+		if got := swlCapStatus(c.arm, c.reg, c.diff); got != c.want {
+			t.Fatalf("swlCapStatus(%s,%v,%v)=%s, want %s", c.arm, c.reg, c.diff, got, c.want)
+		}
+	}
+}
+
+// TestSwitchLossSWLKinds checks the dial failure kinds on REAL sockets (a refused connect, an accepted-then-closed connection, an
+// accepted connection closed with SO_LINGER 0, a silent peer) and the /proc/net parser on a sample text.
+func TestSwitchLossSWLKinds(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	addr := ln.Addr().String()
+	// dial accepts one connection and lets serve act on it, reads one response on the client side (300 ms deadline) and returns the
+	// kind of the failure. serve gets a channel that is closed after the client's read, for a peer that stays silent.
+	dial := func(phase string, serve func(c net.Conn, release <-chan struct{})) string {
+		done := make(chan struct{})
+		release := make(chan struct{})
+		go func() {
+			defer close(done)
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			serve(c, release)
+		}()
+		defer func() { close(release); <-done }()
+		c, derr := net.DialTimeout("tcp", addr, time.Second)
+		if derr != nil {
+			return swlKindOf("connect", derr, 0)
+		}
+		defer func() { _ = c.Close() }()
+		got := 0
+		_, rerr := swlRead(c, bufio.NewReaderSize(c, 256), time.Now().Add(300*time.Millisecond), &got)
+		if rerr == nil {
+			return "ok"
+		}
+		return swlKindOf(phase, rerr, got)
+	}
+	if k := dial("read", func(c net.Conn, _ <-chan struct{}) { _ = c.Close() }); k != "read_eof" {
+		t.Errorf("accept then close: kind %s, want read_eof", k)
+	}
+	if k := dial("read", func(c net.Conn, _ <-chan struct{}) {
+		_ = c.(*net.TCPConn).SetLinger(0)
+		_ = c.Close()
+	}); k != "read_rst" {
+		t.Errorf("accept then close with SO_LINGER 0: kind %s, want read_rst", k)
+	}
+	if k := dial("read", func(c net.Conn, release <-chan struct{}) { <-release; _ = c.Close() }); k != "read_timeout" {
+		t.Errorf("silent peer: kind %s, want read_timeout", k)
+	}
+	if k := dial("read", func(c net.Conn, _ <-chan struct{}) {
+		_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\ncontent-le"))
+		_ = c.Close()
+	}); k != "other:eof_partial" {
+		t.Errorf("partial response then close: kind %s, want other:eof_partial", k)
+	}
+	_ = ln.Close()
+	if _, derr := net.DialTimeout("tcp", addr, time.Second); derr == nil {
+		t.Errorf("dial to a closed listener succeeded")
+	} else if k := swlKindOf("connect", derr, 0); k != "connect_refused" {
+		t.Errorf("dial to a closed listener: kind %s, want connect_refused", k)
+	}
+	for _, c := range []struct {
+		phase string
+		err   error
+		got   int
+		want  string
+	}{
+		{"connect", syscall.ECONNRESET, 0, "connect_rst"},
+		{"write", syscall.ECONNRESET, 0, "write_rst"},
+		{"write", syscall.EPIPE, 0, "write_rst"},
+		{"read", syscall.ECONNRESET, 3, "read_rst"},
+		{"read", io.EOF, 0, "read_eof"},
+		{"read", io.EOF, 5, "other:eof_partial"},
+		{"connect", syscall.ETIMEDOUT, 0, "connect_timeout"},
+		{"connect", syscall.EADDRNOTAVAIL, 0, "other:connect_eaddrnotavail"},
+		{"read", errors.New(`status line "HTTP/1.1 503 Service Unavailable"`), 40, "other:read_status_line_http_1"},
+	} {
+		if got := swlKindOf(c.phase, c.err, c.got); got != c.want {
+			t.Errorf("swlKindOf(%s,%v,%d)=%q, want %q", c.phase, c.err, c.got, got, c.want)
+		}
+	}
+	tl := &swlTally{}
+	tl.swlKind("read_eof")
+	tl.swlKind("connect_rst")
+	tl.swlKind("read_eof")
+	if got := tl.swlKindsText(); got != "connect_rst:1,read_eof:2" {
+		t.Errorf("swlKindsText=%q", got)
+	}
+	if got := (&swlTally{}).swlKindsText(); got != "none" {
+		t.Errorf("empty swlKindsText=%q", got)
+	}
+	const netstat = "TcpExt: SyncookiesSent ListenOverflows ListenDrops TCPAbortOnData EmbryonicRsts\nTcpExt: 0 7 9 3 1\nIpExt: InNoRoutes\nIpExt: 5\n"
+	const snmp = "Tcp: RtoAlgorithm AttemptFails EstabResets OutRsts InErrs\nTcp: 1 4 5 6 7\nUdp: InDatagrams\nUdp: 1\n"
+	k0 := map[string]uint64{}
+	swlParseProcNet(netstat, "TcpExt:", k0)
+	swlParseProcNet(snmp, "Tcp:", k0)
+	if k0["ListenOverflows"] != 7 || k0["AttemptFails"] != 4 || k0["OutRsts"] != 6 || k0["InNoRoutes"] != 0 {
+		t.Errorf("parsed counters %v", k0)
+	}
+	k1 := map[string]uint64{"ListenOverflows": 7, "ListenDrops": 12, "AttemptFails": 6, "TCPAbortOnData": 3}
+	k0 = map[string]uint64{"ListenOverflows": 7, "ListenDrops": 9, "AttemptFails": 4, "TCPAbortOnData": 3}
+	if got := swlKnetText(k0, k1); got != "ListenDrops:3,AttemptFails:2" {
+		t.Errorf("swlKnetText=%q", got)
+	}
+	if got := swlKnetText(k0, k0); got != "none" {
+		t.Errorf("swlKnetText unchanged=%q", got)
+	}
 }
