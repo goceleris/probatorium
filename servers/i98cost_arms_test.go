@@ -50,12 +50,65 @@ func TestI98Columns(t *testing.T) {
 		}
 		total += len(want[host])
 	}
-	if len(I98Columns) != total || total != 237 {
-		t.Fatalf("registered %d columns, rules give %d, want 237", len(I98Columns), total)
+	if total != 237 {
+		t.Fatalf("the full lane rules give %d columns, want 237", total)
+	}
+	// cy-only re-run (addendum 4 of the declaration): only the cy block, names ci98<X>-y<k>-<NN>-cy-<arm> and the smoke ci98<X>-y0-01-cy-chg;
+	// the arm order of window k is O[(k-1+i) mod 3], i = the index of cy in the DECLARED block list (the full lane's rule)
+	cyWant := map[string][]string{}
+	for _, host := range []string{"msr1", "msa2"} {
+		h := hosts[host]
+		ci := -1
+		for k, b := range h.blocks {
+			if b == "cy" {
+				ci = k
+			}
+		}
+		if ci != map[string]int{"msr1": 7, "msa2": 8}[host] {
+			t.Fatalf("%s: cy is block %d of the declared list, the declaration says 7 (msr1) and 8 (msa2)", host, ci)
+		}
+		leaders := map[string]bool{}
+		for w := 1; w <= 3; w++ {
+			var names []string
+			for k, a := range orders[(w-1+ci)%3] {
+				names = append(names, fmt.Sprintf("ci98%s-y%d-%02d-cy-%s", h.x, w, k+1, a))
+			}
+			if !sort.StringsAreSorted(names) {
+				t.Fatalf("%s cy-only window %d: the rule-built names are not in run order", host, w)
+			}
+			leaders[orders[(w-1+ci)%3][0]] = true
+			// the same arm order as the cy block of the full lane in that window
+			var full []string
+			for _, n := range want[host] {
+				if p := strings.Split(n, "-"); p[1] == fmt.Sprintf("w%d", w) && p[3] == "cy" {
+					full = append(full, p[4])
+				}
+			}
+			if strings.Join(full, ",") != strings.Join(orders[(w-1+ci)%3][:], ",") {
+				t.Fatalf("%s window %d: the cy arm order of the full lane is %v, the cy-only rule gives %v", host, w, full, orders[(w-1+ci)%3])
+			}
+			cyWant[host] = append(cyWant[host], names...)
+		}
+		if len(leaders) != 3 {
+			t.Fatalf("%s: the cy-only windows are led by %v, want main, chg and twin once each", host, leaders)
+		}
+		cyWant[host] = append(cyWant[host], fmt.Sprintf("ci98%s-y0-01-cy-chg", h.x))
+		total += len(cyWant[host])
+	}
+	if len(I98Columns) != total || total != 257 {
+		t.Fatalf("registered %d columns, rules give %d, want 257 (237 + 20 cy-only)", len(I98Columns), total)
 	}
 	got := map[string][]string{}
+	cyGot := map[string][]string{}
 	for _, c := range I98Columns {
-		got[c.Host] = append(got[c.Host], c.Name)
+		if strings.HasPrefix(strings.Split(c.Name, "-")[1], "y") {
+			if c.Block != "cy" {
+				t.Fatalf("%s: a cy-only column of block %s", c.Name, c.Block)
+			}
+			cyGot[c.Host] = append(cyGot[c.Host], c.Name)
+		} else {
+			got[c.Host] = append(got[c.Host], c.Name)
+		}
 		a, ok := Registry[c.Name]
 		if !ok {
 			t.Fatalf("%s is not registered", c.Name)
@@ -73,6 +126,9 @@ func TestI98Columns(t *testing.T) {
 	for host, w := range want {
 		if strings.Join(got[host], ",") != strings.Join(w, ",") {
 			t.Fatalf("%s: the registered columns differ from the rules", host)
+		}
+		if strings.Join(cyGot[host], ",") != strings.Join(cyWant[host], ",") {
+			t.Fatalf("%s: the registered cy-only columns differ from the rules", host)
 		}
 	}
 	// every block sees chg first once, main first once, twin first once; chg is next to a main-binary column in every order
