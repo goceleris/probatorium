@@ -94,3 +94,40 @@ pkgpaths_main() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	pkgpaths_main "$@"
 fi
+
+# Lane overlay (WACBENCH lane, 22 Dec 2026; lane branch only, never for main). It is here because shard.sh and cluster-host.sh both
+# source this file, and both must apply it: cluster-host.sh before its prebuild compile, shard.sh before each go test, the SAME copy, so that
+# the binary prebuilt is the one that runs (the obs binary_sha256 shows it).
+#   apply_overlay DIR PKG...   (needs $here: the directory of this tool)
+# For each resolved package PKG asked for:
+#   1. files named $here/_overlay/<package dir>/*_test.go are copied into DIR/<package dir>/ (the SMALLJOB lane's copy, commit c031fb3: untracked
+#      files, so HEAD stays the planned commit); sets overlay_hdr, one "<path> sha256=<hex>" entry per file.
+#   2. every file named in overlay_remove_names that exists in DIR/<package dir>/ is RENAMED to <name>.removed-by-overlay (nothing is deleted; Go
+#      ignores the new name), so that every arm compiles the same test files: the PR-only test file of #1771 is not in main's tree. Sets
+#      removed_hdr, one "<path> sha256=<hex>" entry per such file (the sha is read from the renamed file, so a second call, by shard.sh after the
+#      prebuild, finds the same and records the same: the function is idempotent).
+overlay_remove_names=(stream_writer_close_1766_test.go)
+apply_overlay() {
+	local dir=$1 op od of rn rel f
+	shift
+	overlay_hdr=()
+	removed_hdr=()
+	for op in "$@"; do
+		od="$here/_overlay/${op#./}"
+		if [ -d "$od" ]; then
+			for of in "$od"/*_test.go; do
+				[ -f "$of" ] || continue
+				cp "$of" "$dir/${op#./}/"
+				overlay_hdr+=("${op#./}/${of##*/} sha256=$(sha256sum "$of" | cut -d' ' -f1)")
+			done
+		fi
+		for rn in "${overlay_remove_names[@]}"; do
+			f="$dir/${op#./}/$rn"
+			[ ! -f "$f" ] || mv "$f" "$f.removed-by-overlay"
+			[ -f "$f.removed-by-overlay" ] || continue
+			rel=$rn
+			[ "${op#./}" = . ] || rel="${op#./}/$rn"
+			removed_hdr+=("$rel sha256=$(sha256sum "$f.removed-by-overlay" | cut -d' ' -f1)")
+		done
+	done
+}

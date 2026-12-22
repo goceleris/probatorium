@@ -132,6 +132,10 @@ for p in "${asked[@]}"; do
 	pkgs+=("$pkg_out")
 	[ "$pkg_out" = "$p" ] || echo "package $p runs as $pkg_out ($pkg_why)"
 done
+# Lane overlay (SMALLJOB lane 19 Dec 2026, WACBENCH lane 22 Dec 2026; lane branch only, not main): apply_overlay (pkgpaths.sh) copies the files
+# _overlay/<package dir>/*_test.go into the checkout and renames the PR-only test files that main lacks; cluster-host.sh did the same before its
+# prebuild, so this call finds the work done and records the same header entries.
+apply_overlay "$celeris_dir" "${pkgs[@]}"
 read -r -a envs <<<"$STRESS_ENV"
 args+=("${flags[@]}" "${pkgs[@]}")
 for kv in "${envs[@]}"; do
@@ -159,6 +163,10 @@ hdr job_timeout_minutes "${STRESS_JOB_TIMEOUT-}"
 hdr run "$STRESS_RUN"
 hdr packages "$STRESS_PACKAGES"
 hdr packages_resolved "${pkgs[*]}"
+hdr overlay_files "${#overlay_hdr[@]}"
+for ((oi = 0; oi < ${#overlay_hdr[@]}; oi++)); do hdr "overlay_file_$((oi + 1))" "${overlay_hdr[$oi]}"; done
+hdr removed_test_files "$(for ((oi = 0; oi < ${#removed_hdr[@]}; oi++)); do printf '%s ' "${removed_hdr[$oi]%% sha256=*}"; done)"
+for ((oi = 0; oi < ${#removed_hdr[@]}; oi++)); do hdr "removed_file_$((oi + 1))" "${removed_hdr[$oi]}"; done
 hdr flags "$STRESS_FLAGS"
 hdr env "$STRESS_ENV"
 hdr machine "$machine"

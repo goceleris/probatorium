@@ -255,6 +255,10 @@ prebuild_arms() {
 			[ "$pkg_out" = "$p" ] || moved+=("$p -> $pkg_out")
 		done
 		[ "${#moved[@]}" = 0 ] || note "prebuild $arm: package ${moved[*]} (not a package at this arm's commit as named)"
+		# Lane overlay (WACBENCH lane; lane branch only): the same copy and renames shard.sh makes before each go test, made once here BEFORE the
+		# compile, so the binary prebuilt is the one that runs. shard.sh's own call then finds the work done (apply_overlay is idempotent).
+		apply_overlay "celeris-$arm" "${pkgs[@]}"
+		note "prebuild $arm: overlay ${overlay_hdr[*]-none}; removed test files ${removed_hdr[*]-none}"
 		rc=0
 		# shellcheck disable=SC2016 # $1 and $@ are the inner shell's
 		in_session bash -c 'cd "$1" && shift && exec go test -c "$@"' _ "celeris-$arm" -o "$out" "${build[@]}" "${pkgs[@]}" \
