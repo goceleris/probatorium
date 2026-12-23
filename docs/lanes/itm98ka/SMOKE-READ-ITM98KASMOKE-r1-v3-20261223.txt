@@ -1,0 +1,49 @@
+== ALARMS (from every log, read or not)
+none
+== windows
+run1 arm64 block 1 CHG: READ
+run1 arm64 block 1 MAIN: READ
+run1 arm64 block 2 CHG: READ
+run1 arm64 block 2 MAIN: READ
+run1 x86 block 1 CHG: READ
+run1 x86 block 1 MAIN: READ
+run1 x86 block 2 CHG: READ
+run1 x86 block 2 MAIN: READ
+== requests per host, arm and set (every log): ok / failed
+arm64 change set=cycle: 2140206 / 0
+arm64 main set=none: 2336604 / 0
+arm64 main set=up: 1083429 / 0
+x86 change set=cycle: 5916377 / 0
+x86 main set=none: 6510446 / 0
+x86 main set=up: 3171998 / 0
+== failing switch rounds by class: change (up, down) | main no-switch control | main up-only (descriptive)
+none
+== first failure lines (at most 20)
+(0 failure lines in all)
+== sample (change arm, kept blocks) and what zero failures in it would exclude (rule of three, 95%)
+x86 (msa2-server) up: switches 8 (<= 37.5% per switch), connection crossings 496 (<= 0.605%), requests in flight at the switch 4254, armed split 64 slow 32 pipe 32 inh 16, requests in the windows 2809230
+x86 (msa2-server) down: switches 8 (<= 37.5% per switch), connection crossings 496 (<= 0.605%), requests in flight at the switch 669, armed split 64 slow 32 pipe 32 inh 16, requests in the windows 2913822
+x86 main no-switch control rounds read: 16
+arm64 (msr1) up: switches 8 (<= 37.5% per switch), connection crossings 496 (<= 0.605%), requests in flight at the switch 1964, armed split 64 slow 32 pipe 32 inh 16, requests in the windows 997823
+arm64 (msr1) down: switches 8 (<= 37.5% per switch), connection crossings 496 (<= 0.605%), requests in flight at the switch 606, armed split 64 slow 32 pipe 32 inh 16, requests in the windows 1079717
+arm64 main no-switch control rounds read: 16
+== A/A band: failing switch rounds by run and block (main no-switch control; change cycle set), all classes, then per class
+x86 main none: run1/block1 0/8 run1/block2 0/8
+x86 change cycle: run1/block1 0/8 run1/block2 0/8
+arm64 main none: run1/block1 0/8 run1/block2 0/8
+arm64 change cycle: run1/block1 0/8 run1/block2 0/8
+== movement during the hold (kept blocks, landed forced switches): connections that joined the incoming engine / left the outgoing one
+x86 change set=cycle up: switches 8, joined 463, left 314
+x86 change set=cycle down: switches 8, joined 496, left 496
+x86 main set=up up: switches 4, joined 205, left 96
+arm64 change set=cycle up: switches 8, joined 496, left 427
+arm64 change set=cycle down: switches 8, joined 496, left 496
+arm64 main set=up up: switches 4, joined 242, left 182
+== change up direction: standby build (k=0) against resume (k>0), failing rounds / landed switches, every log
+x86 up: build 0/4, resume 0/4
+arm64 up: build 0/4, resume 0/4
+HOST x86 (msa2-server) direction up [control: main with no switch]: PASS (8 switches)
+HOST x86 (msa2-server) direction down [control: main with no switch]: PASS (8 switches)
+HOST arm64 (msr1) direction up [control: main with no switch]: PASS (8 switches)
+HOST arm64 (msr1) direction down [control: main with no switch]: PASS (8 switches)
+SMOKE: STANDS (a smoke never gives a verdict)
