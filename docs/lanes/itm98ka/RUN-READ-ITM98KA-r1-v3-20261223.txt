@@ -1,0 +1,57 @@
+== ALARMS (from every log, read or not)
+none
+== windows
+run1 arm64 block 1 CHG: READ
+run1 arm64 block 1 MAIN: READ
+run1 arm64 block 2 CHG: READ
+run1 arm64 block 2 MAIN: READ
+run1 arm64 block 3 CHG: READ
+run1 arm64 block 3 MAIN: READ
+run1 arm64 block 4 CHG: READ
+run1 arm64 block 4 MAIN: READ
+run1 x86 block 1 CHG: READ
+run1 x86 block 1 MAIN: READ
+run1 x86 block 2 CHG: READ
+run1 x86 block 2 MAIN: READ
+run1 x86 block 3 CHG: READ
+run1 x86 block 3 MAIN: READ
+run1 x86 block 4 CHG: READ
+run1 x86 block 4 MAIN: READ
+== requests per host, arm and set (every log): ok / failed
+arm64 change set=cycle: 105533070 / 0
+arm64 main set=none: 112107048 / 0
+arm64 main set=up: 32809953 / 0
+x86 change set=cycle: 288235565 / 0
+x86 main set=none: 309729150 / 0
+x86 main set=up: 91987472 / 0
+== failing switch rounds by class: change (up, down) | main no-switch control | main up-only (descriptive)
+none
+== first failure lines (at most 20)
+(0 failure lines in all)
+== sample (change arm, kept blocks) and what zero failures in it would exclude (rule of three, 95%)
+x86 (msa2-server) up: switches 400 (<= 0.75% per switch), connection crossings 24800 (<= 0.0121%), requests in flight at the switch 89697, armed split 3200 slow 1600 pipe 1600 inh 800, requests in the windows 141067839
+x86 (msa2-server) down: switches 400 (<= 0.75% per switch), connection crossings 24800 (<= 0.0121%), requests in flight at the switch 34438, armed split 3200 slow 1600 pipe 1600 inh 800, requests in the windows 143220550
+x86 main no-switch control rounds read: 800
+arm64 (msr1) up: switches 400 (<= 0.75% per switch), connection crossings 24800 (<= 0.0121%), requests in flight at the switch 53843, armed split 3200 slow 1600 pipe 1600 inh 800, requests in the windows 50236002
+arm64 (msr1) down: switches 400 (<= 0.75% per switch), connection crossings 24800 (<= 0.0121%), requests in flight at the switch 26854, armed split 3200 slow 1600 pipe 1600 inh 800, requests in the windows 54031064
+arm64 main no-switch control rounds read: 800
+== A/A band: failing switch rounds by run and block (main no-switch control; change cycle set), all classes, then per class
+x86 main none: run1/block1 0/200 run1/block2 0/200 run1/block3 0/200 run1/block4 0/200
+x86 change cycle: run1/block1 0/200 run1/block2 0/200 run1/block3 0/200 run1/block4 0/200
+arm64 main none: run1/block1 0/200 run1/block2 0/200 run1/block3 0/200 run1/block4 0/200
+arm64 change cycle: run1/block1 0/200 run1/block2 0/200 run1/block3 0/200 run1/block4 0/200
+== movement during the hold (kept blocks, landed forced switches): connections that joined the incoming engine / left the outgoing one
+x86 change set=cycle up: switches 400, joined 24306, left 17130
+x86 change set=cycle down: switches 400, joined 24795, left 24788
+x86 main set=up up: switches 120, joined 7018, left 4724
+arm64 change set=cycle up: switches 400, joined 24664, left 21520
+arm64 change set=cycle down: switches 400, joined 24800, left 24788
+arm64 main set=up up: switches 120, joined 7347, left 6024
+== change up direction: standby build (k=0) against resume (k>0), failing rounds / landed switches, every log
+x86 up: build 0/80, resume 0/320
+arm64 up: build 0/80, resume 0/320
+HOST x86 (msa2-server) direction up [control: main with no switch]: PASS (400 switches)
+HOST x86 (msa2-server) direction down [control: main with no switch]: PASS (400 switches)
+HOST arm64 (msr1) direction up [control: main with no switch]: PASS (400 switches)
+HOST arm64 (msr1) direction down [control: main with no switch]: PASS (400 switches)
+RATE VERDICT: PASS (no request failed on a connection open across a switch, both directions, both hosts, beyond what main has without a switch)
