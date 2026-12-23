@@ -1,0 +1,39 @@
+clean run, both hosts                                      rc=0 want=0 ok
+change: one reset in one down switch                       rc=1 want=1 ok
+same class on main without a switch, same rate             rc=0 want=0 ok
+main has it once, change in 30 rounds of one block         rc=1 want=1 ok
+a different class than main's                              rc=1 want=1 ok
+skip-only window in every log                              rc=2 want=2 ok
+pair-variant logs are not evidence                         rc=2 want=2 ok
+no forced switch landed on the change arm                  rc=2 want=2 ok
+too few connections crossing                               rc=2 want=2 ok
+one boxed window drops its block, rest suffices            rc=0 want=0 ok
+two boxed blocks on one host: too few switches             rc=2 want=2 ok
+a failure in a window that is not read still fails         rc=1 want=1 ok
+A/A read gives no verdict                                  rc=2 want=2 ok
+change arm panics                                          rc=1 want=1 ok
+wrong overlay file                                         rc=2 want=2 ok
+one host only                                              rc=2 want=2 ok
+change arm at another commit                               rc=2 want=2 ok
+cut short, no summary                                      rc=2 want=2 ok
+failures before the first switch are shown, not in a direction rc=0 want=0 ok
+smoke stands                                               rc=2 want=2 ok
+smoke with a change failure fails                          rc=1 want=1 ok
+an up failure prints main's up-only count beside it        rc=1 want=1 ok
+a main failure in a dropped window does not excuse the change rc=1 want=1 ok
+smoke with a change failure before the first switch does not stand rc=2 want=2 ok
+real lines of section A: 12 (8 SW, 2 SRV, 0 FAIL)
+real lines of section B: 18 (12 SW, 4 SRV, 0 FAIL)
+real lines of section D: 62 (8 SW, 2 SRV, 50 FAIL)
+real lines, pair variant, mutant failures in the table     rc=1 want=1 ok
+real clean lines, pair variant, no evidence                rc=2 want=2 ok
+A/A band of zeros is printed for both arms                 rc=0 want=0 ok
+A/A band shows the block that failed                       rc=1 want=1 ok
+movement during the hold                                   rc=0 want=0 ok
+build against resume in the up direction                   rc=1 want=1 ok
+an unreadable class list exits 2, never 1                  rc=2 want=2 ok
+constant: plans                                            ok
+constant: min switches                                     ok
+constant: overlay sha baked in                             ok
+fisher_higher(5/10, 0/10) = 0.016254
+SYNTH: ALL PASS
