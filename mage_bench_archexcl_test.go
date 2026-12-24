@@ -13,7 +13,9 @@ import (
 
 	"github.com/goceleris/loadgen"
 
+	"github.com/goceleris/probatorium/budget"
 	"github.com/goceleris/probatorium/report"
+	"github.com/goceleris/probatorium/scenarios"
 )
 
 func TestResolveArchExclusion(t *testing.T) {
@@ -65,11 +67,55 @@ func TestArchExclusionExtraVars(t *testing.T) {
 
 func TestLockWaitAllowance(t *testing.T) {
 	w, d, r := 20*time.Second, 90*time.Second, 30*time.Second
-	off := lockWaitAllowance("off", 4, w, d, r)
-	heavy := lockWaitAllowance("heavy", 4, w, d, r)
-	all := lockWaitAllowance("all", 4, w, d, r)
+	off := lockWaitAllowance("off", "*/*", 4, w, d, r)
+	heavy := lockWaitAllowance("heavy", "*/*", 4, w, d, r)
+	all := lockWaitAllowance("all", "*/*", 4, w, d, r)
 	if off != 0 || !(heavy > 0 && heavy < all) {
 		t.Fatalf("allowance off %v heavy %v all %v, want 0 < heavy < all", off, heavy, all)
+	}
+}
+
+// A named-only row (sw-short, sw-mw4-echo) adds to the column budget only when
+// the cells glob names it. Every other glob gets the allowance of the registry
+// without those rows, which is what it got before they were registered; naming
+// both adds the two, under either policy (both rows are heavy).
+func TestLockWaitAllowanceCountsNamedOnlyRowsWhenNamed(t *testing.T) {
+	w, d, r := 20*time.Second, 90*time.Second, 30*time.Second
+	var every, heavy int
+	for _, s := range scenarios.Registry() {
+		if scenarios.IsNamedOnly(s) {
+			continue
+		}
+		every++
+		if scenarios.ClientLoadOf(s.Name()) == scenarios.LoadHeavy {
+			heavy++
+		}
+	}
+	const screen = "churn-close/celeris-*,get-simple/celeris-*,sse-fanout-128/celeris-*,get-json-h2/celeris-*,!*/celeris-std-h1"
+	cases := []struct {
+		cells string
+		named int
+	}{
+		{"", 0},
+		{"*", 0},
+		{"*/*", 0},
+		{"*/*,!churn-close/lithium", 0},
+		{"*/celeris-*", 0},
+		{"ws-large-echo/*,post-4k/*,get-simple-256c/*,ws-hub-broadcast-128/*,churn-close/*", 0},
+		{screen, 0},
+		{"sw-*/celeris-*", 0},
+		{"*/*,!sw-short/*", 0},
+		{screen + ",sw-short/celeris-*", 1},
+		{screen + ",sw-short/celeris-*,sw-mw4-echo/celeris-*", 2},
+		{"*/*, sw-short/*, sw-mw4-echo/*", 2},
+	}
+	for _, c := range cases {
+		for policy, base := range map[string]int{"all": every, "heavy": heavy} {
+			want := budget.ColumnWallClock(base+c.named, 4, w, d, r)
+			if got := lockWaitAllowance(policy, c.cells, 4, w, d, r); got != want {
+				t.Errorf("policy %s, cells %q: allowance %v, want %v (%d rows)", policy, c.cells, got, want, base+c.named)
+			}
+		}
 	}
 }
 

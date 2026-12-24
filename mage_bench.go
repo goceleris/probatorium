@@ -526,7 +526,7 @@ func Bench() error {
 		time.Duration(ratedDurationSec)*time.Second)
 	// A heavy cell can wait for the other arch's heavy cell (the client lock):
 	// let the guard allow for it, so a healthy but queued runner is not killed.
-	cellBudget += lockWaitAllowance(archPolicy, ratedPasses,
+	cellBudget += lockWaitAllowance(archPolicy, cells, ratedPasses,
 		time.Duration(warmupSec)*time.Second,
 		time.Duration(durationSec)*time.Second,
 		time.Duration(ratedDurationSec)*time.Second)
