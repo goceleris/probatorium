@@ -22,7 +22,7 @@ Measured on the benchmark cluster: the server on msr1 (arm64, 4 little and 8 big
 - Plain GET (`get-simple`) at 256, 512 and 1,024 connections, with the columns `epoll-h1-async`, `iouring-h1-async` and `adaptive-h1-async`. The sync columns were not run.
 - Four arms, in this order in each window: v1.5.11; main; main with `Config.Workers = 12`; the same v1.5.11 binary again (the twin).
 - Three windows per arm, one server process per cell. One run per connection level, in the order 512, 1,024, 256. Each read covers the 36 cells of its run and marks none of them as not clean.
-- "Server log" in the tables is what the server itself logged about pinned CPUs, loops and workers. On epoll and io_uring, v1.5.11 logged 12 loops or workers, main logged 8 and main with Workers 12 logged 12. So "main" against v1.5.11 compares different loop counts, and "main, Workers 12" against v1.5.11 compares the same count.
+- "Server log" in the tables is what the server itself logged about pinned CPUs, loops and workers. On all three engines, v1.5.11 logged 12 loops or workers, main logged 8 and main with Workers 12 logged 12. So "main" against v1.5.11 compares different loop counts, and "main, Workers 12" against v1.5.11 compares the same count.
 - Rate is in thousands of requests per second. CPU per request is the server process CPU % per 1,000 requests per second; lower is better.
 - p99 and the longest request are reported, not judged.
 
@@ -130,7 +130,7 @@ These statements compare single windows, so they do not depend on how the v1.5.1
 - CPU per request: on all three engines and all three connection levels, every window of main, with 8 loops and with Workers 12, is below every v1.5.11 window of the same engine and level.
 - Rate at 1,024 connections: on all three engines, every window of both main arms is below every v1.5.11 window.
 - Rate at 512 connections, epoll: every window of both main arms is below every v1.5.11 window.
-- Rate at 512 connections, io_uring and Adaptive: the windows of both main arms (517 to 522) lie inside the range of the six v1.5.11 windows (475 to 529). Ratios such as 1.016 and 1.018 there do not show that main is faster.
+- Rate at 512 connections, io_uring and Adaptive: the windows of both main arms lie inside the range of the six v1.5.11 windows of the same engine (io_uring: 517 to 521 inside 475 to 528; Adaptive: 518 to 522 inside 497 to 529). The declared ratios there, 1.003 to 1.018, are within the spread of the v1.5.11 windows.
 - Rate at 256 connections, io_uring: every window of both main arms is above every v1.5.11 window.
 - Rate at 256 connections, epoll: every window of both main arms is below five of the six v1.5.11 windows and above the sixth, the half-rate one.
 - Rate at 256 connections, Adaptive: every window of main with 8 loops is above all six v1.5.11 windows. Every window of main with Workers 12 is below five of them and above the half-rate one.
