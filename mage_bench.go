@@ -871,9 +871,10 @@ func cellsGlobServers(cells string) ([]string, error) {
 	advs := servers.AdaptersSorted()
 	keep := map[string]bool{}
 	for _, s := range scs {
+		patterns := scenarios.SelectablePatterns(s, include)
 		for _, a := range advs {
 			id := s.Name() + "/" + a.Name
-			if !matchAny(include, id) {
+			if !matchAny(patterns, id) {
 				continue
 			}
 			if matchAny(exclude, id) {
