@@ -8,42 +8,35 @@ import (
 	"testing"
 )
 
-// The lane's modules differ only in the celeris pin (celeris_swv1511 is the frozen
-// v1.5.11 fork: only the lane's own two files are identical there), each module requires the
-// pin its columns say, and no module replaces celeris.
+// main and chg are the same sources; the v1.5.11 module shares the lane's two
+// files; each arm's module requires the arm's pin and does not replace celeris.
 func TestSwPairModules(t *testing.T) {
-	dirs := []string{"celeris_swmain", "celeris_swchg", "celeris_swpad", "celeris_swp1789", "celeris_swpre2"}
-	files, err := filepath.Glob(filepath.Join(dirs[0], "*.go"))
+	files, err := filepath.Glob(filepath.Join("celeris_swmain", "*.go"))
 	if err != nil || len(files) == 0 {
-		t.Fatalf("no sources in %s: %v", dirs[0], err)
+		t.Fatalf("no sources: %v", err)
 	}
-	for _, d := range dirs[1:] {
-		got, _ := filepath.Glob(filepath.Join(d, "*.go"))
-		if len(got) != len(files) {
-			t.Errorf("%s has %d Go files, %s has %d", d, len(got), dirs[0], len(files))
-		}
-		for _, f := range files {
-			a, errA := os.ReadFile(f)
-			b, errB := os.ReadFile(filepath.Join(d, filepath.Base(f)))
-			if errA != nil || errB != nil || !bytes.Equal(a, b) {
-				t.Errorf("%s differs between %s and %s", filepath.Base(f), dirs[0], d)
-			}
-		}
+	got, _ := filepath.Glob(filepath.Join("celeris_swchg", "*.go"))
+	if len(got) != len(files) {
+		t.Errorf("celeris_swchg has %d Go files, celeris_swmain %d", len(got), len(files))
 	}
-	for _, f := range []string{"swpair_routes.go", "swpair_buildinfo.go"} {
-		a, errA := os.ReadFile(filepath.Join(dirs[0], f))
-		b, errB := os.ReadFile(filepath.Join("celeris_swv1511", f))
+	same := func(dir, f string) {
+		a, errA := os.ReadFile(filepath.Join("celeris_swmain", f))
+		b, errB := os.ReadFile(filepath.Join(dir, f))
 		if errA != nil || errB != nil || !bytes.Equal(a, b) {
-			t.Errorf("%s differs between %s and celeris_swv1511", f, dirs[0])
+			t.Errorf("%s differs between celeris_swmain and %s", f, dir)
 		}
 	}
+	for _, f := range files {
+		same("celeris_swchg", filepath.Base(f))
+	}
+	same("celeris_swv1511", "swpair_routes.go")
+	same("celeris_swv1511", "swpair_buildinfo.go")
 	for arm, dir := range swArmModule {
 		mod, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(dir), "go.mod"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "github.com/goceleris/celeris " + swArmPin[arm]
-		if !strings.Contains(string(mod), want) {
+		if want := "github.com/goceleris/celeris " + swArmPin[arm] + "\n"; !strings.Contains(string(mod), want) {
 			t.Errorf("%s: %s/go.mod does not require %q", arm, dir, want)
 		}
 		if strings.Contains(string(mod), "replace github.com/goceleris/celeris") {
@@ -52,37 +45,31 @@ func TestSwPairModules(t *testing.T) {
 	}
 }
 
-// chg is a neighbour of main and of v1511 in every window, and every arm takes a different
-// place in each window.
+// 45 columns on arm64, 36 on amd64; only the w12 columns ask for 12 workers, and
+// they run main's binary; the twin runs v1.5.11's.
 func TestSwPairRows(t *testing.T) {
-	place := map[string]map[int]bool{}
-	for w, row := range swRows {
-		at := map[string]int{}
-		for i, arm := range row {
-			at[arm] = i
-			if place[arm] == nil {
-				place[arm] = map[int]bool{}
-			}
-			place[arm][i] = true
-		}
-		for _, other := range []string{"main", "v1511"} {
-			if d := at[other] - at["chg"]; d != 1 && d != -1 {
-				t.Errorf("window %d: %s and chg are not neighbours: %v", w+1, other, row)
+	n := map[string]int{}
+	w12 := 0
+	for name, a := range Registry {
+		for _, arch := range []string{"arm64", "amd64"} {
+			if strings.HasPrefix(name, "swv-"+arch+"-") {
+				n[arch]++
 			}
 		}
-	}
-	for arm, p := range place {
-		if len(p) != len(swRows) {
-			t.Errorf("%s takes %d places over %d windows", arm, len(p), len(swRows))
+		if !strings.HasPrefix(name, "swv-") {
+			continue
+		}
+		if strings.HasSuffix(a.Engine, "-w12") != strings.HasSuffix(name, "-w12") {
+			t.Errorf("%s: engine %s", name, a.Engine)
+		}
+		if strings.HasSuffix(name, "-w12") {
+			w12++
+			if g, ok := a.Bin.(GoBinary); !strings.HasPrefix(name, "swv-arm64-") || !ok || g.ModuleDir != "servers/celeris_swmain" {
+				t.Errorf("%s: %+v", name, a.Bin)
+			}
 		}
 	}
-	n := 0
-	for name := range Registry {
-		if strings.HasPrefix(name, "sws-") || strings.HasPrefix(name, "swe-") {
-			n++
-		}
-	}
-	if want := len(swKinds) * len(swArches) * len(swEngines) * len(swRows) * len(swRows[0]); n != want {
-		t.Errorf("%d columns registered, want %d", n, want)
+	if n["arm64"] != 45 || n["amd64"] != 36 || w12 != 9 {
+		t.Errorf("columns %v, w12 %d; want 45, 36, 9", n, w12)
 	}
 }

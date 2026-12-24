@@ -2,76 +2,62 @@ package servers
 
 import "fmt"
 
-// Columns of the StreamWriter pair lane (throwaway branch ab/swpair-*, not for
-// merge). Arms: main; twin = main's module again (A/A); chg = the change; pad =
-// main plus one unused function (placement control); v1511 = the
-// release v1.5.11; p1789 = #1789 alone; pre2 = #1770 before its ruling (ii). One column is one arm in
-// one window on one engine. The runner runs columns in name order, so the name
-// carries the order of the run: sw<kind>-<arch>-<engine>-<seq>-w<window>-<arm>.
+// Columns of the run against v1.5.11 (throwaway branch ab/swwide-*, not for
+// merge). Arms: v1511 = celeris v1.5.11; main; w12 = main's binary with
+// Config.Workers = 12; chg = the change; twin = the v1.5.11 binary again. One
+// column is one arm, one engine, one window; the runner runs columns in name
+// order: swv-<arch>-<seq>-<ep|iu|ad>-w<window>-<arm>.
 
-// swArmModule maps an arm to its server module. The twin is main's own module.
 var swArmModule = map[string]string{
-	"main":  "servers/celeris_swmain",
-	"twin":  "servers/celeris_swmain",
-	"chg":   "servers/celeris_swchg",
-	"pad":   "servers/celeris_swpad",
 	"v1511": "servers/celeris_swv1511",
-	"p1789": "servers/celeris_swp1789",
-	"pre2":  "servers/celeris_swpre2",
+	"main":  "servers/celeris_swmain",
+	"w12":   "servers/celeris_swmain",
+	"chg":   "servers/celeris_swchg",
+	"twin":  "servers/celeris_swv1511",
 }
 
-// swArmPin is the celeris version each module's go.mod requires.
 var swArmPin = map[string]string{
-	"main":  "v1.5.12-0.20261224031452-d6494fc3fe26",
-	"twin":  "v1.5.12-0.20261224031452-d6494fc3fe26",
-	"chg":   "v1.5.12-0.20261224160234-ed7d6a7bd618",
-	"pad":   "v1.5.12-0.20261224074417-3c34a4205c18",
 	"v1511": "v1.5.11",
-	"p1789": "v1.5.12-0.20261224040121-9095b43129d4",
-	"pre2":  "v1.5.12-0.20261224141655-89043e852867",
+	"main":  "v1.5.12-0.20261224031452-d6494fc3fe26",
+	"w12":   "v1.5.12-0.20261224031452-d6494fc3fe26",
+	"chg":   "v1.5.12-0.20261224160234-ed7d6a7bd618",
+	"twin":  "v1.5.11",
 }
 
-// swRows is the arm order of each window. chg sits between main and v1511 in
-// every window, and every arm takes a different place in each.
-var swRows = [3][7]string{
-	{"v1511", "chg", "main", "twin", "p1789", "pad", "pre2"},
-	{"p1789", "pad", "twin", "pre2", "main", "chg", "v1511"},
-	{"pre2", "v1511", "chg", "main", "pad", "twin", "p1789"},
+// swHostArms is the arm order inside each engine block, the same in every window.
+var swHostArms = map[string][]string{
+	"arm64": {"v1511", "main", "w12", "chg", "twin"},
+	"amd64": {"v1511", "main", "chg", "twin"},
 }
 
-// swEngines are the celeris columns the lane copies: Protocol Auto, because the
-// HTTP/2 cell needs h2c.
-var swEngines = [2][2]string{{"ep", "epoll-auto+upg-async"}, {"iu", "iouring-auto+upg-async"}}
+var swEngines = map[string]string{"ep": "epoll-auto+upg-async", "iu": "iouring-auto+upg-async", "ad": "adaptive-auto+upg-async"}
 
-// swKinds are the two column sets: s = the cells that keep their connections,
-// e = the SSE cell, which dials a connection per request and so has columns of
-// its own.
-var swKinds = []string{"s", "e"}
-
-var swArches = []string{"arm64", "amd64"}
+// swEngineOrder rotates the engine blocks over the three windows.
+var swEngineOrder = [3][3]string{{"ep", "iu", "ad"}, {"iu", "ad", "ep"}, {"ad", "ep", "iu"}}
 
 func init() {
-	for _, kind := range swKinds {
-		for _, arch := range swArches {
-			for _, e := range swEngines {
-				base, ok := Registry["celeris-"+e[1]]
+	for _, arch := range []string{"arm64", "amd64"} {
+		seq := 0
+		for w, engines := range swEngineOrder {
+			for _, eng := range engines {
+				base, ok := Registry["celeris-"+swEngines[eng]]
 				if !ok || base.Category != "celeris" || base.Framework != "celeris" || base.Baseline {
-					panic("swpair arms: celeris-" + e[1] + " is not a registered main celeris column")
+					panic("swwide arms: celeris-" + swEngines[eng] + " is not a registered main celeris column")
 				}
-				seq := 0
-				for w, row := range swRows {
-					for _, arm := range row {
-						seq++
-						col := base
-						col.Name = fmt.Sprintf("sw%s-%s-%s-%02d-w%d-%s", kind, arch, e[0], seq, w+1, arm)
-						col.Framework = "celeris-sw-" + arm
-						col.FrameworkVersion = swArmPin[arm]
-						col.Bin = GoBinary{ModuleDir: swArmModule[arm]}
-						if _, dup := Registry[col.Name]; dup {
-							panic("swpair arms: duplicate column " + col.Name)
-						}
-						Registry[col.Name] = col
+				for _, arm := range swHostArms[arch] {
+					seq++
+					col := base
+					col.Name = fmt.Sprintf("swv-%s-%02d-%s-w%d-%s", arch, seq, eng, w+1, arm)
+					col.Framework = "celeris-sw-" + arm
+					col.FrameworkVersion = swArmPin[arm]
+					col.Bin = GoBinary{ModuleDir: swArmModule[arm]}
+					if arm == "w12" {
+						col.Engine = swEngines[eng] + "-w12"
 					}
+					if _, dup := Registry[col.Name]; dup {
+						panic("swwide arms: duplicate column " + col.Name)
+					}
+					Registry[col.Name] = col
 				}
 			}
 		}
