@@ -1,48 +1,41 @@
 package servers
 
-// SCREEN ARMS, re-used for the early look of 23 Dec 2026: throwaway branch ab/early1036-20261223, not for merge
-// (evidence/lanes-20261122/CUT/EARLYLOOK-20261223). celeris main 7c35a8cb (servers/celeris) against
-// the celeris v1.5.11 release (servers/celeris_v1511), on the eight loop-engine columns. For each
-// engine column <E> four columns of the SAME run, in this slot order:
+import "fmt"
+
+// LOOP-COUNT ARMS for the #1036 read of 24 Dec 2026: throwaway branch ab/loops1036-20261224, not for
+// merge. One column per cell, so that the runner starts one server process for each. For each engine,
+// connection level and window, four columns that sort, and so run, in this order:
 //
-//	<E>                A1  celeris main (servers/celeris)
-//	<E>-v1511-b1       B1  celeris v1.5.11 (servers/celeris_v1511)
-//	<E>-v1511-b2       B2  the SAME v1.5.11 binary again
-//	<E>-vmain          A2  the SAME servers/celeris binary as <E>
-//
-// Names() sorts and these suffixes sort in the order above ("-v1511-b1" < "-v1511-b2" < "-vmain"), so
-// every engine runs A1 B1 B2 A2 back to back (the mechanism of checkpoint_arms.go of the
-// perf-checkpoint-20261003 branch). The B arms are built from the MAIN celeris-<E> adapter (not from the
-// opt-in baseline-celeris-v1511-<E> one, which is Baseline=true and invisible when baseline=false), with
-// the baseline module and the baseline framework label; Capabilities and Engine are main's, as in
-// servers/baseline.go. celeris-std-h1 is not carried (the v1.5.11 twin set has no std-h1).
+//	<E>-c<conn>r<w>a  celeris v1.5.11 (servers/celeris_v1511)
+//	<E>-c<conn>r<w>b  celeris main (servers/celeris)
+//	<E>-c<conn>r<w>c  celeris main with Config.Workers = 12
+//	<E>-c<conn>r<w>d  the SAME v1.5.11 binary again
 func init() {
-	engines := []string{
-		"epoll-h1-sync",
-		"epoll-h1-async",
-		"epoll-auto+upg-async",
-		"iouring-h1-sync",
-		"iouring-h1-async",
-		"iouring-auto+upg-async",
-		"adaptive-h1-async",
-		"adaptive-auto+upg-async",
-	}
-	for _, e := range engines {
+	for _, e := range []string{"epoll-h1-async", "iouring-h1-async", "adaptive-h1-async"} {
 		n := "celeris-" + e
 		a, ok := Registry[n]
 		if !ok || a.Category != "celeris" || a.Framework != "celeris" || a.Baseline {
-			panic("screen arms: " + n + " is not a registered main celeris engine column")
+			panic("loop arms: " + n + " is not a registered main celeris engine column")
 		}
-		x := a
-		x.Name = n + "-vmain"
-		Registry[x.Name] = x
-		for _, sfx := range []string{"-v1511-b1", "-v1511-b2"} {
-			b := a
-			b.Name = n + sfx
-			b.Framework = "celeris-baseline"
-			b.FrameworkVersion = BaselineCelerisVersion
-			b.Bin = GoBinary{ModuleDir: BaselineModule}
-			Registry[b.Name] = b
+		for _, conn := range []int{256, 512, 1024} {
+			for w := 1; w <= 3; w++ {
+				stem := fmt.Sprintf("%s-c%04dr%d", n, conn, w)
+				for _, sfx := range []string{"a", "d"} {
+					b := a
+					b.Name = stem + sfx
+					b.Framework = "celeris-baseline"
+					b.FrameworkVersion = BaselineCelerisVersion
+					b.Bin = GoBinary{ModuleDir: BaselineModule}
+					Registry[b.Name] = b
+				}
+				m := a
+				m.Name = stem + "b"
+				Registry[m.Name] = m
+				x := a
+				x.Name = stem + "c"
+				x.Engine = e + "-w12"
+				Registry[x.Name] = x
+			}
 		}
 	}
 }

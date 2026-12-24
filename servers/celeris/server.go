@@ -39,6 +39,7 @@ type engineSpec struct {
 	engineType celeris.EngineType
 	protocol   celeris.Protocol
 	async      bool
+	workers    int // 0: the library default
 }
 
 // engineSpecs maps every probatorium cell-column name to its celeris
@@ -61,6 +62,27 @@ var engineSpecs = map[string]engineSpec{
 		engineType: celeris.Epoll,
 		protocol:   celeris.HTTP1,
 		async:      false,
+	},
+	// Loop-count arm (#1036, 24 Dec): main with Config.Workers = 12. Throwaway branch.
+	"epoll-h1-async-w12": {
+		engineType: celeris.Epoll,
+		protocol:   celeris.HTTP1,
+		async:      true,
+		workers:    12,
+	},
+	// Loop-count arm (#1036, 24 Dec): main with Config.Workers = 12. Throwaway branch.
+	"iouring-h1-async-w12": {
+		engineType: celeris.IOUring,
+		protocol:   celeris.HTTP1,
+		async:      true,
+		workers:    12,
+	},
+	// Loop-count arm (#1036, 24 Dec): main with Config.Workers = 12. Throwaway branch.
+	"adaptive-h1-async-w12": {
+		engineType: celeris.Adaptive,
+		protocol:   celeris.HTTP1,
+		async:      true,
+		workers:    12,
 	},
 	"std-h1": {
 		engineType: celeris.Std,
@@ -124,6 +146,7 @@ func main() {
 		Engine:          spec.engineType,
 		Protocol:        spec.protocol,
 		AsyncHandlers:   spec.async,
+		Workers:         spec.workers,
 		ReadTimeout:     30 * time.Second,
 		WriteTimeout:    30 * time.Second,
 		IdleTimeout:     120 * time.Second,
