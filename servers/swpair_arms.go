@@ -20,7 +20,7 @@ var swArmModule = map[string]string{
 var swArmPin = map[string]string{
 	"main": "v1.5.12-0.20261224031452-d6494fc3fe26",
 	"twin": "v1.5.12-0.20261224031452-d6494fc3fe26",
-	"chg":  "v1.5.12-0.20261224064056-fdebd84b3fb3",
+	"chg":  "v1.5.12-0.20261224160234-ed7d6a7bd618",
 	"pad":  "v1.5.12-0.20261224074417-3c34a4205c18",
 }
 
