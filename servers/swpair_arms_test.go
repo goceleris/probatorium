@@ -8,10 +8,11 @@ import (
 	"testing"
 )
 
-// The lane's modules differ only in the celeris pin, each module requires the
+// The lane's modules differ only in the celeris pin (celeris_swv1511 is the frozen
+// v1.5.11 fork: only the lane's own two files are identical there), each module requires the
 // pin its columns say, and no module replaces celeris.
 func TestSwPairModules(t *testing.T) {
-	dirs := []string{"celeris_swmain", "celeris_swchg", "celeris_swpad"}
+	dirs := []string{"celeris_swmain", "celeris_swchg", "celeris_swpad", "celeris_swp1789", "celeris_swpre2"}
 	files, err := filepath.Glob(filepath.Join(dirs[0], "*.go"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no sources in %s: %v", dirs[0], err)
@@ -29,6 +30,13 @@ func TestSwPairModules(t *testing.T) {
 			}
 		}
 	}
+	for _, f := range []string{"swpair_routes.go", "swpair_buildinfo.go"} {
+		a, errA := os.ReadFile(filepath.Join(dirs[0], f))
+		b, errB := os.ReadFile(filepath.Join("celeris_swv1511", f))
+		if errA != nil || errB != nil || !bytes.Equal(a, b) {
+			t.Errorf("%s differs between %s and celeris_swv1511", f, dirs[0])
+		}
+	}
 	for arm, dir := range swArmModule {
 		mod, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(dir), "go.mod"))
 		if err != nil {
@@ -44,7 +52,7 @@ func TestSwPairModules(t *testing.T) {
 	}
 }
 
-// main and chg are neighbours in every window, and every arm takes a different
+// chg is a neighbour of main and of v1511 in every window, and every arm takes a different
 // place in each window.
 func TestSwPairRows(t *testing.T) {
 	place := map[string]map[int]bool{}
@@ -57,8 +65,10 @@ func TestSwPairRows(t *testing.T) {
 			}
 			place[arm][i] = true
 		}
-		if d := at["main"] - at["chg"]; d != 1 && d != -1 {
-			t.Errorf("window %d: main and chg are not neighbours: %v", w+1, row)
+		for _, other := range []string{"main", "v1511"} {
+			if d := at[other] - at["chg"]; d != 1 && d != -1 {
+				t.Errorf("window %d: %s and chg are not neighbours: %v", w+1, other, row)
+			}
 		}
 	}
 	for arm, p := range place {
