@@ -655,7 +655,8 @@ under the default instead of 34 h. Projected hours of `profile=full` with the op
 start of the `setup` job, before any runner is provisioned and before Deploy (the run has already entered the
 workflow's cluster concurrency group, so it may have queued behind a running one; the step is guarded by exactly
 that dispatch and tested against the model). Dispatch it as two single-arch runs, `target=msa2-server` and then
-`target=msr1`. `arch_exclusive=heavy` is not an alternative for a published run: its documents are refused at
+`target=msr1`. `arch_exclusive=heavy` is an alternative for a published run only once the overlap re-validation's verdict is
+recorded as passed and bound to the committed criteria hash (`docs/arch-exclusion-heavy-verdict.env`, `docs/arch-exclusion-heavy-criteria.sha256`, docs/ARCH-EXCLUSION-VALIDATION.md, last section): until then its documents are refused at
 publish (policy `heavy` failed P6), and the `setup` job refuses a `heavy` dispatch that would publish; `heavy` stays
 available with `publish=false`. These are a model of fixed window lengths and the lock's first-come order, not a
 cluster run: how often the lock really queues a runner is the first thing the validation run measures
@@ -701,7 +702,8 @@ one overlapping heavy pass, the policies, windows with no usable timestamps). It
 
 - in `Bench`, which prints the report after the merge;
 - in the publish gate (`checkDataCompleteness`): a document whose verdict shows a violation, a window that
-  could not be checked, or policy `off` is refused (`BENCH_PUBLISH_FORCE=1` overrides, as for the other
+  could not be checked, or policy `off` is refused, and so is policy `heavy` unless the overlap re-validation's
+  verdict is recorded as passed and covers the document (`BENCH_PUBLISH_FORCE=1` overrides, as for the other
   completeness checks);
 - on demand, `mage BenchArchOverlap` (`BENCH_RESULTS_DIR`, default the latest run; `BENCH_ARCH_EXCLUSIVE`
   to check against another policy), which reads the two `results-<arch>.json` and fails on a forbidden

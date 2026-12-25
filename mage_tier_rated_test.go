@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -321,6 +322,9 @@ func TestNarrowCellsToColumns(t *testing.T) {
 // TestPublishPolicyGate: a mage BenchTier outside the workflow refuses, before
 // the bench, a policy heavy or off run that would publish.
 func TestPublishPolicyGate(t *testing.T) {
+	// no recorded verdict: the behaviour before the record existed, whatever the
+	// working tree holds once a verdict is committed.
+	useVerdictFiles(t, filepath.Join(t.TempDir(), "absent.env"), filepath.Join(t.TempDir(), "absent.sha256"))
 	t.Setenv("BENCH_PUBLISH_FORCE", "")
 	for _, c := range []struct {
 		policy string
