@@ -80,5 +80,5 @@ jobs:
           echo "HOST kernel=$(uname -r) arch=$(uname -m) cpus=$(nproc)"
           python3 -I .github/satwide/WIDE/satw-valid.py ${{ matrix.engine }} "$RUNNER_TEMP/valid"
           rc=$?
-          for f in "$RUNNER_TEMP"/valid/*/server.log; do echo "== $f"; grep -v '^\s*$' "$f" | grep -i 'error\|warn\|panic\|refused' | head -5; done
+          for f in "$RUNNER_TEMP"/valid/*/server.log; do echo "== $f"; { grep -i 'error\|warn\|panic\|refused' "$f" || true; } | head -5 || true; done
           exit $rc

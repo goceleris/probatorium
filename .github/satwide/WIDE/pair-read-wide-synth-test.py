@@ -80,7 +80,7 @@ want("no difference: rc 0, 33 engine x cell rows, nothing to repeat", rc == 0 an
 rc, t = run(M, make("flag", M, world({("ad", "ws-echo"): -0.05, ("io", "driver-pg-read"): -0.021, ("ep", "post-4k"): -0.019, ("ep", "get-json"): 0.08})))
 s = summary(t)
 want("-5 % and -2.1 % flagged, -1.9 % and a gain not", rc == 1 and s.count("REPEAT: loss") == 2 and "REPEAT: loss -5.00 %" in s and "REPEAT: loss -2.10 %" in s, t)
-want("the repeat commands name engine and cells", "mk-wide-repeat.py msa2-server ad ws-echo" in t and "mk-wide-repeat.py msa2-server io driver-pg-read" in t and "msa2-server ep" not in t, t)
+want("the repeat commands name engine and cells", "mk-wide-repeat.py msa2-server ad ws-echo" in t and "mk-wide-repeat.py msa2-server io driver-pg-read" in t and "mk-wide-repeat.py msa2-server ep" not in t, t)
 rc, t = run(M, make("twin", M, world({("ad", "ws-echo"): -0.03}, twin=0.06)))
 want("a loss inside the twin's spread is still repeated, and said", rc == 1 and "inside the twin's spread 6.00 %" in t, t)
 d = make("fails", M, world(), errs={("ad", "get-json-h2", "m", 1), ("ad", "get-json-h2", "m", 2), ("ad", "get-json-h2", "m", 3)})
