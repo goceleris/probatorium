@@ -1,0 +1,84 @@
+# Throwaway validity of the Saturday wide look. Lives only on ab/satwide-20261226; never merged. GitHub-hosted runners only (never a self-hosted label: the
+# cluster is benchmarking). No verdict on any rate.
+name: satwide-valid
+on:
+  push:
+    branches: ["ab/satwide-20261226"]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: reader synthetic test
+        run: |
+          python3 -I .github/satwide/WIDE/pair-read-wide-synth-test.py "$RUNNER_TEMP/synth" | tee "$RUNNER_TEMP/synth.out"
+          grep -q '^SYNTH failed=0$' "$RUNNER_TEMP/synth.out"
+      - name: column tests, the deploy step's own build of every module (both arches), vet, gofmt (report only)
+        run: |
+          set -euo pipefail
+          gofmt -l scenarios/satw.go servers/swpair_arms.go servers/swpair_arms_test.go servers/celeris_satwm* || true
+          go test -count=1 -run SwPair ./servers
+          go test -count=1 -run '^$' ./scenarios ./cmd/runner
+          mkdir -p "$RUNNER_TEMP/out"
+          SWSTEP_OUT="$RUNNER_TEMP/out" go test -tags mage -count=1 -run SwStepBuild .
+          for m in $(cat swstep_modules.txt); do
+            for a in amd64 arm64; do (cd "servers/$m" && GOOS=linux GOARCH=$a CGO_ENABLED=0 go vet . && echo "vet $m $a ok"); done
+          done
+  cells:
+    name: cells ${{ matrix.engine }} ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        engine: [ad, ep, io]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: bench
+          POSTGRES_PASSWORD: bench
+          POSTGRES_DB: bench
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U bench" --health-interval 2s --health-timeout 5s --health-retries 30
+      redis:
+        image: redis:8.2-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: build the servers, the runner and sockcheck
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          for m in celeris_swv1511 celeris_satwm celeris_swkv1 celeris_satwm1; do
+            seed=""; [ -f "servers/$m/randlayout.seed" ] && seed="-ldflags=-randlayout=$(cat "servers/$m/randlayout.seed") -X main.swpairLayoutSeed=$(cat "servers/$m/randlayout.seed")"
+            (cd "servers/$m" && CGO_ENABLED=0 go build -trimpath ${seed:+"$seed"} -o "$GITHUB_WORKSPACE/bin/$m" .)
+          done
+          CGO_ENABLED=0 go build -trimpath -o bin/runner ./cmd/runner
+          CGO_ENABLED=0 go build -trimpath -o bin/sockcheck .github/satwide/WIDE/sockcheck.go
+      - name: seed Postgres and Redis
+        run: ./bin/runner -seed-services "pg=postgres://bench:bench@127.0.0.1:5432/bench?sslmode=disable,redis=127.0.0.1:6379"
+      - name: every cell on each arm
+        run: |
+          set -uo pipefail
+          sudo prlimit --pid "$$" --memlock=unlimited:unlimited
+          echo "HOST kernel=$(uname -r) arch=$(uname -m) cpus=$(nproc)"
+          python3 -I .github/satwide/WIDE/satw-valid.py ${{ matrix.engine }} "$RUNNER_TEMP/valid"
+          rc=$?
+          for f in "$RUNNER_TEMP"/valid/*/server.log; do echo "== $f"; grep -v '^\s*$' "$f" | grep -i 'error\|warn\|panic\|refused' | head -5; done
+          exit $rc

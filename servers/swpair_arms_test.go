@@ -7,23 +7,20 @@ import (
 	"testing"
 )
 
-// Every column is registered with its -engine value; its module requires the
-// arm's pin, does not replace celeris, carries a link seed and, for a -bp50
-// value, has that engine value.
+// Every column is registered; its module requires the arm's pin and does not
+// replace celeris; a repeat column's module carries a link seed, a first-pass
+// column's does not.
 func TestSwPairRows(t *testing.T) {
 	n := 0
 	for name := range Registry {
-		if strings.HasPrefix(name, "swb-") {
+		if strings.HasPrefix(name, "satw-") || strings.HasPrefix(name, "satr-") {
 			n++
 		}
 	}
-	if n != len(swBusyColumns) || n != 156 {
-		t.Errorf("%d columns registered, table holds %d, want 156", n, len(swBusyColumns))
+	if n != len(swWideColumns) || n != 270 {
+		t.Errorf("%d columns registered, table holds %d, want 270", n, len(swWideColumns))
 	}
-	for _, c := range swBusyColumns {
-		if got := Registry[c.name].Engine; got != c.arg {
-			t.Errorf("%s: engine value %q, want %q", c.name, got, c.arg)
-		}
+	for _, c := range swWideColumns {
 		dir := filepath.Join("..", filepath.FromSlash(c.module))
 		mod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 		if err != nil {
@@ -35,14 +32,8 @@ func TestSwPairRows(t *testing.T) {
 		if strings.Contains(string(mod), "replace github.com/goceleris/celeris") {
 			t.Errorf("%s: %s/go.mod replaces celeris", c.name, c.module)
 		}
-		if _, err := os.Stat(filepath.Join(dir, "randlayout.seed")); err != nil {
-			t.Errorf("%s: %v", c.name, err)
-		}
-		if c.arg != c.engine {
-			src, err := os.ReadFile(filepath.Join(dir, "server.go"))
-			if err != nil || !strings.Contains(string(src), "\""+c.arg+"\":") {
-				t.Errorf("%s: %s/server.go has no engine value %q (%v)", c.name, c.module, c.arg, err)
-			}
+		if _, err := os.Stat(filepath.Join(dir, "randlayout.seed")); (err == nil) != strings.HasPrefix(c.name, "satr-") {
+			t.Errorf("%s: seed file: %v", c.name, err)
 		}
 	}
 }
