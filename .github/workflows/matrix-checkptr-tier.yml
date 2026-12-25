@@ -113,6 +113,12 @@ jobs:
           "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
+      - name: Record the Go version of every binary this run builds
+        shell: bash
+        run: |
+          : > "$RUNNER_TEMP/go-version.record"
+          echo "GO_VERSION_RECORD=$RUNNER_TEMP/go-version.record" >> "$GITHUB_ENV"
+
       - name: Use bootstrap-provisioned ansible
         # runner-setup.yml provisioned an ansible-core venv at
         # /tmp/actions-runner-<host>/ansible-venv/ and a collections
@@ -262,6 +268,14 @@ jobs:
           # check.
           VALIDATE_DIFF_STRICT: "1"
         run: mage ValidateDiff
+
+      - name: Put the Go version of the measured binaries into the results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p results
+          cp "$GO_VERSION_RECORD" results/go-version.txt || echo "::warning::no Go version record: this leg is re-run"
+          cat results/go-version.txt || true
 
       - name: Upload results
         if: always()
