@@ -29,7 +29,8 @@ func TestSwStepBuild(t *testing.T) {
 	out := os.Getenv("SWSTEP_OUT")
 	for _, m := range mods {
 		a, err := randLayoutArgs(filepath.Join("servers", m))
-		if err != nil || (len(a) == 1) != strings.HasPrefix(m, "celeris_swctl") {
+		_, noSeed := os.Stat(filepath.Join("servers", m, "randlayout.seed"))
+		if err != nil || (len(a) == 1) != (noSeed == nil) {
 			t.Fatalf("%s: %q, %v", m, a, err)
 		}
 		if out != "" {
