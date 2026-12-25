@@ -16,8 +16,8 @@ func TestSwPairRows(t *testing.T) {
 			n++
 		}
 	}
-	if n != len(swKeepColumns) || n != 159 {
-		t.Errorf("%d columns registered, table holds %d, want 159", n, len(swKeepColumns))
+	if n != len(swKeepColumns) || n != 231 {
+		t.Errorf("%d columns registered, table holds %d, want 231", n, len(swKeepColumns))
 	}
 	for _, c := range swKeepColumns {
 		dir := filepath.Join("..", filepath.FromSlash(c.module))

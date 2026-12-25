@@ -6,7 +6,15 @@ celeris_swkm1
 celeris_swkm2
 celeris_swkm3
 celeris_swkm4
+celeris_swkm5
+celeris_swkm6
+celeris_swkm7
+celeris_swkm8
 celeris_swkv1
 celeris_swkv2
 celeris_swkv3
 celeris_swkv4
+celeris_swkv5
+celeris_swkv6
+celeris_swkv7
+celeris_swkv8
