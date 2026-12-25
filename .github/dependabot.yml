@@ -97,23 +97,37 @@ updates:
     commit-message:
       prefix: "deps(cargo)"
 
-  # ----- npm / bun adapters -----
-  # Bun has no first-class dependabot ecosystem yet, but `npm` reads
-  # the same package.json so the bumps land cleanly. The launchers run
-  # under bun at execution time — this only touches the dependency
-  # graph dependabot can already see.
+  # ----- npm and bun adapters -----
+  # The adapters with a bun.lock are Bun projects to Dependabot: its npm
+  # ecosystem refuses a bun.lock, and failed on these every day. The launchers
+  # of all six run as before; this only touches the dependency graph.
   - package-ecosystem: npm
     directories:
-      - /servers/bunraw
-      - /servers/elysia
       - /servers/express
       - /servers/fastify
-      - /servers/hono
       - /servers/uws
     schedule:
       interval: daily
     groups:
       all-js-deps:
+        patterns:
+          - "*"
+        update-types:
+          - major
+          - minor
+          - patch
+    commit-message:
+      prefix: "deps(js)"
+
+  - package-ecosystem: bun
+    directories:
+      - /servers/bunraw
+      - /servers/elysia
+      - /servers/hono
+    schedule:
+      interval: daily
+    groups:
+      all-bun-deps:
         patterns:
           - "*"
         update-types:
