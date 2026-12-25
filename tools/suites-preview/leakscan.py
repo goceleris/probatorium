@@ -46,8 +46,19 @@ def numbers(node):
         yield node
 
 
+# lines of a tool's own summary, in the suites' log files: the CSVs keep only the last script's throughput
+TOOL = re.compile(r"Requests/sec|Transfer/sec|Latency|req/s|throughput:")
+NUMBER = re.compile(r"(?<![A-Za-z0-9_.])[0-9]+(?:\.[0-9]+)?")
+
+
 def figures(out):
     found = set()
+    for path in glob.glob(os.path.join(out, "**", "*.log"), recursive=True):
+        with open(path, errors="replace") as fh:
+            for line in fh:
+                if TOOL.search(line):
+                    for n in NUMBER.findall(line):
+                        found |= forms(n)
     for path in glob.glob(os.path.join(out, "webfw", "results", "**", "*.json"), recursive=True):
         with open(path) as fh:
             try:
