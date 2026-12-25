@@ -7,20 +7,21 @@ import (
 	"testing"
 )
 
-// Every column is registered on its module; the module requires the arm's pin
-// and does not replace celeris.
+// Every column is registered; its module requires the arm's pin, does not
+// replace celeris and carries a link seed.
 func TestSwPairRows(t *testing.T) {
 	n := 0
 	for name := range Registry {
-		if strings.HasPrefix(name, "swv-") || strings.HasPrefix(name, "swz-") {
+		if strings.HasPrefix(name, "swr-") {
 			n++
 		}
 	}
-	if n != len(swStepColumns) || n != 58 {
-		t.Errorf("%d columns registered, table holds %d, want 58", n, len(swStepColumns))
+	if n != len(swSpreadColumns) || n != 54 {
+		t.Errorf("%d columns registered, table holds %d, want 54", n, len(swSpreadColumns))
 	}
-	for _, c := range swStepColumns {
-		mod, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(c.module), "go.mod"))
+	for _, c := range swSpreadColumns {
+		dir := filepath.Join("..", filepath.FromSlash(c.module))
+		mod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -29,6 +30,9 @@ func TestSwPairRows(t *testing.T) {
 		}
 		if strings.Contains(string(mod), "replace github.com/goceleris/celeris") {
 			t.Errorf("%s: %s/go.mod replaces celeris", c.name, c.module)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "randlayout.seed")); err != nil {
+			t.Errorf("%s: %v", c.name, err)
 		}
 	}
 }
