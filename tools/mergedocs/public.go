@@ -29,6 +29,7 @@ type PublicComposition struct {
 	Dispatches     map[string]PublicDispatch `json:"dispatches"`
 	GapHours       float64                   `json:"gap_hours_between_dispatches"`
 	Reboot         RebootRecord              `json:"reboot"`
+	ArchExclusion  *ArchExclusionRecord      `json:"arch_exclusion,omitempty"`
 	TieFloor       float64                   `json:"tie_floor"`
 	TieMargin      map[string]float64        `json:"tie_margin_by_scenario"`
 	MaxAnchorDrift float64                   `json:"max_anchor_drift"`
@@ -67,7 +68,7 @@ type PublicAnchorSc struct {
 func (c *Composition) Public() PublicComposition {
 	p := PublicComposition{
 		Schema: publicSchema, RefusalsSHA256: c.RefusalsSHA256, Arch: c.Arch, PublishDate: c.Publish.Date,
-		Dispatches: map[string]PublicDispatch{}, GapHours: c.GapHours, Reboot: c.Reboot,
+		Dispatches: map[string]PublicDispatch{}, GapHours: c.GapHours, Reboot: c.Reboot, ArchExclusion: c.ArchExclusion,
 		TieFloor: c.Anchors.TieMarginFloor, TieMargin: c.TieMarginByScenario, MaxAnchorDrift: c.MaxAnchorDrift,
 		DriftWarning: c.Anchors.DriftWarning, Anchors: map[string]PublicAnchor{}, Columns: c.Columns, Twin: c.Twin,
 	}
