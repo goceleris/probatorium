@@ -14,8 +14,12 @@ mkdir -p "$W" && W=$(cd "$W" && pwd) || exit 1
 OUT="$W/out/webfw"; mkdir -p "$OUT"
 [ ! -e "$W/web-frameworks" ] || { echo "$W/web-frameworks exists: use a new work dir"; exit 1; }
 git clone -q https://github.com/the-benchmarker/web-frameworks "$W/web-frameworks" && git -C "$W/web-frameworks" checkout -q "$SHA" || { echo "clone FAILED"; exit 1; }
-git -C "$W/web-frameworks" apply "$T/webfw-celeris.patch" || { echo "celeris patch does not apply"; exit 1; }
-sed -i.orig "s|@CELERIS_VERSION@|$PIN|" "$W/web-frameworks/go/celeris/go.mod" && mv "$W/web-frameworks/go/celeris/go.mod.orig" "$OUT/go.mod.template"
+case " $LIST " in *" go/celeris "*)
+  git -C "$W/web-frameworks" apply "$T/webfw-celeris.patch" || { echo "celeris patch does not apply"; exit 1; }
+  sed -i.orig "s|@CELERIS_VERSION@|$PIN|" "$W/web-frameworks/go/celeris/go.mod" && mv "$W/web-frameworks/go/celeris/go.mod.orig" "$OUT/go.mod.template" ;;
+esac
+# the dummy entry of the hosted proof: the suite's net/http entry under another name
+case " $LIST " in *" go/dummy "*) cp -R "$W/web-frameworks/go/nethttp" "$W/web-frameworks/go/dummy" ;; esac
 cp "$T/webfw-inner.sh" "$W/webfw-inner.sh"
 DOCKER_BUILDKIT=0 docker build --force-rm -t suites-webfw-harness -f "$T/webfw-harness.Dockerfile" "$W/web-frameworks" > "$OUT/harness-build.log" 2>&1 || { echo "harness image build FAILED"; exit 1; }
 cpus=()

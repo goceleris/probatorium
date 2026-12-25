@@ -6,14 +6,14 @@ trap 'chown -R "$HOST_UID:$HOST_GID" "$OUT" "$PWD" 2>/dev/null' EXIT
 git config --global --add safe.directory "$PWD"
 if [ "$MODE" = build ]; then
   # go.sum is refreshed here (the patch carries only the require line); go get may raise shared x/ dependencies
-  go get "github.com/goceleris/celeris@$PIN" > "$OUT/build.log" 2>&1 && go build -o gowebbenchmark . >> "$OUT/build.log" 2>&1 || { echo "gwfb: build FAILED"; exit 1; }
+  { [ -z "$PIN" ] || go get "github.com/goceleris/celeris@$PIN"; } > "$OUT/build.log" 2>&1 && go build -o gowebbenchmark . >> "$OUT/build.log" 2>&1 || { echo "gwfb: build FAILED"; exit 1; }
   git diff -- go.mod go.sum > "$OUT/go-mod.diff"; go version > "$OUT/go-version.txt"; echo "gwfb: builds"; exit 0
 fi
 rc=0
 fds() {  # which engine served: the server's own descriptors, while it runs
   ./gowebbenchmark celeris "$1" 8080 > /dev/null 2>&1 & p=$!; sleep 2
   curl -fsS http://127.0.0.1:8080/hello > /dev/null 2>&1; ls -l "/proc/$p/fd" > "$OUT/engine-fds.$1.txt" 2>&1
-  pkill -9 gowebbenchmark; sleep 1
+  pkill -9 gowebbenchmark; wait "$p" 2>/dev/null; sleep 1
 }
 if [ "$MODE" = check ]; then
   for fw in $LIST; do
@@ -22,7 +22,7 @@ if [ "$MODE" = check ]; then
       got=$(curl -sS --max-time 10 http://127.0.0.1:8080/hello 2>> "$OUT/check.$fw.$ms.log")
       two=$(curl -sS --max-time 10 http://127.0.0.1:8080/hello http://127.0.0.1:8080/hello 2>> "$OUT/check.$fw.$ms.log")
       if [ "$got" = "hello world" ] && [ "$two" = "hello worldhello world" ]; then echo "$fw sleep=$ms: answers"; else echo "$fw sleep=$ms: FAIL"; rc=1; fi
-      pkill -9 gowebbenchmark; sleep 1
+      pkill -9 gowebbenchmark; wait "$p" 2>/dev/null; sleep 1
     done
   done
   fds 0; fds 10
@@ -46,5 +46,5 @@ for f in processtime concurrency cpubound cpubound-concurrency processtime_laten
   bad=$(awk -F, -v n="$want" 'NR>1 { got=0; for (i=2;i<=NF;i++) if ($i+0>0) got++; bad+=n-got } END { print bad+0 }' "$c")
   if [ "$bad" = 0 ]; then echo "$f.csv: complete"; else echo "$f.csv: $bad empty or zero cells: FAIL"; rc=1; fi
 done
-fds 0; fds 10
+case " $LIST " in *" celeris "*) fds 0; fds 10 ;; esac
 exit $rc

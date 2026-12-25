@@ -106,12 +106,8 @@ jobs:
             trap 'exit 143' TERM; trap 'exit 130' INT
             bash "$H/governor.sh" set "$WORK/out/cpufreq-original.tsv" || { echo "::error::the CPU governor did not take effect"; exit 1; }
           fi
-          rc=0
-          IFS=, read -ra ph <<< "$PHASES"
-          for x in "${ph[@]}"; do
-            bash "$GITHUB_WORKSPACE/probatorium/tools/suites-preview/run-$x.sh" bench "$WORK" || rc=1
-          done
-          exit $rc
+          date +%s%N | sha256sum | cut -c1-24 > "$WORK/out/canary.txt"
+          bash "$GITHUB_WORKSPACE/probatorium/tools/suites-preview/run-suites.sh" "$WORK" "$PHASES"
       - name: Restore the CPU governor (second line)
         if: ${{ always() }}
         shell: bash
@@ -141,17 +137,18 @@ jobs:
           rc=$?
           if pgrep -x gowebbenchmark > /dev/null; then echo "a gowebbenchmark process is left"; rc=1; fi
           echo "$rc" > "$WORK/state/after-rc.txt"
+      - name: Job summary (progress lines only)
+        if: ${{ always() }}
+        shell: bash
+        run: bash probatorium/tools/suites-preview/summary.sh "$WORK"
+      - name: Check that no figure is in the public output
+        if: ${{ always() }}
+        shell: bash
+        run: python3 -I -B probatorium/tools/suites-preview/leakscan.py "$WORK"
       - name: Encrypt the results to the public key (CMS, AES-256)
         if: ${{ always() }}
         shell: bash
-        run: |
-          set -euo pipefail
-          cd "$WORK"
-          tar -cf preview-data.tar out state
-          openssl cms -encrypt -binary -stream -aes256 -outform DER -in preview-data.tar -out preview-data.cms \
-            -recip "$GITHUB_WORKSPACE/probatorium/tools/httparena-preview/results-cert.pem"
-          rm -f preview-data.tar
-          echo "encrypted archive: $(stat -c %s preview-data.cms) bytes, sha256 $(sha256sum preview-data.cms | cut -d' ' -f1)"
+        run: bash probatorium/tools/suites-preview/seal.sh "$WORK" probatorium/tools/httparena-preview/results-cert.pem
       - name: Upload the encrypted archive (the only artifact; retention 1 day)
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

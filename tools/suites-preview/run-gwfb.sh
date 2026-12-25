@@ -14,8 +14,12 @@ mkdir -p "$W" && W=$(cd "$W" && pwd) || exit 1
 OUT="$W/out/gwfb"; mkdir -p "$OUT"
 [ ! -e "$W/gwfb" ] || { echo "$W/gwfb exists: use a new work dir"; exit 1; }
 git clone -q https://github.com/smallnest/go-web-framework-benchmark "$W/gwfb" && git -C "$W/gwfb" checkout -q "$SHA" || { echo "clone FAILED"; exit 1; }
-git -C "$W/gwfb" apply "$T/gwfb-celeris.patch" || { echo "celeris patch does not apply"; exit 1; }
-sed -i.orig "s|@CELERIS_VERSION@|$PIN|" "$W/gwfb/go.mod" && mv "$W/gwfb/go.mod.orig" "$OUT/go.mod.template"
+case " $LIST " in
+  *" celeris "*)
+    git -C "$W/gwfb" apply "$T/gwfb-celeris.patch" || { echo "celeris patch does not apply"; exit 1; }
+    sed -i.orig "s|@CELERIS_VERSION@|$PIN|" "$W/gwfb/go.mod" && mv "$W/gwfb/go.mod.orig" "$OUT/go.mod.template" ;;
+  *) PIN= ;;   # the hosted proof runs the suite as it is, with its net/http server as the dummy entry
+esac
 cp "$T/gwfb-inner.sh" "$W/gwfb-inner.sh"
 DOCKER_BUILDKIT=0 docker build --force-rm -t suites-gwfb - < "$T/gwfb.Dockerfile" > "$OUT/image-build.log" 2>&1 || { echo "gwfb image build FAILED"; exit 1; }
 env=(-e LIST="$LIST" -e PIN="$PIN" -e OUT="$OUT" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")
