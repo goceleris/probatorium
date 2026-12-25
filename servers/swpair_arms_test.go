@@ -8,16 +8,16 @@ import (
 	"testing"
 )
 
-// main and chg are the same sources; the v1.5.11 module shares the lane's two
+// main and allcpu are the same sources; the v1.5.11 module shares the lane's two
 // files; each arm's module requires the arm's pin and does not replace celeris.
 func TestSwPairModules(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("celeris_swmain", "*.go"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no sources: %v", err)
 	}
-	got, _ := filepath.Glob(filepath.Join("celeris_swchg", "*.go"))
+	got, _ := filepath.Glob(filepath.Join("celeris_swallcpu", "*.go"))
 	if len(got) != len(files) {
-		t.Errorf("celeris_swchg has %d Go files, celeris_swmain %d", len(got), len(files))
+		t.Errorf("celeris_swallcpu has %d Go files, celeris_swmain %d", len(got), len(files))
 	}
 	same := func(dir, f string) {
 		a, errA := os.ReadFile(filepath.Join("celeris_swmain", f))
@@ -27,7 +27,7 @@ func TestSwPairModules(t *testing.T) {
 		}
 	}
 	for _, f := range files {
-		same("celeris_swchg", filepath.Base(f))
+		same("celeris_swallcpu", filepath.Base(f))
 	}
 	same("celeris_swv1511", "swpair_routes.go")
 	same("celeris_swv1511", "swpair_buildinfo.go")
@@ -45,31 +45,23 @@ func TestSwPairModules(t *testing.T) {
 	}
 }
 
-// 45 columns on arm64, 36 on amd64; only the w12 columns ask for 12 workers, and
-// they run main's binary; the twin runs v1.5.11's.
+// 12 columns, all arm64 epoll, three of each arm, on the arm's module.
 func TestSwPairRows(t *testing.T) {
 	n := map[string]int{}
-	w12 := 0
 	for name, a := range Registry {
-		for _, arch := range []string{"arm64", "amd64"} {
-			if strings.HasPrefix(name, "swv-"+arch+"-") {
-				n[arch]++
-			}
-		}
 		if !strings.HasPrefix(name, "swv-") {
 			continue
 		}
-		if strings.HasSuffix(a.Engine, "-w12") != strings.HasSuffix(name, "-w12") {
+		arm := name[strings.LastIndex(name, "-")+1:]
+		n[arm]++
+		if !strings.HasPrefix(name, "swv-arm64-") || !strings.Contains(name, "-ep-w") || a.Engine != swEngine {
 			t.Errorf("%s: engine %s", name, a.Engine)
 		}
-		if strings.HasSuffix(name, "-w12") {
-			w12++
-			if g, ok := a.Bin.(GoBinary); !strings.HasPrefix(name, "swv-arm64-") || !ok || g.ModuleDir != "servers/celeris_swmain" {
-				t.Errorf("%s: %+v", name, a.Bin)
-			}
+		if g, ok := a.Bin.(GoBinary); !ok || g.ModuleDir != swArmModule[arm] {
+			t.Errorf("%s: %+v", name, a.Bin)
 		}
 	}
-	if n["arm64"] != 45 || n["amd64"] != 36 || w12 != 9 {
-		t.Errorf("columns %v, w12 %d; want 45, 36, 9", n, w12)
+	if len(n) != 4 || n["v1511"] != 3 || n["main"] != 3 || n["allcpu"] != 3 || n["twin"] != 3 {
+		t.Errorf("columns %v; want 3 of each of v1511, main, allcpu, twin", n)
 	}
 }
