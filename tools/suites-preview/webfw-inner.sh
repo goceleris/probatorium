@@ -10,7 +10,7 @@ rc=0
 for fw in $LIST; do
   n=${fw//\//-}; [ -f "$fw/.Makefile" ] || { echo "$n: no Makefile: FAIL"; rc=1; continue; }
   # the Go template's build-cache mounts need BuildKit and would leave its cache on the host: drop them
-  sed -i -E 's/--mount=type=cache,[^ ]+//g' "$fw"/.Dockerfile.*
+  sed -i -E -e 's/--mount=type=cache,[^ ]+//g' -e '/^[[:space:]]+\\$/d' "$fw"/.Dockerfile.*
   echo "$(date -u +%FT%TZ) START $n"
   if [ "$MODE" = check ]; then
     if make -f "$fw/.Makefile" build > "$OUT/$n.log" 2>&1; then
