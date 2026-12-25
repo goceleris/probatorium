@@ -1,0 +1,60 @@
+name: Suites check (hosted)
+
+# Builds each celeris#1315 entry and shows that it answers, on GitHub's runners only. No load is applied, so nothing
+# here is a measurement. Started by pushing this commit to a branch ab/suites-check-*.
+
+on:
+  push:
+    branches: ['ab/suites-check-**']
+
+permissions:
+  contents: read
+
+jobs:
+  webfw:
+    name: web-frameworks entry (contract suite)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/suites-preview
+      - name: Build and run the suite's contract test
+        shell: bash
+        env:
+          LIST: go/celeris go/nethttp go/fasthttp go/fiber go/gin go/breeze go/web c/apex nim/caprese nim/invoker
+          SERVER_CPUS: 0-1
+          LOAD_CPUS: 2-3
+        run: |
+          set +e
+          bash tools/suites-preview/run-webfw.sh check "$RUNNER_TEMP/w"
+          rc=$?
+          for f in "$RUNNER_TEMP"/w/out/webfw/*.log "$RUNNER_TEMP/w/out/webfw/engine-fds.txt"; do [ -f "$f" ] && { echo "::group::$(basename "$f")"; tail -150 "$f"; echo "::endgroup::"; }; done
+          exit $rc
+  gwfb:
+    name: go-web-framework-benchmark entry (answers, gofmt)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/suites-preview
+      - name: Build, then /hello at sleep 0, 10 ms and CPU-bound
+        shell: bash
+        run: |
+          set +e
+          bash tools/suites-preview/run-gwfb.sh check "$RUNNER_TEMP/g"
+          rc=$?
+          for f in "$RUNNER_TEMP"/g/out/gwfb/*.log "$RUNNER_TEMP"/g/out/gwfb/*.txt "$RUNNER_TEMP/g/out/gwfb/go-mod.diff"; do [ -f "$f" ] && { echo "::group::$(basename "$f")"; tail -100 "$f"; echo "::endgroup::"; }; done
+          exit $rc
+      - name: gofmt on the two entries
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/fmt" && cd "$RUNNER_TEMP/fmt"
+          git init -q . && git apply --include='go/celeris/main.go' "$GITHUB_WORKSPACE/tools/suites-preview/webfw-celeris.patch"
+          docker run --rm -v "$RUNNER_TEMP/fmt/go/celeris:/a:ro" -v "$RUNNER_TEMP/g/gwfb/server.go:/b/server.go:ro" golang:1.27.4 \
+            sh -c 'out=$(gofmt -s -l /a/main.go /b/server.go); [ -z "$out" ] || { echo "not formatted: $out"; exit 1; }'
