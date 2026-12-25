@@ -1,0 +1,105 @@
+name: Suites preview (web-frameworks, go-web-framework-benchmark)
+
+# celeris#1315: one pass of the two smaller public suites on msa2-server, through their own scripts, beside the Go
+# references and the leaders. PUBLIC repo: the entry source is in the branch in plain text; RESULTS are not: the job log
+# carries progress and pass/fail only and the one artifact is CMS-encrypted to tools/httparena-preview/results-cert.pem
+# (private key on the maintainer's Mac only). Nothing is sent to the suites' repositories.
+# Started only by a push to ab/suites-preview-20261226 that changes tools/suites-preview/RUN:
+#   phases=webfw,gwfb
+#   governor=performance
+#   reason=...
+# Shape and guard as in httparena-preview.yml; the run holds matrix-tier-cluster.
+
+on:
+  push:
+    branches: [ab/suites-preview-20261226]
+    paths: [tools/suites-preview/RUN]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      phases: ${{ steps.p.outputs.phases }}
+      governor: ${{ steps.p.outputs.governor }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/suites-preview
+      - id: p
+        name: Refuse a malformed request before any host is touched
+        shell: bash
+        run: |
+          set -euo pipefail
+          f=tools/suites-preview/RUN
+          [ -f "$f" ] || { echo "::error::no $f"; exit 1; }
+          phases=$(sed -n 's/^phases=//p' "$f" | head -1); gov=$(sed -n 's/^governor=//p' "$f" | head -1)
+          reason=$(sed -n 's/^reason=//p' "$f" | head -1)
+          [ -n "$(printf '%s' "$reason" | tr -d '[:space:]')" ] && [ "${#reason}" -le 200 ] || { echo "::error::reason empty or over 200 characters"; exit 1; }
+          IFS=, read -ra ph <<< "$phases"
+          [ "${#ph[@]}" -gt 0 ] || { echo "::error::no phases"; exit 1; }
+          for x in "${ph[@]}"; do case "$x" in webfw|gwfb) ;; *) echo "::error::unknown phase: $x"; exit 1 ;; esac; done
+          [ -n "$gov" ] || gov=performance
+          case "$gov" in performance|keep) ;; *) echo "::error::governor must be performance or keep"; exit 1;; esac
+          { echo "phases=$phases"; echo "governor=$gov"; } >> "$GITHUB_OUTPUT"
+
+  cluster-guard:
+    name: cluster-guard
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      checked_at: ${{ steps.guard.outputs.checked_at }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/stresstally
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Refuse if a run is pending in the cluster group
+        id: guard
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GUARD_DIR: ${{ runner.temp }}/guard
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/stresstally" ./tools/stresstally
+          bash tools/stresstally/guard.sh
+          "$RUNNER_TEMP/stresstally" guard -dir "$GUARD_DIR" -self "$RUN_ID"
+
+  cluster:
+    name: cluster
+    needs: [plan, cluster-guard]
+    # never on an old guard verdict (see celeris-stress.yml): a re-run dispatches anew
+    if: ${{ needs.cluster-guard.result == 'success' && needs.cluster-guard.outputs.attempt == github.run_attempt }}
+    concurrency:
+      group: matrix-tier-cluster
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/suites-preview-cluster.yml
+    with:
+      phases: ${{ needs.plan.outputs.phases }}
+      governor: ${{ needs.plan.outputs.governor }}
+      guard_checked_at: ${{ needs.cluster-guard.outputs.checked_at }}
+    secrets:
+      TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+      TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+      RUNNER_PAT: ${{ secrets.RUNNER_PAT }}
+      CLUSTER_SSH_KEY: ${{ secrets.CLUSTER_SSH_KEY }}

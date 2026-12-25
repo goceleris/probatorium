@@ -1,0 +1,191 @@
+name: Suites preview (cluster)
+
+# The cluster half of suites-preview.yml, which holds matrix-tier-cluster for the whole workflow (none declared here).
+# The host job records the before-state, runs the phases, records the after-state and FAILS if anything was left behind.
+# Images are compared with THIS run's before-capture (not with the HttpArena preview's baseline of 22 Nov).
+
+on:
+  workflow_call:
+    inputs:
+      phases:
+        type: string
+        required: true
+      governor:
+        type: string
+        required: true
+      guard_checked_at:
+        type: string
+        required: true
+    secrets:
+      TS_OAUTH_CLIENT_ID:
+        required: true
+      TS_OAUTH_SECRET:
+        required: true
+      RUNNER_PAT:
+        required: true
+      CLUSTER_SSH_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    name: bootstrap cluster runners
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cluster-runner-up
+        env:
+          CLUSTER_SSH_KEY: ${{ secrets.CLUSTER_SSH_KEY }}
+        with:
+          tailscale-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          tailscale-oauth-secret:    ${{ secrets.TS_OAUTH_SECRET }}
+          gh-runner-pat:             ${{ secrets.RUNNER_PAT }}
+          wait-for-manifest-clear:   "true"
+          wait-timeout-seconds:      "1800"
+      - name: Confirm the msa2-server runner is online
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_PAT }}
+          REPO: ${{ github.repository }}
+          MATRIX: '{"include":[{"host":"msa2-server","arch":"amd64"}]}'
+        run: bash tools/stresstally/runners-online.sh
+
+  host:
+    name: host msa2-server
+    needs: bootstrap
+    if: ${{ needs.bootstrap.outputs.attempt == github.run_attempt }}
+    runs-on: [self-hosted, celeris-cluster, msa2-server]
+    timeout-minutes: 420
+    permissions:
+      contents: read
+    steps:
+      - name: Set the work directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_TEMP/" in /tmp/celeris-results/*) echo "::error::runner temp is under results_root"; exit 1;; esac
+          echo "WORK=$RUNNER_TEMP/suites-preview" >> "$GITHUB_ENV"
+      - name: Check out the preview tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/suites-preview
+            tools/httparena-preview
+          path: probatorium
+      - name: Record the before-state
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK/out"
+          bash probatorium/tools/httparena-preview/capture-state.sh before "$WORK/state"
+          cp "$WORK/state/before/docker-image-ids.txt" "$WORK/images-before.ids"
+      - name: Run the requested suites
+        shell: bash
+        env:
+          PHASES: ${{ inputs.phases }}
+          GOVERNOR: ${{ inputs.governor }}
+        run: |
+          set -uo pipefail
+          H="$GITHUB_WORKSPACE/probatorium/tools/httparena-preview"
+          if [ "$GOVERNOR" = performance ]; then
+            got=$(awk -F'\t' '!/^#/ {print $2}' "$WORK/state/before/cpufreq.txt" | sort -u | tr '\n' ' ')
+            want=$(grep -v -E '^\s*(#|$)' "$H/cpufreq-baseline.txt" | tr '\n' ' ')
+            if [ "$got" != "$want" ]; then echo "::error::host governor set differs from the baseline: refusing to change it"; exit 1; fi
+            trap 'bash "$H/governor.sh" restore "$WORK/out/cpufreq-original.tsv"' EXIT
+            trap 'exit 143' TERM; trap 'exit 130' INT
+            bash "$H/governor.sh" set "$WORK/out/cpufreq-original.tsv" || { echo "::error::the CPU governor did not take effect"; exit 1; }
+          fi
+          rc=0
+          IFS=, read -ra ph <<< "$PHASES"
+          for x in "${ph[@]}"; do
+            bash "$GITHUB_WORKSPACE/probatorium/tools/suites-preview/run-$x.sh" bench "$WORK" || rc=1
+          done
+          exit $rc
+      - name: Restore the CPU governor (second line)
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set +e
+          if [ -s "$WORK/out/cpufreq-original.tsv" ]; then
+            bash probatorium/tools/httparena-preview/governor.sh restore "$WORK/out/cpufreq-original.tsv" || { echo "::error::CPU governor NOT restored"; exit 1; }
+          else
+            echo "governor: no record written, nothing to restore"
+          fi
+      - name: Remove what the run pulled and built, then show nothing is left behind
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set +e
+          cd "$WORK" || exit 1
+          # every container that was not there before (the suites start their servers unnamed)
+          docker ps -aq | while read -r c; do grep -q "^$c " state/before/docker-ps-a.txt || docker rm -f -v "$c" > /dev/null 2>&1; done
+          if [ -s images-before.ids ]; then
+            docker images --format '{{.ID}} {{.Repository}}:{{.Tag}}' | while read -r id ref; do
+              grep -qxF "$id" images-before.ids && continue
+              [ "$ref" = "<none>:<none>" ] || docker rmi "$ref" > /dev/null 2>&1
+            done
+            docker images -q | sort -u | while read -r id; do grep -qxF "$id" images-before.ids || docker rmi "$id" > /dev/null 2>&1; done
+          fi
+          bash "$GITHUB_WORKSPACE/probatorium/tools/httparena-preview/capture-state.sh" after "$WORK/state" "$WORK/images-before.ids"
+          rc=$?
+          if pgrep -x gowebbenchmark > /dev/null; then echo "a gowebbenchmark process is left"; rc=1; fi
+          echo "$rc" > "$WORK/state/after-rc.txt"
+      - name: Encrypt the results to the public key (CMS, AES-256)
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$WORK"
+          tar -cf preview-data.tar out state
+          openssl cms -encrypt -binary -stream -aes256 -outform DER -in preview-data.tar -out preview-data.cms \
+            -recip "$GITHUB_WORKSPACE/probatorium/tools/httparena-preview/results-cert.pem"
+          rm -f preview-data.tar
+          echo "encrypted archive: $(stat -c %s preview-data.cms) bytes, sha256 $(sha256sum preview-data.cms | cut -d' ' -f1)"
+      - name: Upload the encrypted archive (the only artifact; retention 1 day)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-data
+          path: ${{ env.WORK }}/preview-data.cms
+          if-no-files-found: error
+          retention-days: 1
+      - name: Fail when something was left behind
+        if: ${{ always() }}
+        shell: bash
+        run: test "$(cat "$WORK/state/after-rc.txt" 2>/dev/null || echo 1)" = 0
+      - name: Wipe the work directory
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf "$WORK" 2>/dev/null || sudo -n rm -rf "$WORK"   # a cancelled container run can leave root-owned files
+
+  teardown:
+    name: teardown cluster runners
+    needs: [bootstrap, host]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cluster-runner-down
+        env:
+          CLUSTER_SSH_KEY: ${{ secrets.CLUSTER_SSH_KEY }}
+        with:
+          tailscale-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          tailscale-oauth-secret:    ${{ secrets.TS_OAUTH_SECRET }}
+          gh-runner-pat:             ${{ secrets.RUNNER_PAT }}
+          forensics-reason:          suites-preview host=${{ needs.host.result }}

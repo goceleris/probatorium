@@ -1,0 +1,102 @@
+From 20478b5ddb0542a8637abaffbe6c8b9e37ac4eb7 Mon Sep 17 00:00:00 2001
+From: Albert Bausili <albert.bausili@gmail.com>
+Date: Sat, 26 Dec 2026 00:22:20 +0100
+Subject: [PATCH] add celeris
+
+---
+ go.mod    |  1 +
+ libs.sh   |  2 +-
+ server.go | 32 ++++++++++++++++++++++++++++++++
+ 3 files changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/go.mod b/go.mod
+index a3a7c47..d30d7e3 100644
+--- a/go.mod
++++ b/go.mod
+@@ -20,6 +20,7 @@ require (
+ 	github.com/go-playground/lars v4.0.1+incompatible
+ 	github.com/go-playground/pure v4.2.0+incompatible
+ 	github.com/go-zoo/bone v1.3.0
++	github.com/goceleris/celeris @CELERIS_VERSION@
+ 	github.com/gocraft/web v0.0.0-20190207150652-9707327fb69b
+ 	github.com/gofiber/fiber/v2 v2.52.14
+ 	github.com/gogearbox/gearbox v1.2.4
+diff --git a/libs.sh b/libs.sh
+index a26e7ce..aec4878 100755
+--- a/libs.sh
++++ b/libs.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+ 
+-web_frameworks=("default" "atreugo" "beego" "bone" "chi" "denco" "don" "echo"  "fasthttp" \
++web_frameworks=("default" "atreugo" "beego" "bone" "celeris" "chi" "denco" "don" "echo"  "fasthttp" \
+ "fasthttp-routing" "fasthttp/router" "fiber" "gear" "gearbox" "gin" "goframe" "goji" "gorestful" \
+ "gorilla" "gorouter" "gorouterfasthttp" "go-ozzo" "goyave" "httprouter" "httptreemux" "httpz" \
+ "indigo" "lars" "lemmego" "lion" "muxie" "negroni" "pat" "pulse" "pure" "r2router" "tango" "tiger" \
+diff --git a/server.go b/server.go
+index 007594d..bc7d8d9 100644
+--- a/server.go
++++ b/server.go
+@@ -6,6 +6,7 @@ import (
+ 	"io"
+ 	"io/ioutil"
+ 	"log"
++	"log/slog"
+ 	"net/http"
+ 	"os"
+ 	"runtime"
+@@ -35,6 +36,7 @@ import (
+ 	"github.com/go-playground/lars"
+ 	"github.com/go-playground/pure"
+ 	"github.com/go-zoo/bone"
++	"github.com/goceleris/celeris"
+ 	"github.com/gocraft/web"
+ 	"github.com/gofiber/fiber/v2"
+ 	"github.com/gogearbox/gearbox"
+@@ -129,6 +131,8 @@ func main() {
+ 		startBone()
+ 	case "bxog":
+ 		startBxog()
++	case "celeris":
++		startCeleris()
+ 	case "chi":
+ 		startChi()
+ 	case "denco":
+@@ -354,6 +358,34 @@ func startBxog() {
+ 	mux.Start(":" + strconv.Itoa(port))
+ }
+ 
++// celeris
++func celerisHandler(c *celeris.Context) error {
++	if cpuBound {
++		pow(target)
++	} else {
++		if sleepTime > 0 {
++			time.Sleep(sleepTimeDuration)
++		} else {
++			runtime.Gosched()
++		}
++	}
++	return c.Blob(200, "text/plain", message)
++}
++
++func startCeleris() {
++	s := celeris.New(celeris.Config{
++		Addr:   ":" + strconv.Itoa(port),
++		Logger: slog.New(slog.DiscardHandler),
++	})
++	route := s.GET("/hello", celerisHandler)
++	// celeris runs a handler on its event loop unless the route says otherwise;
++	// a handler that sleeps or computes for milliseconds is marked Async.
++	if cpuBound || sleepTime > 0 {
++		route.Async()
++	}
++	log.Fatal(s.Start())
++}
++
+ // chi
+ func startChi() {
+ 	// Create a router instance.
+-- 
+2.56.0
+

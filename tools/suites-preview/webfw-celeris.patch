@@ -1,0 +1,293 @@
+From aa03fbb15245dd14a70c73f46382048674ddb131 Mon Sep 17 00:00:00 2001
+From: Albert Bausili <albert.bausili@gmail.com>
+Date: Sat, 26 Dec 2026 00:22:15 +0100
+Subject: [PATCH] go/celeris: add the celeris entry (v2 contract)
+
+---
+ go/celeris/config.yaml |   6 ++
+ go/celeris/go.mod      |   5 +
+ go/celeris/main.go     | 233 +++++++++++++++++++++++++++++++++++++++++
+ go/config.yaml         |   2 +
+ 4 files changed, 246 insertions(+)
+ create mode 100644 go/celeris/config.yaml
+ create mode 100644 go/celeris/go.mod
+ create mode 100644 go/celeris/main.go
+
+diff --git a/go/celeris/config.yaml b/go/celeris/config.yaml
+new file mode 100644
+index 0000000..0fc1d4e
+--- /dev/null
++++ b/go/celeris/config.yaml
+@@ -0,0 +1,6 @@
++framework:
++  github: goceleris/celeris
++  version: 1.6
++
++  engines:
++    - celeris
+diff --git a/go/celeris/go.mod b/go/celeris/go.mod
+new file mode 100644
+index 0000000..26bd9a1
+--- /dev/null
++++ b/go/celeris/go.mod
+@@ -0,0 +1,5 @@
++module main
++
++go 1.27.4
++
++require github.com/goceleris/celeris @CELERIS_VERSION@
+diff --git a/go/celeris/main.go b/go/celeris/main.go
+new file mode 100644
+index 0000000..59554bb
+--- /dev/null
++++ b/go/celeris/main.go
+@@ -0,0 +1,233 @@
++package main
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"io"
++	"log/slog"
++	"math/big"
++	"mime"
++	"mime/multipart"
++	"net/url"
++	"os"
++	"strings"
++
++	"github.com/goceleris/celeris"
++)
++
++func main() {
++	server := celeris.New(celeris.Config{
++		Addr:   ":3000",
++		Logger: slog.New(slog.DiscardHandler),
++	})
++	server.GET("/", empty)
++	server.POST("/user", empty)
++	server.GET("/user/:id", user)
++	server.GET("/serialization", serialization)
++	server.POST("/deserialization", deserialization)
++	server.POST("/upload", upload)
++	if err := server.Start(); err != nil {
++		os.Exit(1)
++	}
++}
++
++func empty(c *celeris.Context) error {
++	return c.NoContent(200)
++}
++
++func user(c *celeris.Context) error {
++	// Route parameters arrive as sent; the scenario requires the decoded value.
++	id, err := url.PathUnescape(c.Param("id"))
++	if err != nil || !asciiRange(id, '0', '9') {
++		return c.NoContent(400)
++	}
++	return c.JSON(200, map[string]string{"id": id})
++}
++
++func serialization(c *celeris.Context) error {
++	query, err := url.ParseQuery(c.RawQuery())
++	if err != nil || len(query) != 1 || len(query["seed"]) != 1 || !asciiRange(query["seed"][0], 'a', 'z') {
++		return c.NoContent(400)
++	}
++
++	items := make([]map[string]string, 100)
++	for i := range items {
++		items[i] = map[string]string{"seed": query["seed"][0]}
++	}
++	return c.JSON(200, items)
++}
++
++func deserialization(c *celeris.Context) error {
++	mediaType, _, err := mime.ParseMediaType(c.Header("content-type"))
++	if err != nil || !isJSON(mediaType) {
++		return c.NoContent(415)
++	}
++	if c.RawQuery() != "" {
++		return c.NoContent(400)
++	}
++
++	var body map[string]json.RawMessage
++	if c.BindJSON(&body) != nil {
++		return c.NoContent(400)
++	}
++
++	var items []map[string]json.RawMessage
++	if json.Unmarshal(body["items"], &items) != nil || len(items) != 100 {
++		return c.NoContent(400)
++	}
++
++	var checksum int64
++	for _, item := range items {
++		raw := item["id"]
++		if len(raw) == 0 || !((raw[0] >= '0' && raw[0] <= '9') || raw[0] == '-') {
++			return c.NoContent(400)
++		}
++		id, ok := new(big.Rat).SetString(string(raw))
++		if !ok || !id.IsInt() || id.Sign() < 0 || !id.Num().IsInt64() || id.Num().Int64() > 1_000_000 {
++			return c.NoContent(400)
++		}
++		checksum += id.Num().Int64()
++	}
++	return c.JSON(200, map[string]int64{"count": 100, "checksum": checksum})
++}
++
++type uploadResult struct {
++	FirstByte *byte  `json:"first_byte"`
++	LastByte  *byte  `json:"last_byte"`
++	Checksum  string `json:"checksum"`
++}
++
++// upload reads the parts with mime/multipart, as the net/http and fasthttp
++// entries do: an EOF inside the headers of a trailing part otherwise looks like
++// a complete body.
++func upload(c *celeris.Context) error {
++	contentType := c.Header("content-type")
++	mediaType := strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0])
++	if !strings.EqualFold(mediaType, "multipart/form-data") {
++		return c.NoContent(415)
++	}
++	_, params, err := mime.ParseMediaType(contentType)
++	if err != nil || !validBoundary(params["boundary"]) {
++		return c.NoContent(400)
++	}
++	body := &multipartBody{source: bytes.NewReader(c.Body()), finalBoundary: "--" + params["boundary"] + "--", matches: true}
++	reader := multipart.NewReader(body, params["boundary"])
++
++	var result uploadResult
++	var first, last byte
++	fileFields := 0
++	validFile := false
++	for {
++		part, err := reader.NextRawPart()
++		if err == io.EOF {
++			break
++		}
++		if err != nil {
++			return c.NoContent(400)
++		}
++
++		_, disposition, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
++		if err != nil {
++			return c.NoContent(400)
++		}
++		filename, hasFilename := disposition["filename"]
++		if disposition["name"] == "file" && !(hasFilename && filename == "") {
++			fileFields++
++			if hasFilename {
++				hash := sha256.New()
++				buffer := make([]byte, 32*1024)
++				for {
++					n, readErr := part.Read(buffer)
++					if n > 0 {
++						if result.FirstByte == nil {
++							first = buffer[0]
++							result.FirstByte, result.LastByte = &first, &last
++						}
++						last = buffer[n-1]
++						_, _ = hash.Write(buffer[:n])
++					}
++					if readErr == io.EOF {
++						break
++					}
++					if readErr != nil {
++						return c.NoContent(400)
++					}
++				}
++				result.Checksum = hex.EncodeToString(hash.Sum(nil))
++				validFile = true
++			}
++		}
++		if _, err := io.Copy(io.Discard, part); err != nil {
++			return c.NoContent(400)
++		}
++		_ = part.Close()
++	}
++	if fileFields != 1 || !validFile {
++		return c.NoContent(400)
++	}
++	return c.JSON(200, result)
++}
++
++func asciiRange(value string, low, high byte) bool {
++	if len(value) != 8 {
++		return false
++	}
++	for i := range len(value) {
++		if value[i] < low || value[i] > high {
++			return false
++		}
++	}
++	return true
++}
++
++func isJSON(mediaType string) bool {
++	return mediaType == "application/json" || mediaType == "application/jsonrequest" ||
++		mediaType == "text/x-json" || strings.HasSuffix(mediaType, "+json")
++}
++
++func validBoundary(boundary string) bool {
++	if len(boundary) == 0 || len(boundary) > 70 || boundary[len(boundary)-1] == ' ' {
++		return false
++	}
++	for i := range len(boundary) {
++		c := boundary[i]
++		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
++			(c >= 'a' && c <= 'z') || strings.ContainsRune("'()+_,.-/:=? ", rune(c))) {
++			return false
++		}
++	}
++	return true
++}
++
++type multipartBody struct {
++	source        io.Reader
++	finalBoundary string
++	position      int
++	matches       bool
++}
++
++func (body *multipartBody) Read(buffer []byte) (int, error) {
++	n, err := body.source.Read(buffer)
++	for _, char := range buffer[:n] {
++		switch {
++		case char == '\n':
++			body.position = 0
++			body.matches = true
++		case !body.matches:
++		case body.position < len(body.finalBoundary):
++			if char == body.finalBoundary[body.position] {
++				body.position++
++			} else {
++				body.matches = false
++			}
++		case char != ' ' && char != '\t' && char != '\r':
++			body.matches = false
++		}
++	}
++	if err == io.EOF && (!body.matches || body.position != len(body.finalBoundary)) {
++		err = io.ErrUnexpectedEOF
++	}
++	return n, err
++}
+diff --git a/go/config.yaml b/go/config.yaml
+index 7a727ed..3620be4 100644
+--- a/go/config.yaml
++++ b/go/config.yaml
+@@ -10,6 +10,8 @@ language:
+       command: /go/bin/app
+     gnet:
+       command: /go/bin/app
++    celeris:
++      command: /go/bin/app
+ 
+ framework:
+   engines:
+-- 
+2.56.0
+
