@@ -114,5 +114,11 @@ jobs:
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/fmt" && cd "$RUNNER_TEMP/fmt"
           git init -q . && git apply --include='go/celeris/main.go' "$GITHUB_WORKSPACE/tools/suites-preview/webfw-celeris.patch"
-          docker run --rm -v "$RUNNER_TEMP/fmt/go/celeris:/a:ro" -v "$RUNNER_TEMP/g/gwfb/server.go:/b/server.go:ro" golang:1.27.4 \
-            sh -c 'out=$(gofmt -s -l /a/main.go /b/server.go); [ -z "$out" ] || { echo "not formatted: $out"; exit 1; }'
+          # server.go is the suite's file: fail on it only when the patch is what unformats it
+          git -C "$RUNNER_TEMP/g/gwfb" show HEAD:server.go > "$RUNNER_TEMP/fmt/upstream_server.go"
+          docker run --rm -v "$RUNNER_TEMP/fmt:/a:ro" -v "$RUNNER_TEMP/g/gwfb/server.go:/b/server.go:ro" golang:1.27.4 sh -c '
+            out=$(gofmt -s -l /a/go/celeris/main.go); [ -z "$out" ] || { echo "not formatted: $out"; exit 1; }
+            if [ -n "$(gofmt -l /b/server.go)" ]; then
+              if [ -z "$(gofmt -l /a/upstream_server.go)" ]; then echo "the patch leaves server.go unformatted"; exit 1; fi
+              echo "server.go is unformatted upstream already: not judged"
+            fi'

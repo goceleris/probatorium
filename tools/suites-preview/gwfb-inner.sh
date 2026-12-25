@@ -5,8 +5,9 @@ set -uo pipefail
 trap 'chown -R "$HOST_UID:$HOST_GID" "$OUT" "$PWD" 2>/dev/null' EXIT
 git config --global --add safe.directory "$PWD"
 if [ "$MODE" = build ]; then
-  # go.sum is refreshed here (the patch carries only the require line); go get may raise shared x/ dependencies
-  { [ -z "$PIN" ] || go get "github.com/goceleris/celeris@$PIN"; } > "$OUT/build.log" 2>&1 && go build -o gowebbenchmark . >> "$OUT/build.log" 2>&1 || { echo "gwfb: build FAILED"; exit 1; }
+  # go.sum is refreshed here (the patch carries only the require line); go get may raise shared x/ dependencies.
+  # -mod=mod: the suite's own go.mod needs updates at ddf27049, so a read-only build of it fails
+  { [ -z "$PIN" ] || go get "github.com/goceleris/celeris@$PIN"; } > "$OUT/build.log" 2>&1 && go build -mod=mod -o gowebbenchmark . >> "$OUT/build.log" 2>&1 || { echo "gwfb: build FAILED"; exit 1; }
   git diff -- go.mod go.sum > "$OUT/go-mod.diff"; go version > "$OUT/go-version.txt"; echo "gwfb: builds"; exit 0
 fi
 rc=0

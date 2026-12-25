@@ -5,7 +5,7 @@ set -uo pipefail
 W=${1:?work dir}
 touch "$W/console.txt"
 { echo '### suites preview'; echo '```'
-  grep -E '^[0-9TZ:-]+ (START|STOP) |result files|\.csv: |done rc=' "$W/console.txt"
+  grep -E '^[0-9TZ:-]+ (START|STOP) |result files|\.csv: |done rc=|^gwfb: |FAILED$' "$W/console.txt"
   echo '```'; } > "$W/summary.txt"
 cat "$W/summary.txt" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 echo "--- job summary as written ---"; cat "$W/summary.txt"
