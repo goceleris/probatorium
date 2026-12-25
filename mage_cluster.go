@@ -251,13 +251,20 @@ func Deploy() error {
 		return err
 	}
 	for _, c := range goComps {
+		// Throwaway lane (ab/swrl*): a module with a randlayout.seed file is
+		// linked with that seed (mage_randlayout.go).
+		extra, err := randLayoutArgs(filepath.Join("servers", c))
+		if err != nil {
+			return err
+		}
 		for _, arch := range []string{"amd64", "arm64"} {
 			jobs = append(jobs, bin{
-				label:  "competitor " + c + " linux/" + arch,
+				label:  "competitor " + c + " linux/" + arch + " " + strings.Join(extra, " "),
 				module: filepath.Join("servers", c),
 				pkg:    ".",
 				out:    filepath.Join(stagingDir, "competitor-"+c+"-"+arch),
 				arch:   arch,
+				args:   extra,
 			})
 		}
 	}

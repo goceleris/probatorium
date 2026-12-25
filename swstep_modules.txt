@@ -1,0 +1,11 @@
+celeris_swallcpu
+celeris_swctl1
+celeris_swctl2
+celeris_swctlac1
+celeris_swctlac2
+celeris_swctlac3
+celeris_swmain
+celeris_swprofac
+celeris_swprofm
+celeris_swprofv
+celeris_swv1511
