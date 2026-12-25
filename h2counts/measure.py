@@ -265,9 +265,10 @@ def blob(fn):
 
 def writer(fn):
     """Instructions in the response writer and the de-duplication it calls:
-    WriteResponse (all of them), NamesTwice, OneOfEach and strings.EqualFold."""
+    WriteResponse (all of them), oneFraming and framingName where they are not
+    inlined, NamesTwice, OneOfEach and strings.EqualFold."""
     return sum(v for k, v in fn.items() if re.search(
-        r"\.WriteResponse$|stream\.NamesTwice|stream\.OneOfEach|^strings\.EqualFold", k))
+        r"\.WriteResponse$|internal/conn\.(oneFraming|framingName)$|stream\.NamesTwice|stream\.OneOfEach|^strings\.EqualFold", k))
 
 
 def med(reps, key):
