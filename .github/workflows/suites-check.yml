@@ -1,7 +1,7 @@
 name: Suites check (hosted)
 
 # First the results path with a dummy entry (logs, job summary, encrypted artifact; no figure may show in the public
-# log). Only when that passed: build each celeris#1315 entry and show that it answers, with no load applied. GitHub-hosted
+# log), one job per suite. Only when a suite's own job passed: build that suite's celeris#1315 entry and show that it answers, with no load applied. GitHub-hosted
 # runners only; no secret is used. Started by pushing this commit to a branch ab/suites-check-*.
 
 on:
@@ -12,14 +12,14 @@ permissions:
   contents: read
 
 jobs:
-  dummy:
-    name: results path with a dummy entry (no figure in the public log)
+  dummy-webfw:
+    name: web-frameworks results path with a dummy entry (no figure in the public log)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - name: Set the work directory
         shell: bash
-        run: echo "W=$RUNNER_TEMP/suites-dummy" >> "$GITHUB_ENV"
+        run: echo "W=$RUNNER_TEMP/suites-dummy-webfw" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -32,17 +32,16 @@ jobs:
           set -euo pipefail
           mkdir -p "$W/out"
           bash tools/httparena-preview/capture-state.sh before "$W/state"
-      - name: Run both suites with their dummy entries (the net/http server, real load tools, real figures)
+      - name: Run web-frameworks with its dummy entry (the net/http entry, real load tool, real figures)
         shell: bash
         env:
           WEBFW_LIST: go/dummy
-          GWFB_LIST: default
           SERVER_CPUS: 0-1
           LOAD_CPUS: 2-3
         run: |
           set -uo pipefail
           date +%s%N | sha256sum | cut -c1-24 > "$W/out/canary.txt"
-          bash tools/suites-preview/run-suites.sh "$W" webfw,gwfb
+          bash tools/suites-preview/run-suites.sh "$W" webfw
       - name: Record the after-state
         if: ${{ always() }}
         shell: bash
@@ -63,13 +62,65 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: preview-data
+          name: preview-data-webfw
+          path: ${{ env.W }}/preview-data.cms
+          if-no-files-found: error
+          retention-days: 1
+  dummy-gwfb:
+    name: go-web-framework-benchmark results path with a dummy entry (no figure in the public log)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Set the work directory
+        shell: bash
+        run: echo "W=$RUNNER_TEMP/suites-dummy-gwfb" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/suites-preview
+            tools/httparena-preview
+      - name: Record the before-state
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$W/out"
+          bash tools/httparena-preview/capture-state.sh before "$W/state"
+      - name: Run go-web-framework-benchmark with its dummy entry (the net/http server, the suite's three scripts, real figures)
+        shell: bash
+        env:
+          GWFB_LIST: default
+        run: |
+          set -uo pipefail
+          date +%s%N | sha256sum | cut -c1-24 > "$W/out/canary.txt"
+          bash tools/suites-preview/run-suites.sh "$W" gwfb
+      - name: Record the after-state
+        if: ${{ always() }}
+        shell: bash
+        run: bash tools/httparena-preview/capture-state.sh after "$W/state" "$W/state/before/docker-image-ids.txt" || echo "after-state differs (not judged on a hosted runner)"
+      - name: Job summary (progress lines only)
+        if: ${{ always() }}
+        shell: bash
+        run: bash tools/suites-preview/summary.sh "$W"
+      - name: Check that no figure is in the public output
+        if: ${{ always() }}
+        shell: bash
+        run: python3 -I -B tools/suites-preview/leakscan.py "$W"
+      - name: Encrypt the results to the public key (CMS, AES-256)
+        if: ${{ always() }}
+        shell: bash
+        run: bash tools/suites-preview/seal.sh "$W" tools/httparena-preview/results-cert.pem
+      - name: Upload the encrypted archive (the only artifact; retention 1 day)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-data-gwfb
           path: ${{ env.W }}/preview-data.cms
           if-no-files-found: error
           retention-days: 1
   webfw:
     name: web-frameworks entry (contract suite)
-    needs: dummy
+    needs: dummy-webfw
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -91,7 +142,7 @@ jobs:
           exit $rc
   gwfb:
     name: go-web-framework-benchmark entry (answers, gofmt)
-    needs: dummy
+    needs: dummy-gwfb
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
