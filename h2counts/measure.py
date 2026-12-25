@@ -3,7 +3,8 @@
 handler headers, HTTP/2 and HTTP/1.1, for two builds of one celeris revision
 (throwaway branch).
 
-Arm A: celeris c3ac63df. Arm B: the same with final.patch applied.
+Arm A: celeris c3ac63df. Arm B: the same with final.patch applied (the two
+files of the native HTTP/2 writers; Context.Blob is the same source in both).
 Instructions: valgrind callgrind, self counts per function, one server process
 per arm instance. Allocations: runtime.MemStats of a server run without
 valgrind. Both arms have the two adaptive-promotion time limits in handler.go
@@ -27,8 +28,13 @@ OUT = os.path.join(WORK, "out")
 BASE = "c3ac63dfa54a453fc1cd06cfb34e21006a4320c3"
 ARMS = ("A", "B")
 INSTANCES = ("A", "B", "A", "B")
-PROTOS = ("h2", "h1")
-HEADERS = (0, 1, 3, 8)
+# (case name, protocol, path): handler headers are the digit in the path
+CASES = ([("h2 inline %s %d" % (t, n), "h2", "/%s%d" % (p, n)) for t, p, ns in
+          (("text/plain", "b", (0, 1, 3, 8)), ("text/html", "h", (0,))) for n in ns]
+         + [("h2 pool %s %d" % (t, n), "h2", "/%s%d" % (p, n)) for t, p, ns in
+            (("text/plain", "ab", (0, 1, 3, 8)), ("text/html", "ah", (0,))) for n in ns]
+         + [("h1 inline %s %d" % (t, n), "h1", "/%s%d" % (p, n)) for t, p, ns in
+            (("text/plain", "b", (0, 1, 3, 8)), ("text/html", "h", (0,))) for n in ns])
 REPS = 3
 N_CG, N_ALLOC, CONNS, WARMUP = 6000, 40000, 8, 1000
 PORT = 18080
@@ -127,9 +133,9 @@ class Server:
 
 
 class Client:
-    def __init__(self, proto, nh, n):
+    def __init__(self, proto, path, n):
         self.p = subprocess.Popen(
-            [os.path.join(WORK, "bin", "load"), "-addr", "127.0.0.1:%d" % PORT, "-proto", proto, "-path", "/b%d" % nh,
+            [os.path.join(WORK, "bin", "load"), "-addr", "127.0.0.1:%d" % PORT, "-proto", proto, "-path", path,
              "-conns", str(CONNS), "-warmup", str(WARMUP), "-n", str(n)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.timer = threading.Timer(300, self.p.kill)
@@ -215,12 +221,11 @@ def cg_cells(arm, instance):
                                "--callgrind-out-file=" + out_base, "--log-file=" + out_base + ".valgrind"))
     cells, seq = {}, 0
     try:
-        for proto in PROTOS:
-            for nh in HEADERS:
+        for case, proto, path_ in CASES:
                 reps = []
                 for _ in range(REPS):
                     seq += 1
-                    c = Client(proto, nh, N_CG)
+                    c = Client(proto, path_, N_CG)
                     sh(["callgrind_control", "-z", str(srv.p.pid)])
                     r = c.go()
                     sh(["callgrind_control", "-d", str(srv.p.pid)])
@@ -242,20 +247,27 @@ def cg_cells(arm, instance):
                                  "celeris": cats["celeris"], "app": cats["app"], "runtime": cats["runtime"],
                                  "other": cats["other"], "resp_bytes": r["bytes"] / n, "sample": c.sample,
                                  "fn": {k: round(v / n, 3) for k, v in fn.items() if v / n >= 0.05}})
-                cells["%s %d" % (proto, nh)] = reps
+                cells[case] = reps
                 x = reps[0]
-                log("CG %s#%d %s headers=%d nonrt=%s celeris=%s blob-path=%s | %s" % (
-                    arm, instance, proto, nh, med(reps, "nonrt"), med(reps, "celeris"),
-                    "%.1f" % statistics.median([blob_path(r["fn"]) for r in reps]), x["sample"][:400]))
+                writers = sorted(f.rsplit("/", 1)[-1] for f in x["fn"] if f.endswith(".WriteResponse"))
+                log("CG %s#%d %s nonrt=%s blob=%.1f writer=%.1f %s | %s" % (
+                    arm, instance, case, med(reps, "nonrt"), statistics.median([blob(r["fn"]) for r in reps]),
+                    statistics.median([writer(r["fn"]) for r in reps]), writers, x["sample"][:160]))
     finally:
         srv.stop()
     return cells
 
 
-def blob_path(fn):
-    """Instructions in Context.Blob and the helpers it calls to build the list."""
+def blob(fn):
+    """Instructions in Context.Blob."""
+    return sum(v for k, v in fn.items() if k.endswith("celeris.(*Context).Blob"))
+
+
+def writer(fn):
+    """Instructions in the response writer and the de-duplication it calls:
+    WriteResponse (all of them), NamesTwice, OneOfEach and strings.EqualFold."""
     return sum(v for k, v in fn.items() if re.search(
-        r"celeris\.\(\*Context\)\.Blob|celeris\.oneOfEachOwn|slices\.(Contains|Index)", k))
+        r"\.WriteResponse$|stream\.NamesTwice|stream\.OneOfEach|^strings\.EqualFold", k))
 
 
 def med(reps, key):
@@ -267,11 +279,10 @@ def alloc_cells(arm):
     srv = Server(arm)
     cells = {}
     try:
-        for proto in PROTOS:
-            for nh in HEADERS:
+        for case, proto, path_ in CASES:
                 reps = []
                 for _ in range(REPS):
-                    c = Client(proto, nh, N_ALLOC)
+                    c = Client(proto, path_, N_ALLOC)
                     m0 = srv.memstats()
                     r = c.go()
                     m1 = srv.memstats()
@@ -279,9 +290,9 @@ def alloc_cells(arm):
                     reps.append({"allocs": (m1["mallocs"] - m0["mallocs"]) / r["reqs"],
                                  "alloc_bytes": (m1["totalalloc"] - m0["totalalloc"]) / r["reqs"],
                                  "resp_bytes": r["bytes"] / r["reqs"], "sample": c.sample})
-                cells["%s %d" % (proto, nh)] = reps
-                log("ALLOC %s %s headers=%d allocs=%s bytes=%s response=%.1f" % (
-                    arm, proto, nh, med(reps, "allocs"), med(reps, "alloc_bytes"), reps[0]["resp_bytes"]))
+                cells[case] = reps
+                log("ALLOC %s %s allocs=%s bytes=%s response=%.1f" % (
+                    arm, case, med(reps, "allocs"), med(reps, "alloc_bytes"), reps[0]["resp_bytes"]))
     finally:
         srv.stop()
     return cells
@@ -305,18 +316,17 @@ def main():
         save()
 
     log("\nPER RESPONSE, B minus A (callgrind, median of all repeats)")
-    for proto in PROTOS:
-        for nh in HEADERS:
-            k = "%s %d" % (proto, nh)
-            reps = {a: [r for inst in res["cg"] if inst["arm"] == a for r in inst["cells"][k]] for a in ARMS}
-            d = {m: statistics.median([r[m] for r in reps["B"]]) - statistics.median([r[m] for r in reps["A"]])
-                 for m in ("instr", "nonrt", "celeris")}
-            d["blob"] = (statistics.median([blob_path(r["fn"]) for r in reps["B"]])
-                         - statistics.median([blob_path(r["fn"]) for r in reps["A"]]))
-            al = {m: statistics.median([r[m] for r in res["alloc"]["B"][k]])
-                  - statistics.median([r[m] for r in res["alloc"]["A"][k]]) for m in ("allocs", "alloc_bytes")}
-            log("DELTA %s headers=%d blob-path=%+.1f celeris=%+.1f nonrt=%+.1f all=%+.1f allocs=%+.3f bytes=%+.2f" % (
-                proto, nh, d["blob"], d["celeris"], d["nonrt"], d["instr"], al["allocs"], al["alloc_bytes"]))
+    for case, _, _ in CASES:
+        reps = {a: [r for inst in res["cg"] if inst["arm"] == a for r in inst["cells"][case]] for a in ARMS}
+
+        def diff(f):
+            return statistics.median([f(r) for r in reps["B"]]) - statistics.median([f(r) for r in reps["A"]])
+
+        al = {m: statistics.median([r[m] for r in res["alloc"]["B"][case]])
+              - statistics.median([r[m] for r in res["alloc"]["A"][case]]) for m in ("allocs", "alloc_bytes")}
+        log("DELTA %s blob=%+.1f writer=%+.1f celeris=%+.1f nonrt=%+.1f allocs=%+.3f bytes=%+.2f" % (
+            case, diff(lambda r: blob(r["fn"])), diff(lambda r: writer(r["fn"])), diff(lambda r: r["celeris"]),
+            diff(lambda r: r["nonrt"]), al["allocs"], al["alloc_bytes"]))
 
 
 if __name__ == "__main__":

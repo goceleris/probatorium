@@ -1,69 +1,43 @@
-diff --git a/context_response.go b/context_response.go
-index ed42031d..9bb4e5f3 100644
---- a/context_response.go
-+++ b/context_response.go
-@@ -650,12 +650,42 @@ func (c *Context) Blob(code int, contentType string, data []byte) error {
- 		headers = append(headers, [2]string{"content-length", itoa(len(data))})
- 		headers = append(headers, c.respHeaders...)
- 	}
-+	// Over HTTP/2, a list the Context's headers are in goes out with one
-+	// content-type and one content-length (celeris#1811). The HTTP/1 and std
-+	// writers see to that themselves.
-+	if nUser > 0 && c.stream.ProtoMajor() == 2 {
-+		headers = oneOfEachOwn(headers, len(data) == 0 &&
-+			(c.stream.IsHEAD || slices.Contains(c.stream.Headers, [2]string{":method", "HEAD"})))
-+	}
- 	if c.stream.ResponseWriter != nil {
- 		return c.stream.ResponseWriter.WriteResponse(c.stream, code, headers, data)
- 	}
- 	return nil
- }
- 
-+// oneOfEachOwn takes the list Blob built (its own content-type and
-+// content-length first, then the Context's headers) and leaves one line of
-+// each: a content-type of the Context's replaces Blob's, its content-length is
-+// dropped, except that a HEAD with no body keeps the declared one. The rule is
-+// stream.OneOfEach's, done in place: the list is Blob's.
-+func oneOfEachOwn(headers [][2]string, head bool) [][2]string {
-+	n := 2
-+	for _, h := range headers[2:] {
-+		switch h[0] {
-+		case "content-type":
-+			headers[0][1] = h[1]
-+		case "content-length":
-+			if head && headers[1][1] == "0" {
-+				headers[1][1] = h[1]
-+			}
-+		default:
-+			headers[n] = h
-+			n++
+diff --git a/internal/conn/response.go b/internal/conn/response.go
+index d8d79aed..8dc5e0f7 100644
+--- a/internal/conn/response.go
++++ b/internal/conn/response.go
+@@ -762,6 +762,11 @@ func (a *h2InlineResponseAdapter) WriteResponse(s *stream.Stream, status int, he
+ 		// Slow path: construct the response-header slice (status pseudo-
+ 		// header prepended) only when the standard encoder is actually
+ 		// needed.
++		// A framing field of the handler's beside the writer's goes out once
++		// (celeris#1811). A response without one has two fields here at most.
++		if len(headers) > 2 && stream.NamesTwice(headers) {
++			headers = stream.OneOfEach(headers, s.IsHEAD)
 +		}
+ 		var hdrBuf [16][2]string
+ 		responseHeaders := hdrBuf[:0:16]
+ 		if len(headers)+1 > 16 {
+@@ -994,6 +999,11 @@ func (a *h2ResponseAdapter) WriteResponse(s *stream.Stream, status int, headers
+ 	enc := getH2StreamEncoder()
+ 
+ 	// Stack-allocated header buffer for common case (≤7 response headers).
++	// A framing field of the handler's beside the writer's goes out once
++	// (celeris#1811). A response without one has two fields here at most.
++	if len(headers) > 2 && stream.NamesTwice(headers) {
++		headers = stream.OneOfEach(headers, s.IsHEAD)
 +	}
-+	return headers[:n]
-+}
+ 	var hdrBuf [16][2]string
+ 	responseHeaders := hdrBuf[:0:16]
+ 	if len(headers)+1 > 16 {
+diff --git a/internal/protocol/h2/stream/onefield.go b/internal/protocol/h2/stream/onefield.go
+index a2051812..69a3cc37 100644
+--- a/internal/protocol/h2/stream/onefield.go
++++ b/internal/protocol/h2/stream/onefield.go
+@@ -48,3 +48,24 @@ func OneOfEach(headers [][2]string, head bool) [][2]string {
+ 	}
+ 	return out
+ }
 +
- // NoContent writes a response with no body.
- // Returns ErrResponseWritten if a response has already been sent.
- // Returns ErrDetached if the Context has been detached, as [Context.Blob]
-@@ -695,11 +725,38 @@ func (c *Context) NoContent(code int) error {
- 		c.zeroDeclaredLength()
- 	}
- 	if c.stream.ResponseWriter != nil {
--		return c.stream.ResponseWriter.WriteResponse(c.stream, code, c.respHeaders, nil)
-+		headers := c.respHeaders
-+		if len(headers) > 1 && framingTwice(headers) {
-+			headers = stream.OneOfEach(headers, c.stream.IsHEAD || slices.Contains(c.stream.Headers, [2]string{":method", "HEAD"}))
-+		}
-+		return c.stream.ResponseWriter.WriteResponse(c.stream, code, headers, nil)
- 	}
- 	return nil
- }
- 
-+// framingTwice reports whether headers names content-type or content-length
-+// more than once. A response goes out with one line of each (celeris#1811):
-+// a list the handler built alone is brought to that with stream.OneOfEach, as
-+// the native HTTP/1 writer does with every list.
-+func framingTwice(headers [][2]string) bool {
++// NamesTwice reports whether headers names content-type or content-length more
++// than once: the lists OneOfEach is for (celeris#1811).
++func NamesTwice(headers [][2]string) bool {
 +	var kind, length bool
 +	for _, h := range headers {
 +		switch {
@@ -81,21 +55,3 @@ index ed42031d..9bb4e5f3 100644
 +	}
 +	return false
 +}
-+
- // zeroDeclaredLength makes a content-length set on c say 0, unless the request
- // on the wire is a HEAD. The wire, not c.method: a middleware may have changed
- // that one (SetMethod), and the client still asked for a HEAD or did not. The
-diff --git a/handler.go b/handler.go
-index b0ff1d10..58b5f8e6 100644
---- a/handler.go
-+++ b/handler.go
-@@ -412,6 +412,9 @@ func emptyAnswerHeaders(c *Context, head bool) [][2]string {
- 	if !declared {
- 		hdrs = append(hdrs, [2]string{"content-length", "0"})
- 	}
-+	if len(c.respHeaders) > 1 && framingTwice(hdrs) {
-+		hdrs = stream.OneOfEach(hdrs, head)
-+	}
- 	return hdrs
- }
- 
