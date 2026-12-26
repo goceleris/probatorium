@@ -1,0 +1,53 @@
+# Throwaway validity of the chain-cell rate-limit-key run. Lives only on ab/chaincount-20261226; never merged. GitHub-hosted runners only.
+name: cc-valid
+on:
+  push:
+    branches: ["ab/chaincount-20261226"]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: reader synthetic test
+        run: |
+          python3 -I .github/chaincount/QUEUE/pair-read-cc-synth-test.py "$RUNNER_TEMP/synth" | tee "$RUNNER_TEMP/synth.out"
+          grep -q '^SYNTH failed=0$' "$RUNNER_TEMP/synth.out"
+      - name: column tests, the deploy step's own build, vet
+        run: |
+          set -euo pipefail
+          go test -count=1 -run SwPair ./servers
+          mkdir -p "$RUNNER_TEMP/out"
+          SWSTEP_OUT="$RUNNER_TEMP/out" go test -tags mage -count=1 -run SwStepBuild .
+          for m in celeris_ccv{1,2,3,4} celeris_ccm{1,2,3,4}; do
+            (cd "servers/$m" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go vet . && echo "vet $m amd64 ok")
+          done
+  cells:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: build the eight servers and the runner
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          for m in celeris_ccv{1,2,3,4} celeris_ccm{1,2,3,4}; do
+            k=$(cat "servers/$m/randlayout.seed")
+            (cd "servers/$m" && CGO_ENABLED=0 go build -trimpath "-ldflags=-randlayout=$k -X main.swpairLayoutSeed=$k" -o "$GITHUB_WORKSPACE/bin/$m" .)
+          done
+          CGO_ENABLED=0 go build -trimpath -o bin/runner ./cmd/runner
+      - name: same response, the key by behaviour, the cell
+        run: |
+          sudo prlimit --pid "$$" --memlock=unlimited:unlimited
+          echo "HOST kernel=$(uname -r) arch=$(uname -m) cpus=$(nproc)"
+          python3 -I .github/chaincount/QUEUE/cc-valid.py "$RUNNER_TEMP/valid"

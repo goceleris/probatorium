@@ -1,3 +1,11 @@
+celeris_ccm1
+celeris_ccm2
+celeris_ccm3
+celeris_ccm4
+celeris_ccv1
+celeris_ccv2
+celeris_ccv3
+celeris_ccv4
 celeris_satwm
 celeris_satwm1
 celeris_satwm2
