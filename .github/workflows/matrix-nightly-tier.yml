@@ -140,7 +140,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
           cache: true
@@ -156,6 +156,12 @@ jobs:
           go install -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" tool
           "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Record the Go version of every binary this run builds
+        shell: bash
+        run: |
+          : > "$RUNNER_TEMP/go-version.record"
+          echo "GO_VERSION_RECORD=$RUNNER_TEMP/go-version.record" >> "$GITHUB_ENV"
 
       - name: Use bootstrap-provisioned ansible
         # runner-setup.yml provisioned an ansible-core venv at
@@ -310,6 +316,14 @@ jobs:
           VALIDATE_FAULT_CONTROL: ${{ inputs.refapp_fault }}
           VALIDATE_FAULT_CONTROL_EXPECT_CELLS: ${{ inputs.fault_expect_cells || '0' }}
         run: mage ValidateFaultControl
+
+      - name: Put the Go version of the measured binaries into the results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p results
+          cp "$GO_VERSION_RECORD" results/go-version.txt || echo "::warning::no Go version record: this leg is re-run"
+          cat results/go-version.txt || true
 
       - name: Upload results
         if: always()
