@@ -18,7 +18,8 @@ spec_.loader.exec_module(step)  # log_facts (module line, respawn rule keyed on 
 Refused = step.Refused
 
 LOSS, T4, TOOLCHAIN = -0.02, 3.182, "go1.27.4"
-NAME = re.compile(r"(?<![a-z])(satk-amd64-\d{3}-ad-w[123]-(?:[vwmk][1-4]|t1))$")\nKEYLINE = re.compile(r"celeris: chaincount engine=(\S+) ratelimit_key=(\S+) burst=(\d+)")
+NAME = re.compile(r"(?<![a-z])(satk-amd64-\d{3}-ad-w[123]-(?:[vwmk][1-4]|t1))$")
+KEYLINE = re.compile(r"celeris: chaincount engine=(\S+) ratelimit_key=(\S+) burst=(\d+)")
 
 
 def load(d, out):
