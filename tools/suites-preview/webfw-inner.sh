@@ -18,6 +18,15 @@ for fw in $LIST; do
       if make -f "$fw/.Makefile" test >> "$OUT/$n.log" 2>&1; then echo "$n: builds, passes its contract suite"
       else echo "$n: contract suite FAILED"; rc=1; fi
       [ "$n" = go-celeris ] && docker exec "$(cat "$fw/cid-celeris.txt")" ls -l /proc/1/fd > "$OUT/engine-fds.txt" 2>&1
+      if [ "$n" = go-celeris ] && [ "${DIAG_NO_DATE:-}" = 1 ]; then
+        # DIAGNOSTIC, never a contract pass and never a measurement: the suite's Date assertion off, for this entry only,
+        # to see whether anything else in the entry fails behind it
+        sed -i 's/expect_date_header(@response) if /expect_date_header(@response) if !ENV["DIAG_NO_DATE_NOW"] \&\& /' .spec/support/env.rb
+        if grep -q DIAG_NO_DATE_NOW .spec/support/env.rb; then
+          if DIAG_NO_DATE_NOW=1 make -f "$fw/.Makefile" test > "$OUT/diag-go-celeris.log" 2>&1; then r="every other check passes"; else r="other checks FAIL too"; fi
+          echo "DIAGNOSTIC (Date check off, not a contract pass) go-celeris: $r; $(grep -E '^[0-9]+ scenarios' "$OUT/diag-go-celeris.log" | tail -1)"
+        else echo "DIAGNOSTIC could not be applied to .spec/support/env.rb"; fi
+      fi
       make -f "$fw/.Makefile" unbuild >> "$OUT/$n.log" 2>&1
     else echo "$n: build FAILED"; rc=1; fi
   else

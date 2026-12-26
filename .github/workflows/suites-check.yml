@@ -131,7 +131,9 @@ jobs:
       - name: Build and run the suite's contract test
         shell: bash
         env:
-          LIST: go/celeris go/nethttp go/fasthttp go/fiber go/gin go/breeze go/web c/apex nim/caprese nim/invoker
+          # the six after nim/invoker: candidates for the leaders that send no Date header
+          LIST: go/celeris go/nethttp go/fasthttp go/fiber go/gin go/breeze go/web c/apex nim/caprese nim/invoker javascript/morojs-engine javascript/morojs cobol/necronomicon csharp/callmejerry go/gorouter-fasthttp go/gearbox
+          DIAG_NO_DATE: 1
           SERVER_CPUS: 0-1
           LOAD_CPUS: 2-3
         run: |

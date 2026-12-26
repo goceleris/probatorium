@@ -5,6 +5,7 @@
 # The clone is inbound and pinned; nothing is sent to the suite's repository.
 set -uo pipefail
 mode=${1:?check|bench}; W=${2:?work dir}
+if [ "$mode" != check ] && [ -n "${DIAG_NO_DATE:-}" ]; then echo "DIAG_NO_DATE is for check mode only"; exit 1; fi
 T=$(cd "$(dirname "$0")" && pwd)
 SHA=c1703b0b9e7ae414199cf102101dd7e2f9939fd9   # the-benchmarker/web-frameworks, 2026-12-25
 # leaders: data.json at $SHA (published 2026-12-20, 16 CPUs): top 3 by mean rank over 64/256/512, and the top 2 Go entries
@@ -27,7 +28,7 @@ cpus=()
 [ -z "${LOAD_CPUS:-}" ] || cpus+=(-e "LOAD_CPUS=$LOAD_CPUS")
 # same path inside and outside: the host's daemon resolves the bind mounts the suite asks for
 docker run --rm --name suites-webfw-harness --network host -v /var/run/docker.sock:/var/run/docker.sock -v "$W:$W" -w "$W/web-frameworks" \
-  -e MODE="$mode" -e LIST="$LIST" -e OUT="$OUT" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e DOCKER_BUILDKIT=0 ${cpus[@]+"${cpus[@]}"} \
+  -e MODE="$mode" -e DIAG_NO_DATE="${DIAG_NO_DATE:-}" -e LIST="$LIST" -e OUT="$OUT" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e DOCKER_BUILDKIT=0 ${cpus[@]+"${cpus[@]}"} \
   suites-webfw-harness bash "$W/webfw-inner.sh"
 rc=$?
 # only what this script made, by name
