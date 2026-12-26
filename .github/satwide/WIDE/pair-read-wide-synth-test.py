@@ -101,6 +101,16 @@ rc, t = run(R, make("loops", R, world(), group="ad", loops={"m": 12}))
 want("msr1: main stating 12 loops is invalid", "want [8]" in t and rc != 0, t)
 rc, t = run(R, make("msr1", R, world(), group="ad"))
 want("msr1 reads", rc == 0, t)
+# the bars are RATIOS: 0.934 is D below -6.6 %, 1.00 is D below 0 %; one case on each side of each, and a cell without a bar keeps -2.00 %
+for host, cell, d, flagged in ((M, "sw-short", -0.060, False), (M, "sw-short", -0.070, True), (M, "get-json", -0.060, True), (M, "get-json", -0.015, False),
+                               (R, "sw-short", 0.0, False), (R, "sw-short", -0.001, True), (R, "sw-short", 0.002, False),
+                               (R, "get-simple-256c", 0.0, False), (R, "get-simple-256c", -0.001, True), (R, "get-simple-256c", 0.002, False),
+                               (R, "get-json", -0.015, False), (R, "get-json", -0.025, True), (M, "get-simple-256c", -0.001, False)):
+    nm = "bar-%s-%s-%s" % ("m" if host == M else "r", cell, "%+.3f" % d)
+    rc, t = run(host, make(nm, host, world({("ad", cell): d}), group="ad"))
+    cmd = "mk-wide-repeat.py %s ad %s" % (host, cell)
+    want("bar: %s %s D %+.1f %% is %s" % (host, cell, d * 100, "repeated" if flagged else "not repeated"),
+         (cmd in t and rc == 1 and summary(t).count("REPEAT: loss") == 1) if flagged else ("mk-wide-repeat.py" not in t and rc == 0 and "REPEAT" not in t), t)
 rc, t = run(M, make("go", M, world(), go="go1.27.5"))
 want("another toolchain: REFUSED", rc == 2 and "toolchain" in t, t)
 
