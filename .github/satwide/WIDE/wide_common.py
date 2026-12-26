@@ -3,9 +3,9 @@ hosted validity all use it."""
 import hashlib, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REF = "ab/satwide-20261226"
-MAIN = "4772004ebba419c48d629b58e3698ed7a65110eb"
-MAIN_PIN = "v1.5.12-0.20261225221213-4772004ebba4"
+REF = "ab/satwide-96196bb0-20261226"
+MAIN = "96196bb0ef47ef81ca274535857743f6e42b49ef"
+MAIN_PIN = "v1.5.12-0.20261226181206-96196bb0ef47"
 CELLS = ("get-simple-256c", "get-json", "post-4k", "chain-fullstack-get-json", "get-json-h2", "churn-close", "ws-echo", "sw-short",
          "driver-pg-read", "driver-redis-get", "driver-redis-pipeline")
 ENGINES = {"ad": "adaptive-auto+upg-async", "ep": "epoll-auto+upg-async", "io": "iouring-auto+upg-async"}
@@ -14,13 +14,13 @@ HOSTS = {"msa2-server": dict(arch="amd64", seeds=(1, 2, 3, 4), min_seeds=4), "ms
 # queue groups, in insertion order: Adaptive on both hosts first
 GROUPS = {"ad": ("ad",), "ei": ("ep", "io")}
 QUEUE_ORDER = (("msa2-server", "ad"), ("msr1", "ad"), ("msa2-server", "ei"), ("msr1", "ei"))
-ARMS = ("v", "m", "t")  # v1.5.11, main 4772004e, and v1.5.11's binary again (the A/A twin)
+ARMS = ("v", "m", "t")  # v1.5.11, main 96196bb0, and v1.5.11's binary again (the A/A twin)
 # first pass: a Latin square over the three windows
 ROWS = {1: ("v", "m", "t"), 2: ("m", "t", "v"), 3: ("t", "v", "m")}
 
 
 def tag(host, group):
-    return "SATW%s-%s" % (HOSTS[host]["arch"], group)
+    return "SATX%s-%s" % (HOSTS[host]["arch"], group)
 
 
 def module(arm, seed=None):
@@ -98,7 +98,7 @@ def write_queue(host, group, out_dir=HERE):
 def write_repeat(host, eng, cells, out_dir=HERE):
     assert cells and all(c in CELLS for c in cells), cells
     cols = [c for c in repeat_columns(host) if c["eng"] == eng]
-    base = "SATW%s-rep-%s" % (HOSTS[host]["arch"], eng)
+    base = "SATX%s-rep-%s" % (HOSTS[host]["arch"], eng)
     n = 1
     while os.path.exists(os.path.join(out_dir, "PAIRED-queue-%s%d.tsv" % (base, n))):
         n += 1

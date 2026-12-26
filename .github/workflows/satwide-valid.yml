@@ -3,7 +3,7 @@
 name: satwide-valid
 on:
   push:
-    branches: ["ab/satwide-20261226"]
+    branches: ["ab/satwide-96196bb0-20261226"]
 permissions:
   contents: read
 jobs:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pair-read-wide.py: the readers of the Saturday wide look (DECLARATION-WIDE.md).
-usage: python3 -I pair-read-wide.py HOST RUNDIR...              first pass (the SATW<arch>-ad and -ei runs, one or both)
-       python3 -I pair-read-wide.py --repeat HOST RUNDIR...     link-order repeats (SATW<arch>-rep-* runs)
+usage: python3 -I pair-read-wide.py HOST RUNDIR...              first pass (the SATX<arch>-ad runs, one or both)
+       python3 -I pair-read-wide.py --repeat HOST RUNDIR...     link-order repeats (SATX<arch>-rep-* runs)
 HOST: msa2-server or msr1. exit: 0 nothing flagged (repeat: nothing confirmed or untold); 1 a cell to repeat (repeat: a LOSS or NOT TOLD);
 3 nothing flagged but a cell is VOID; 2 REFUSED."""
 import glob, importlib.util, json, math, os, re, statistics, sys
@@ -17,6 +17,17 @@ spec_.loader.exec_module(step)  # log_facts (module line, respawn rule keyed on 
 Refused = step.Refused
 
 LOSS = -0.02
+# A bar is the lowest accepted ratio main / v1.5.11 of a cell (DECLARATION-WIDE.md section 4); a cell is repeated when its median reads BELOW it.
+# Without a bar: the earlier rule, D <= -2.00 %. Bars: item 133 (the short stream) and item 108 (arm64 plain GET at 256 connections), Adaptive only tonight.
+BARS = {("msa2-server", "ad", "sw-short"): 0.934, ("msr1", "ad", "sw-short"): 1.00, ("msr1", "ad", "get-simple-256c"): 1.00}
+
+
+def below(host, eng, cell, D):
+    """(is it a loss to repeat, the label of a cell that is not)"""
+    b = BARS.get((host, eng, cell))
+    if b is None:
+        return D <= LOSS + 1e-12, "no loss over 2 %"
+    return D < b - 1 - 1e-12, "not below its bar %.3f" % b
 TOOLCHAIN = "go1.27.4"
 LOOPS_MSR1 = {"v": {12}, "t": {12}, "m": {8}}
 T95 = {4: 3.182, 6: 2.571, 7: 2.447, 8: 2.365}
@@ -110,7 +121,7 @@ def pc(x):
     return "%+.2f %%" % (x * 100)
 
 
-def first_cell(obs, eng, cell):
+def first_cell(obs, eng, cell, host):
     """(state, D or None, twin spread or None)"""
     d, v, t, m = ratios(obs, eng, cell, "rate")
     s = max((abs(t[w] / v[w] - 1) for w in t if w in v), default=None)
@@ -120,10 +131,11 @@ def first_cell(obs, eng, cell):
     if len(d) < 2:
         return "VOID (fewer than 2 usable windows)", None, s
     D = statistics.median(d.values())
-    if D <= LOSS + 1e-12:
+    lost, label = below(host, eng, cell, D)
+    if lost:
         inside = s is not None and -D <= s
         return "REPEAT: loss %s%s" % (pc(D), " (inside the twin's spread %.2f %%)" % (s * 100) if inside else ""), D, s
-    return "no loss over 2 %", D, s
+    return label, D, s
 
 
 def read_first(host, obs, out):
@@ -135,7 +147,7 @@ def read_first(host, obs, out):
                     summary.append((eng, cell, "VOID (no observation)", None, None))
                     void.setdefault(eng, []).append(cell)
                 continue
-            state, D, s = first_cell(obs, eng, cell)
+            state, D, s = first_cell(obs, eng, cell, host)
             summary.append((eng, cell, state, D, s))
             out("\n=== %s %s %s   (w1 w2 w3)" % (host, wc.ENGINES[eng], cell))
             for a in ("v", "t", "m"):
@@ -152,7 +164,7 @@ def read_first(host, obs, out):
                 void.setdefault(eng, []).append(cell)
     if not summary:
         raise Refused("no observation")
-    out("\n=== SUMMARY %s: main 4772004e against v1.5.11, rate, first pass (one link order each, as linked)" % host)
+    out("\n=== SUMMARY %s: main 96196bb0 against v1.5.11, rate, first pass (one link order each, as linked)" % host)
     out("%-24s %-26s %-10s %-10s %s" % ("engine", "cell", "main/v1", "twin", "state"))
     for eng, cell, state, D, s in summary:
         out("%-24s %-26s %-10s %-10s %s" % (wc.ENGINES[eng], cell, "-" if D is None else pc(D), "-" if s is None else "%.2f %%" % (s * 100), state))
@@ -194,12 +206,14 @@ def read_repeat(host, obs, layout, out):
                 code = code or 3
                 continue
             D, half = statistics.mean(d.values()), T95[len(d)] * statistics.stdev(d.values()) / math.sqrt(len(d))
-            what = "LOSS" if D <= LOSS + 1e-12 and D + half < 0 else "CLEARED" if D - half > LOSS else "NOT TOLD"
+            lost, _ = below(host, eng, cell, D)
+            thr = BARS.get((host, eng, cell), 1 + LOSS) - 1
+            what = "LOSS" if lost and D + half < 0 else "CLEARED" if D - half > thr else "NOT TOLD"
             code = 1 if what != "CLEARED" else code
             summary.append((eng, cell, "%s  %s, 95 %% range %s to %s, n %d" % (what, pc(D), pc(D - half), pc(D + half), len(d))))
     if not summary:
         raise Refused("no observation")
-    out("\n=== SUMMARY %s: main 4772004e against v1.5.11 over link orders (rate)" % host)
+    out("\n=== SUMMARY %s: main 96196bb0 against v1.5.11 over link orders (rate)" % host)
     for eng, cell, state in summary:
         out("%-24s %-26s %s" % (wc.ENGINES[eng], cell, state))
     return code

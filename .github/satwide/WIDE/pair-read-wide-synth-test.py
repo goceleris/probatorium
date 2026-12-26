@@ -71,12 +71,16 @@ def world(loss=None, twin=0.0, cellm=None):
     return f
 
 
+def nolosses(t):
+    return summary(t).count("no loss over 2 %") + summary(t).count("not below its bar")
+
+
 def summary(t):
     return t.split("=== SUMMARY")[1] if "=== SUMMARY" in t else ""
 
 
 rc, t = run(M, make("flat", M, world()))
-want("no difference: rc 0, 33 engine x cell rows, nothing to repeat", rc == 0 and summary(t).count("no loss over 2 %") == 33 and "REPEAT" not in t, t)
+want("no difference: rc 0, 33 engine x cell rows, nothing to repeat", rc == 0 and nolosses(t) == 33 and "REPEAT" not in t, t)
 rc, t = run(M, make("flag", M, world({("ad", "ws-echo"): -0.05, ("io", "driver-pg-read"): -0.021, ("ep", "post-4k"): -0.019, ("ep", "get-json"): 0.08})))
 s = summary(t)
 want("-5 % and -2.1 % flagged, -1.9 % and a gain not", rc == 1 and s.count("REPEAT: loss") == 2 and "REPEAT: loss -5.00 %" in s and "REPEAT: loss -2.10 %" in s, t)
@@ -90,9 +94,9 @@ d = make("void", M, world(), errs={("ep", "sw-short", a, w) for a in "vtm" for w
 rc, t = run(M, d)
 want("two windows bad on every arm: VOID, listed for the repeat", rc == 3 and "VOID" in summary(t) and "mk-wide-repeat.py msa2-server ep sw-short" in t, t)
 rc, t = run(M, make("onlyad", M, world(), group="ad"))
-want("the Adaptive run alone reads", rc == 0 and summary(t).count("no loss over 2 %") == 11, t)
+want("the Adaptive run alone reads", rc == 0 and nolosses(t) == 11, t)
 rc, t = run(M, make("a2", M, world(), group="ad"), make("e2", M, world(), group="ei"))
-want("both runs of a host together", rc == 0 and summary(t).count("no loss over 2 %") == 33, t)
+want("both runs of a host together", rc == 0 and nolosses(t) == 33, t)
 rc, t = run(R, make("loops", R, world(), group="ad", loops={"m": 12}))
 want("msr1: main stating 12 loops is invalid", "want [8]" in t and rc != 0, t)
 rc, t = run(R, make("msr1", R, world(), group="ad"))

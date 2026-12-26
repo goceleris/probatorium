@@ -23,6 +23,7 @@
 // above any bench load so the limiter's hot-path cost is measured without
 // ever denying a request; its eviction goroutine's lifetime is tied to the
 // server lifetime context so repeat cells don't leak goroutines.
+// Its key is c.RemoteAddr() on every celeris arm (see chainFullstack).
 package main
 
 import (
@@ -123,6 +124,12 @@ func chainFullstack(lifetime context.Context) []celeris.HandlerFunc {
 			RPS:            1_000_000,
 			Burst:          1_000_000,
 			CleanupContext: lifetime,
+			// The same key on both arms: v1.5.11's default key fell back to
+			// c.RemoteAddr() (one bucket per connection) because ClientIP()
+			// was empty without forwarding headers, while v1.6.0 keys by peer
+			// IP, so all of one load generator's connections share one bucket.
+			// A cell that compares the two must not compare the keys.
+			KeyFunc: func(c *celeris.Context) string { return c.RemoteAddr() },
 		}),
 		timeout.New(timeout.Config{Timeout: 30 * time.Second}),
 		bodylimit.New(bodylimit.Config{Limit: "10MB"}),
