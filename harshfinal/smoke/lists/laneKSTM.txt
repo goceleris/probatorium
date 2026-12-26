@@ -1,0 +1,2 @@
+k-stm-pgstream-sql-bare norace TestKPGStream HM_DRIVER=k-pgstream HM_MODE=bare HM_API=sql HM_ADDR=hm-pg:5432 HM_KFINAL=1 HM_STREAMING=1 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-stm-pgstream-sqlreg-bare norace TestKPGStream HM_DRIVER=k-pgstream HM_MODE=bare HM_API=sqlreg HM_ADDR=hm-pg:5432 HM_KFINAL=1 HM_STREAMING=1 HM_ITERS=125 HM_CALLS=1 HM_SECS=1

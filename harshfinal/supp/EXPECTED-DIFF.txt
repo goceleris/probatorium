@@ -1,0 +1,113 @@
+--- F/harsh-matrix/hmx/k_test.go
++++ supp/hmx/k_test.go
+@@ -650,12 +650,14 @@
+ 	warmSame  bool                                      // closed-after-completion: warm each connection with this kind's own call (extended statements prepared, one round trip)
+ 	tag       func(g, it int) string                    // marker of the request text, to trace the call through the proxy
+ 	verify    func(g, it int, r kres) string            // for a success: "" = effect verified (retry-ok), else WRONG text
++	peek      func(g, it int) string                    // SUPPLEMENTARY RUN: the key's value as the control client reads it (the incr kind only)
+ }
+ 
+ type kstat struct {
+-	iters, calls, errs, retryOK, wrong, hangs, slow, prepFail, undelivered, nilNoReq, nilFwd, nilZeroFwd, completeBefore, falseFIN, falseRST, noReply, nilErr, wrongErrKind atomic.Int64
++	iters, calls, errs, retryOK, wrong, hangs, slow, prepFail, undelivered, nilNoReq, nilFwd, nilZeroFwd, completeBefore, falseFIN, falseRST, noReply, nilErr, wrongErrKind, nextOK atomic.Int64
+ 	mu                                                       sync.Mutex
+ 	samples                                                  []string
++	nextOKs                                                  []string // SUPPLEMENTARY RUN: the first values of the next calls of the incr kind that passed
+ 	errcls                                                   map[string]int
+ }
+ 
+@@ -663,6 +665,15 @@
+ 	k.mu.Lock()
+ 	if len(k.samples) < 6 {
+ 		k.samples = append(k.samples, s)
++	}
++	k.mu.Unlock()
++}
++
++// sampleOK keeps the first three passing next calls of the incr kind (SUPPLEMENTARY RUN), so the log shows the values.
++func (k *kstat) sampleOK(s string) {
++	k.mu.Lock()
++	if len(k.nextOKs) < 3 {
++		k.nextOKs = append(k.nextOKs, s)
+ 	}
+ 	k.mu.Unlock()
+ }
+@@ -937,6 +948,11 @@
+ 			if kAfter { // the NEXT call: an error (connection loss) or a fresh connection, never a hang
+ 				var nw sync.WaitGroup
+ 				var nhang atomic.Int64
++				// SUPPLEMENTARY RUN: how many proxied connections carried the request of the incr kind before the next call
++				var seenBefore [8]int
++				for g := 0; g < 8 && kc.name == "incr" && kc.peek != nil && kc.tag != nil; g++ {
++					_, seenBefore[g], _ = px.trace(kc.tag(g, it))
++				}
+ 				for g := 0; g < 8; g++ {
+ 					nw.Add(1)
+ 					go func(g int) {
+@@ -950,7 +966,26 @@
+ 						}()
+ 						select {
+ 						case r2 := <-done:
+-							if r2.bad != "" || (r2.ok && r2.err == nil && kc.verify != nil && kc.retriable && kc.verify(g, it, r2) != "") {
++							if r2.err == nil {
++								st.nextOK.Add(1) // the next call got through with a nil error
++							}
++							if kc.name == "incr" && kc.peek != nil && kc.tag != nil {
++								// AMENDED RULE of the supplementary run, the incr kind only: a success must have been executed by the server on a
++								// connection other than the killed one, must return 102, and the key must hold 102 (see k_incrnext_test.go)
++								tr, nafter, _ := px.trace(kc.tag(g, it))
++								key := ""
++								if r2.err == nil {
++									key = kc.peek(g, it)
++								}
++								kind, why := incrNextVerdict(r2.err, fmt.Sprint(r2.val), key, nafter > seenBefore[g])
++								detail := fmt.Sprintf("returned %v, key holds %q, request on %d conn(s) before, %d after: %s", r2.val, key, seenBefore[g], nafter, tr)
++								if r2.bad != "" || (r2.ok && kc.retriable && kind == incrNextFail) {
++									st.wrong.Add(1)
++									st.sample(fmt.Sprintf("[%s it=%d g=%d next-call] stale or wrong result on the call after a close-after-completion: %s%s; %s", kc.name, it, g, r2.bad, detail, why))
++								} else if kind == incrNextPass {
++									st.sampleOK(fmt.Sprintf("[%s it=%d g=%d] %s", kc.name, it, g, detail))
++								}
++							} else if r2.bad != "" || (r2.ok && r2.err == nil && kc.verify != nil && kc.retriable && kc.verify(g, it, r2) != "") {
+ 								st.wrong.Add(1)
+ 								st.sample(fmt.Sprintf("[%s it=%d g=%d next-call] stale or wrong result on the call after a close-after-completion: %s", kc.name, it, g, r2.bad))
+ 							}
+@@ -967,13 +1002,16 @@
+ 			}
+ 			time.Sleep(110 * time.Millisecond) // let the blackout pass
+ 		}
+-		fmt.Printf("HMK label=%s kind=%s iters=%d calls=%d errors=%d retryOK=%d WRONG=%d hangs=%d slow=%d prepFail=%d undelivered=%d nilNoReqSeen=%d nilReplyForwarded=%d nilZeroBytesForwarded=%d completeBeforeCut=%d falseErrFIN=%d falseErrRST=%d noReplyObserved=%d nilErrReturned=%d wrongErrKind=%d race=%v\n",
+-			label, kc.name, st.iters.Load(), st.calls.Load(), st.errs.Load(), st.retryOK.Load(), st.wrong.Load(), st.hangs.Load(), st.slow.Load(), st.prepFail.Load(), st.undelivered.Load(), st.nilNoReq.Load(), st.nilFwd.Load(), st.nilZeroFwd.Load(), st.completeBefore.Load(), st.falseFIN.Load(), st.falseRST.Load(), st.noReply.Load(), st.nilErr.Load(), st.wrongErrKind.Load(), raceEnabled)
++		fmt.Printf("HMK label=%s kind=%s iters=%d calls=%d errors=%d retryOK=%d WRONG=%d hangs=%d slow=%d prepFail=%d undelivered=%d nilNoReqSeen=%d nilReplyForwarded=%d nilZeroBytesForwarded=%d completeBeforeCut=%d falseErrFIN=%d falseErrRST=%d noReplyObserved=%d nilErrReturned=%d wrongErrKind=%d race=%v nextOK=%d\n",
++			label, kc.name, st.iters.Load(), st.calls.Load(), st.errs.Load(), st.retryOK.Load(), st.wrong.Load(), st.hangs.Load(), st.slow.Load(), st.prepFail.Load(), st.undelivered.Load(), st.nilNoReq.Load(), st.nilFwd.Load(), st.nilZeroFwd.Load(), st.completeBefore.Load(), st.falseFIN.Load(), st.falseRST.Load(), st.noReply.Load(), st.nilErr.Load(), st.wrongErrKind.Load(), raceEnabled, st.nextOK.Load())
+ 		for _, s := range st.samples {
+ 			if len(s) > 420 {
+ 				s = s[:420] + "..."
+ 			}
+ 			fmt.Println("HMK wrong:", s)
++		}
++		for _, s := range st.nextOKs {
++			fmt.Println("HMK next-call-ok:", s)
+ 		}
+ 		type kv struct {
+ 			s string
+@@ -1115,7 +1153,8 @@
+ 					return fmt.Sprintf("Incr returned %v, the key holds %q (want 101 / 101)", r.val, s)
+ 				}
+ 				return ""
+-			}})
++			},
++			peek: func(g, it int) string { s, _ := ctl.Get(bg, key(g)+"n"); return s }})
+ 	}
+ 	if use("pipeline") {
+ 		cases = append(cases, kcase{name: "pipeline", retriable: true,
+@@ -1383,7 +1422,8 @@
+ 					return fmt.Sprintf("Incr returned %v, the key holds %q (want 101 / 101)", r.val, s)
+ 				}
+ 				return ""
+-			}})
++			},
++			peek: func(g, it int) string { s, _ := ctl.Get(bg, key(g)+"n"); return s }})
+ 	}
+ 	if use("multiget-big") { // 40 x 24 KB reply cut mid-reply
+ 		const bn = 40

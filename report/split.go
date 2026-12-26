@@ -1,10 +1,13 @@
 // split.go factors the canonical v5.x summary [Document] into the
 // four-file on-disk tree the docs site consumes, and merges the pieces
 // back. The split is lossless: [MergeSplit] of a [SplitDocument]'s
-// outputs reconstructs the original Document byte-for-byte under JSON.
+// outputs reconstructs the original Document byte-for-byte under JSON,
+// except for [Document.LoadWindows] (schema 5.22), which stays in the run's
+// results-<arch>.json and is not part of the published tree.
 //
-// Why split at all: a full Document is ~650 KB, dominated by the
-// per-server base64 HDR histograms. The dashboard's landing page only
+// Why split at all: a full Document is large (the schema 5.18 results-<arch>.json
+// of run 37091941051 is 27.8 MB), dominated by the per-server base64 HDR
+// histograms. The dashboard's landing page only
 // needs the scalar headline numbers, so the heavy HDR blobs move to a
 // gzipped sidecar fetched lazily. The four pieces are:
 //
@@ -16,7 +19,8 @@
 //     gzipped. The heavy payload, fetched only for a latency view.
 //   - timeseries.json.gz    — the existing request-rate sidecar
 //     ([TimeseriesDoc]). Not produced here; copied verbatim by the
-//     publisher because it is already written next to results.json.
+//     publisher because it is already written next to results.json,
+//     after [CheckTimeseriesForArch] has accepted it for the cell's arch.
 //   - env.json              — provenance + run environment ([EnvDoc]),
 //     self-describing so the tree is debuggable in isolation.
 //
@@ -127,6 +131,12 @@ type SplitMeta struct {
 // The split is reversible: MergeSplit(summary, hist) == doc under JSON.
 func SplitDocument(doc *Document, meta SplitMeta) (summary *Document, hist *HistogramDoc, env *EnvDoc) {
 	summary = cloneDocument(doc)
+	// The load windows are the raw material of the cross-arch overlap check
+	// (about 210 bytes each, so ~0.5 MB for the ~2,400 windows of a full run, small
+	// next to the rest of the document); the published summary carries the verdict
+	// (env.json: environment.arch_exclusion), not the windows. They stay in
+	// results-<arch>.json (probatorium#442).
+	summary.LoadWindows = nil
 
 	hist = &HistogramDoc{
 		SchemaVersion: HistogramSchemaVersion,
@@ -196,7 +206,16 @@ func MergeSplit(summary *Document, hist *HistogramDoc) *Document {
 // only when tsGz is non-nil — the publisher passes the bytes of the
 // existing timeseries.json.gz sidecar verbatim so the request-rate
 // series is preserved without re-deriving it. Returns the cell dir.
+//
+// A timeseries that [CheckTimeseriesForArch] refuses for meta.Arch fails
+// the call before anything is written: the cell's four files are one
+// machine's data or nothing (probatorium#422).
 func WriteTree(root string, doc *Document, tsGz []byte, meta SplitMeta) (string, error) {
+	if tsGz != nil {
+		if err := CheckTimeseriesForArch(tsGz, meta.Arch); err != nil {
+			return "", fmt.Errorf("refusing %s for %s: %w", TimeseriesFile, CellRelDir(meta), err)
+		}
+	}
 	summary, hist, env := SplitDocument(doc, meta)
 
 	cellDir := filepath.Join(root, CellRelDir(meta))

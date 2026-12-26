@@ -1,0 +1,60 @@
+---
+# Teardown step, after cluster-runner-down (whose cleanup.yml purges what the install manifest lists, kills every container and drops the manifest):
+#   1. remove our own objects by exact name (hm-* and hmrun-pf-* containers, the network hm-net, the volumes hm-gomod and hm-gocache, the tagged images this run
+#      added); no prune of anything; stop the daemon if the run started it; restore the socket mode; take the Cloudflare pin out of /etc/hosts;
+#   2. run the pristine check and FAIL when the host is not as it was at the start (or, without a start record, as a host nothing ran on).
+# The results under ~/harsh-matrix-final stay on purpose. hm_remove=false (a probe) only checks.
+# ANSIBLE_ROLES_PATH is not needed. Run from the repository root:
+#   ansible-playbook -i ansible/inventory.yml harshfinal/docker-teardown.yml --limit <hosts> -e hm_tag=<run id>-<attempt>
+- name: harshfinal | leave the host as found, and prove it
+  hosts: cluster
+  gather_facts: true
+  vars:
+    hm_remove: true
+    hm_tag: local
+    manifest_path: /tmp/celeris-bench-manifest.json
+  # The fact-gathering task runs under this environment too, before the facts exist: the default keeps it from failing there; every later task sees the real values.
+  environment:
+    HM_BASE: "{{ ansible_user_dir | default('') }}/harsh-matrix-final"
+    HM_TAG: "{{ hm_tag }}"
+    HM_OWNER: "{{ ansible_user_id | default('') }}"
+    HM_MANIFEST: "{{ manifest_path }}"
+  tasks:
+    - name: The facts this play's environment needs are present (the environment above defaults them for the fact-gathering task only)
+      ansible.builtin.assert:
+        that:
+          - ansible_user_dir is defined and ansible_user_dir | length > 0
+          - ansible_user_id is defined and ansible_user_id | length > 0
+        fail_msg: "docker-teardown.yml: ansible_user_dir or ansible_user_id is missing after fact gathering; refusing to run, because HM_BASE would otherwise be /harsh-matrix-final"
+        quiet: true
+
+    - name: Remove what this run created, by exact name
+      become: true
+      ansible.builtin.script: docker-state.sh remove
+      when: hm_remove | bool
+      changed_when: false
+      failed_when: false
+      register: hm_removed
+
+    - name: Show what was removed
+      ansible.builtin.debug:
+        msg: "{{ hm_removed.stdout_lines }}"
+      when: hm_remove | bool
+
+    - name: The pristine check
+      become: true
+      ansible.builtin.script: docker-state.sh check
+      changed_when: false
+      failed_when: false
+      register: hm_pristine
+
+    - name: Show the pristine check
+      ansible.builtin.debug:
+        msg: "{{ hm_pristine.stdout_lines }}"
+
+    - name: Fail when the host is not pristine, or the removal failed or refused (after the check above has run)
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: pristine check rc {{ hm_pristine.rc }} {{ hm_pristine.stdout_lines | select('match', 'NOT PRISTINE') | list }};
+          removal rc {{ hm_removed.rc | default(0) }} {{ (hm_removed.stdout_lines | default([])) | select('match', 'TEARDOWN REMOVED NOTHING') | list }}
+      when: hm_pristine.rc != 0 or (hm_remove | bool and hm_removed.rc | default(0) != 0)

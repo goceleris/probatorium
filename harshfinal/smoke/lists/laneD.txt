@@ -1,0 +1,2 @@
+mc-binary-bare-race race TestHarshMC HM_DRIVER=mc HM_MODE=bare HM_PROTO=binary HM_ADDR=hm-mc:11211 HM_KIND=get:4,multiget:3,set:2 HM_CALLS=100000000 HM_SECS=80
+mc-binary-adaptive-race race TestHarshMC HM_DRIVER=mc HM_MODE=adaptive HM_PROTO=binary HM_ADDR=hm-mc:11211 HM_KIND=get:4,multiget:3,set:2 HM_CALLS=100000000 HM_SECS=80

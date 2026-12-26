@@ -65,6 +65,16 @@ import (
 //	                               as the first line of each cell's
 //	                               server.log and recorded in the merged
 //	                               Document's environment.sut_env
+//	BENCH_ARCH_EXCLUSIVE=          BENCH_TARGET=both only: all (default) |
+//	                               heavy | off. all: the arches never
+//	                               overlap (about twice the wall-clock;
+//	                               arm64 walks each column in reverse);
+//	                               heavy: a heavy cell of one
+//	                               arch never overlaps a heavy cell of the
+//	                               other (host-wide lock on msa2-client,
+//	                               +14%); off: the pre-fix
+//	                               behaviour, which the publish gate refuses
+//	                               (probatorium#442)
 //	CELERIS_VERSION=               override go.mod auto-detect
 //	CLUSTER_USE_LAN=1              LAN fabric instead of Tailscale
 //
@@ -143,6 +153,48 @@ func maxDryRunCellsPerServer(dryRunOut string, colSlugs []string) int {
 	return maxCells
 }
 
+// ratedBench is the rated half of a Bench: whether the runner drives the
+// rated sweep, on which cells, and how long each rated pass measures.
+type ratedBench struct {
+	On          bool
+	DurationSec int
+	// Cells is the runner's -rated-cells glob over "<scenario>/<server>".
+	// Only a cell that matches it (and whose saturation pass is clean) gets
+	// the rated sweep.
+	Cells string
+}
+
+// resolveRatedBench reads the rated sweep's BENCH_* env. BENCH_RATED_CELLS
+// defaults to the budget model's rated cells (budget.RatedCellsGlob), so a
+// hand-run `mage Bench BENCH_RATED=1` rates what the model plans too; set
+// it to "*" to rate every cell.
+func resolveRatedBench() (ratedBench, error) {
+	on := os.Getenv("BENCH_RATED") == "1" || os.Getenv("BENCH_RATED") == "true"
+	d := envOrDefault("BENCH_RATED_DURATION", "30s")
+	sec, err := durationSeconds(d)
+	if err != nil {
+		return ratedBench{}, fmt.Errorf("BENCH_RATED_DURATION %q: %w", d, err)
+	}
+	cells := strings.TrimSpace(os.Getenv("BENCH_RATED_CELLS"))
+	if cells == "" {
+		cells = budget.RatedCellsGlob()
+	}
+	return ratedBench{On: on, DurationSec: sec, Cells: cells}, nil
+}
+
+// extraVars are the ansible extra-vars that turn the rated sweep on in
+// run_bench_cell.yml; none when rated mode is off.
+func (r ratedBench) extraVars() []string {
+	if !r.On {
+		return nil
+	}
+	return []string{
+		"--extra-vars", "bench_rated=1",
+		"--extra-vars", "bench_rated_duration_seconds=" + strconv.Itoa(r.DurationSec),
+		"--extra-vars", "bench_rated_cells=" + r.Cells,
+	}
+}
+
 // durationSeconds renders a BENCH_* Go duration string as the whole
 // integer seconds the playbooks consume. The old path forwarded the raw
 // string and had run_bench_cell.yml strip units with a regex — which
@@ -218,8 +270,17 @@ func Bench() error {
 	// per-cell wall-clock by the rated sweep, so the budget issue (#166)
 	// curates when it runs. "1"/"true" turns it on; forwarded to the runner
 	// via bench_rated so run_bench_cell.yml adds the -rated flag.
-	ratedOn := os.Getenv("BENCH_RATED") == "1" || os.Getenv("BENCH_RATED") == "true"
-	ratedDuration := envOrDefault("BENCH_RATED_DURATION", "30s")
+	rated, err := resolveRatedBench()
+	if err != nil {
+		return err
+	}
+	ratedOn := rated.On
+	// Arch exclusion for BENCH_TARGET=both (probatorium#442): validated here so
+	// a bad value fails the dispatch in seconds, never after Deploy.
+	archPolicy, err := resolveArchExclusion(target)
+	if err != nil {
+		return err
+	}
 	version, err := celerisVersion()
 	if err != nil {
 		return err
@@ -319,7 +380,15 @@ func Bench() error {
 	fmt.Printf("  connections:  %s\n", conns)
 	fmt.Printf("  cells:        %s\n", cells)
 	fmt.Printf("  runs:         %s\n", runs)
-	fmt.Printf("  rated:        %v\n", ratedOn)
+	if archPolicy != "" {
+		fmt.Printf("  arch lock:    %s (arm64 cell order: %s; lock file %s on msa2-client)\n",
+			archPolicy, archCellOrder(archPolicy, "msr1"), benchClientLockPath)
+	}
+	if ratedOn {
+		fmt.Printf("  rated:        true (%ds passes on %s)\n", rated.DurationSec, rated.Cells)
+	} else {
+		fmt.Printf("  rated:        false\n")
+	}
 	fmt.Printf("  celeris ver:  %s\n", version)
 	fmt.Printf("  results:      %s\n\n", resultsDir)
 
@@ -380,10 +449,16 @@ func Bench() error {
 		return err
 	}
 	colSlugs := make([]string, len(columns))
-	colMap := make(map[string]map[string]string, len(columns))
+	colMap := make(map[string]map[string]any, len(columns))
 	for i, c := range columns {
 		colSlugs[i] = c.Slug
-		colMap[c.Slug] = map[string]string{"bin": c.Bin, "engine": c.Engine}
+		colMap[c.Slug] = map[string]any{"bin": c.Bin, "engine": c.Engine}
+		if len(c.Env) > 0 {
+			// run_bench_cell.yml combines this over bench_sut_env and
+			// checks it in the launched process's environ (celeris#585).
+			colMap[c.Slug]["env"] = c.Env
+			fmt.Printf("  column env:   %s: %s\n", c.Slug, sutEnvString(c.Env))
+		}
 	}
 	competitorSetCSV := strings.Join(colSlugs, ",")
 	benchVars := map[string]any{"competitor_columns": colMap}
@@ -424,10 +499,7 @@ func Bench() error {
 	if err != nil {
 		return fmt.Errorf("BENCH_WARMUP %q: %w", warmup, err)
 	}
-	ratedDurationSec, err := durationSeconds(ratedDuration)
-	if err != nil {
-		return fmt.Errorf("BENCH_RATED_DURATION %q: %w", ratedDuration, err)
-	}
+	ratedDurationSec := rated.DurationSec
 	scenarioCount, err := benchMaxScenariosPerColumn(cells, colSlugs)
 	if err != nil {
 		return err
@@ -441,11 +513,20 @@ func Bench() error {
 		return fmt.Errorf("BENCH_CELLS %q schedules zero cells on every column "+
 			"(glob halves are <scenario>/<server> — e.g. '*/celeris-*', not 'celeris-*/*')", cells)
 	}
+	// The guard charges the rated sweep to every scenario of the busiest
+	// column, although only the cells matching rated.Cells run it: an upper
+	// bound, which is what a hang guard needs.
 	ratedPasses := 0
 	if ratedOn {
 		ratedPasses = budget.DefaultRatedPasses
 	}
 	cellBudget := budget.ColumnWallClock(scenarioCount, ratedPasses,
+		time.Duration(warmupSec)*time.Second,
+		time.Duration(durationSec)*time.Second,
+		time.Duration(ratedDurationSec)*time.Second)
+	// A heavy cell can wait for the other arch's heavy cell (the client lock):
+	// let the guard allow for it, so a healthy but queued runner is not killed.
+	cellBudget += lockWaitAllowance(archPolicy, cells, ratedPasses,
 		time.Duration(warmupSec)*time.Second,
 		time.Duration(durationSec)*time.Second,
 		time.Duration(ratedDurationSec)*time.Second)
@@ -494,11 +575,8 @@ func Bench() error {
 		if len(sutEnv) > 0 {
 			args = append(args, "--extra-vars", sutEnvExtraVars(sutEnv))
 		}
-		if ratedOn {
-			args = append(args,
-				"--extra-vars", "bench_rated=1",
-				"--extra-vars", "bench_rated_duration_seconds="+strconv.Itoa(ratedDurationSec))
-		}
+		args = append(args, rated.extraVars()...)
+		args = append(args, archExclusionExtraVars(archPolicy, pt)...)
 		if os.Getenv("CLUSTER_USE_LAN") == "1" {
 			args = append(args, "--extra-vars", "use_lan=true")
 		}
@@ -529,10 +607,16 @@ func Bench() error {
 	} else {
 		// PARALLEL arch passes (#168). The two SUTs are distinct hosts and the
 		// playbook keys every artefact by bench_target (bench_run_dir and the
-		// loadgen transport tarball), so the passes share only msa2-client —
-		// which is deliberately oversized and measured at ~40%/core and
-		// ~1.2 of 14 Gbit/s while driving one arch, i.e. far from the
-		// bottleneck that would contaminate either measurement.
+		// loadgen transport tarball), so the passes share only msa2-client.
+		// One arch alone leaves msa2-client far from saturation (~40%/core,
+		// ~1.2 of 14 Gbit/s), but BOTH arches loading it with heavy cells at
+		// the same time contaminated the 0829 and 36441790519 runs
+		// (probatorium#442: the 2x10G bond carries both arches, and the
+		// client's CPU and latency path is shared). The runner therefore holds
+		// a host-wide lock around every heavy cell (cmd/runner/clientlock.go,
+		// BENCH_ARCH_EXCLUSIVE) and the arm64 pass walks its cells in reverse
+		// (archExclusionExtraVars); the finished run is checked from the
+		// passes' own timestamps below.
 		//
 		// Output from both ansible processes is line-prefixed and serialised
 		// through one mutex so the interleaved logs stay readable.
@@ -586,14 +670,9 @@ func Bench() error {
 	// into a single "linux/multi" row describing neither. Publish picks the
 	// per-arch file up via PUBLISH_RESULTS (see mage_tier.go).
 	if target == "both" {
-		var outs []string
-		for _, h := range playbookTargets {
-			out, err := mergeBenchResultsFor(resultsDir, target, bp, h,
-				"results-"+benchTargetArch(h)+".json")
-			if err != nil {
-				return fmt.Errorf("merge results (%s): %w", h, err)
-			}
-			outs = append(outs, out)
+		outs, err := mergeBothArchs(resultsDir, target, archPolicy, bp, [2]string{playbookTargets[0], playbookTargets[1]})
+		if err != nil {
+			return err
 		}
 		fmt.Printf("\n=== Bench complete (per-arch documents) ===\n")
 		for _, o := range outs {
@@ -620,6 +699,8 @@ type benchColumn struct {
 	Slug   string
 	Bin    string
 	Engine string
+	// Env is the column's registry SUTEnv (celeris#585), validated.
+	Env map[string]string
 }
 
 // resolveBenchColumns expands the BENCH_COMPETITORS arg into the matrix
@@ -657,6 +738,9 @@ func resolveBenchColumns(arg string) ([]benchColumn, error) {
 				continue
 			}
 			if !known[n] {
+				if a, ok := servers.Registry[n]; ok && a.Baseline {
+					return nil, fmt.Errorf("BENCH_COMPETITORS: %q is an opt-in baseline column: set %s=1 (benchmark-tier.yml input baseline=true) to bench it", n, servers.BaselineEnvVar)
+				}
 				return nil, fmt.Errorf("BENCH_COMPETITORS: %q is not a registered adapter column (see servers.Registry)", n)
 			}
 			want[n] = true
@@ -668,6 +752,10 @@ func resolveBenchColumns(arg string) ([]benchColumn, error) {
 			}
 		}
 	}
+	// A baseline column runs beside its twin, not in the sorted block of
+	// names starting with "baseline-" (servers.InterleaveBaseline). A no-op
+	// without baseline columns, so every routine run keeps its sorted order.
+	names = servers.InterleaveBaseline(names)
 	cols := make([]benchColumn, 0, len(names))
 	for _, n := range names {
 		a := servers.Registry[n]
@@ -715,6 +803,12 @@ func resolveBenchColumns(arg string) ([]benchColumn, error) {
 			col.Engine = engineFlagValue(a.Engine)
 		} else {
 			col.Bin = n
+		}
+		if len(a.SUTEnv) > 0 {
+			if err := validateSUTEnvMap(a.SUTEnv); err != nil {
+				return nil, fmt.Errorf("servers.Registry[%q].SUTEnv: %w", n, err)
+			}
+			col.Env = a.SUTEnv
 		}
 		cols = append(cols, col)
 	}
@@ -777,9 +871,10 @@ func cellsGlobServers(cells string) ([]string, error) {
 	advs := servers.AdaptersSorted()
 	keep := map[string]bool{}
 	for _, s := range scs {
+		patterns := scenarios.SelectablePatterns(s, include)
 		for _, a := range advs {
 			id := s.Name() + "/" + a.Name
-			if !matchAny(include, id) {
+			if !matchAny(patterns, id) {
 				continue
 			}
 			if matchAny(exclude, id) {
@@ -1020,6 +1115,17 @@ func aggregatePerCellResults(resultsDir string, warmup time.Duration) error {
 						cellDir, len(recs))
 				}
 			}
+			// The Postgres fixture guards of this column (probatorium#589):
+			// a column whose data tmpfs passed its limit, or that did not
+			// start from an empty write table, has failed driver-pg cells;
+			// cells that ran while the host was short of memory fail too.
+			guard, err := readPGGuard(resultsDir, name, host, c.Name())
+			if err != nil {
+				return fmt.Errorf("read pg guard %s: %w", cellDir, err)
+			}
+			if n := applyPGGuard(guard, recs); n > 0 {
+				fmt.Printf("  FAIL: %s: %s (%d cell(s) failed)\n", c.Name(), guard.summary(), n)
+			}
 			// Server-side resource sampling (#154) lands directly in the
 			// cell dir (observer.sqlite + cpu.log) next to the runner's
 			// nested run<N>/ output. Best-effort: a cell that ran without
@@ -1071,24 +1177,32 @@ func aggregatePerCellResults(resultsDir string, warmup time.Duration) error {
 		}
 	}
 
-	if err := writeClusterTimeseries(resultsDir, hostCells); err != nil {
-		return fmt.Errorf("write timeseries sidecar: %w", err)
-	}
+	// The time-series sidecar is NOT written here: this walk sees every
+	// host at once, and a sidecar written from it holds both machines'
+	// series for a BENCH_TARGET=both run (probatorium#422). It is written
+	// by mergeBenchResultsFor, beside the Document it belongs to and from
+	// the same host-scoped cells.
 	return nil
 }
 
-// writeClusterTimeseries is the control-side time-series merge for the
+// buildClusterTimeseries is the control-side time-series merge for the
 // cluster path (#153). Cluster nodes stay pristine: each node only emits
 // per-cell loadgen.json carrying .timeseries; this folds them here.
 //
 // The cluster pipeline never builds report.CellResult, so we go through
 // report.BuildScenarioSeries on a []loadgen.Result assembled per
-// (host, competitor, scenario), in RunIndex order. The result is one
-// resultsDir/timeseries.json.gz alongside the per-host raw payloads.
+// (host, competitor, scenario), in RunIndex order. The result is returned
+// gzipped, labelled with arch (the publish arch tag of the Document it
+// sits beside); commitResultsPair writes it.
+//
+// hostCells must be scoped exactly like that Document: nothing in a
+// ScenarioSeries names its host, so two hosts' cells here become two
+// unlabelled series for one (scenario, server) (probatorium#422).
+// mergeBenchResultsFor is the only caller and passes its own scope.
 //
 // Per-cell unmarshal errors are skipped (mirroring the missing-result
 // skip in readRunnerCellResults) rather than failing the whole bench.
-func writeClusterTimeseries(resultsDir string, hostCells map[string][]cellRecord) error {
+func buildClusterTimeseries(arch string, hostCells map[string][]cellRecord) ([]byte, error) {
 	type seriesKey struct {
 		Host, Competitor, Scenario string
 	}
@@ -1117,12 +1231,21 @@ func writeClusterTimeseries(resultsDir string, hostCells map[string][]cellRecord
 	doc := &report.TimeseriesDoc{
 		GeneratedAt:   time.Now().UTC(),
 		SchemaVersion: report.TimeseriesSchemaVersion,
+		Arch:          arch,
 	}
 	for _, k := range keys {
 		recs := grouped[k]
 		sort.Slice(recs, func(i, j int) bool { return recs[i].RunIndex < recs[j].RunIndex })
 		results := make([]loadgen.Result, 0, len(recs))
 		for _, r := range recs {
+			// A cell with no measurement carries no loadgen payload: nil
+			// in memory, and "null" once it has been through a raw/<host>.json
+			// payload (which is where mergeBenchResultsFor reads it from).
+			// Skip both, as the merge itself does, so a no-data run never
+			// becomes an empty run series.
+			if len(r.Loadgen) == 0 || string(r.Loadgen) == "null" {
+				continue
+			}
 			var res loadgen.Result
 			if err := json.Unmarshal(r.Loadgen, &res); err != nil {
 				continue
@@ -1141,11 +1264,99 @@ func writeClusterTimeseries(resultsDir string, hostCells map[string][]cellRecord
 			report.BuildScenarioSeries(k.Scenario, k.Competitor, cat, results))
 	}
 
-	data, err := doc.MarshalGzip()
+	return doc.MarshalGzip()
+}
+
+// commitResultsPair puts a merged results document and its time-series
+// sidecar into dir as one pair. Publish keys on the results document
+// (latestBenchResults, or PUBLISH_RESULTS) and then reads whatever sits
+// beside it under timeseriesSidecarName, so the document must never be
+// visible without the sidecar it was merged with.
+//
+// Both files are first written in full to hidden temp names in dir
+// (".<name>.tmp-*": the same directory, so each rename below is atomic,
+// and a name Publish never reads). Only when both writes have succeeded
+// is the sidecar renamed into place, and the results document last. Any
+// failure removes the temps, and a results document that cannot be
+// renamed into place takes the just-renamed sidecar back out: a failed
+// commit leaves no new file in dir, and never a results document beside
+// another merge's sidecar.
+//
+// Crash safety (the process killed mid-commit: SIGKILL, OOM, a cancelled
+// job): before the first rename only hidden temps exist; between the two
+// renames the new sidecar has no results document yet, which Publish
+// never selects; after the second the pair is complete. The one mixed
+// state left is a crash between the renames of a RE-merge, over a results
+// document already at that name: the old document with the new sidecar.
+// Bench never re-merges: every run gets a fresh timestamped dir and
+// merges each results name once. Nothing is fsynced: a host that loses
+// power loses the job and its artifact upload with it.
+func commitResultsPair(dir, resultsName string, results []byte, sidecarName string, sidecar []byte) error {
+	tsTmp, err := stageFile(dir, sidecarName, sidecar)
 	if err != nil {
-		return err
+		return fmt.Errorf("stage timeseries sidecar %s: %w", sidecarName, err)
 	}
-	return os.WriteFile(filepath.Join(resultsDir, "timeseries.json.gz"), data, 0o644)
+	resTmp, err := stageFile(dir, resultsName, results)
+	if err != nil {
+		_ = os.Remove(tsTmp)
+		return fmt.Errorf("stage %s: %w", resultsName, err)
+	}
+	tsPath := filepath.Join(dir, sidecarName)
+	if err := os.Rename(tsTmp, tsPath); err != nil {
+		_ = os.Remove(tsTmp)
+		_ = os.Remove(resTmp)
+		return fmt.Errorf("commit timeseries sidecar %s: %w", tsPath, err)
+	}
+	if err := os.Rename(resTmp, filepath.Join(dir, resultsName)); err != nil {
+		_ = os.Remove(resTmp)
+		_ = os.Remove(tsPath)
+		return fmt.Errorf("commit %s: %w", filepath.Join(dir, resultsName), err)
+	}
+	return nil
+}
+
+// writeStaged writes a staged file's bytes. A var so a test can fail the
+// write part-way through, as a full disk would.
+var writeStaged = func(f *os.File, data []byte) error {
+	_, err := f.Write(data)
+	return err
+}
+
+// stageFile writes data in full to a new hidden temp file in dir named
+// after name, at os.WriteFile's historical 0644 (CreateTemp gives 0600),
+// and returns its path. On any error it removes the temp file.
+func stageFile(dir, name string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, "."+name+".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	err = writeStaged(f, data)
+	if err == nil {
+		err = f.Chmod(0o644)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// timeseriesSidecarName is the time-series sidecar that belongs to a merged
+// results file: results.json -> timeseries.json.gz, and a BENCH_TARGET=both
+// run's results-<arch>.json -> timeseries-<arch>.json.gz. The writer
+// (mergeBenchResultsFor) and the reader (loadPublishInputsFrom) both derive
+// the name here, so a Document and its sidecar cannot be paired wrongly.
+// Any other name keeps the canonical report.TimeseriesFile.
+func timeseriesSidecarName(resultsName string) string {
+	if a, ok := strings.CutPrefix(resultsName, "results-"); ok {
+		if a, ok := strings.CutSuffix(a, ".json"); ok && a != "" {
+			return "timeseries-" + a + ".json.gz"
+		}
+	}
+	return report.TimeseriesFile
 }
 
 // provenanceReconstructed is the cellRecord.Provenance value for cells
@@ -1177,20 +1388,40 @@ type runnerCellFile struct {
 	// derived from it. SaturationModeRPS echoes the saturation scale anchor.
 	SaturationModeRPS float64         `json:"saturation_mode_rps,omitempty"`
 	RatedPasses       []ratedPassWire `json:"rated_passes,omitempty"`
+	// RatedPassesNotKept are the passes of that sweep the runner did not keep:
+	// skipped (loadgen ran, nothing usable came back) or never run, each with
+	// a status and a reason (schema 5.24, probatorium#441). A separate array
+	// so that RatedPasses means what it always did to a reader that predates it.
+	RatedPassesNotKept []ratedPassWire `json:"rated_passes_not_kept,omitempty"`
 
 	// StartedAt / CompletedAt are the runner's per-scenario wall-clock
 	// bounds (cmd/runner cellResultFile, UTC). They window the column's
 	// resource sidecar per scenario (schema v5.9, celeris#585).
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at"`
+
+	// LoadClass, ClientLockWaitS and PassWindows are the arch-exclusion
+	// evidence of schema 5.22 (probatorium#442): the scenario's client-load
+	// class, the time the cell waited for the cross-arch client lock, and
+	// every interval it drove load. Empty on pre-5.22 runner output.
+	LoadClass       string           `json:"load_class,omitempty"`
+	ClientLockWaitS float64          `json:"client_lock_wait_s,omitempty"`
+	PassWindows     []passWindowWire `json:"pass_windows,omitempty"`
 }
 
-// ratedPassWire mirrors cmd/runner's ratedPassFile: one rated pass's offered
-// load and CO-corrected P99.
-type ratedPassWire struct {
-	TargetRPS float64       `json:"target_rps"`
-	P99       time.Duration `json:"p99"`
+// passWindowWire mirrors cmd/runner's passWindowFile.
+type passWindowWire struct {
+	Kind      string    `json:"kind"`
+	TargetRPS float64   `json:"target_rps,omitempty"`
+	Start     time.Time `json:"start"`
+	End       time.Time `json:"end"`
 }
+
+// ratedPassWire is cmd/runner's ratedPassFile: one rated pass, with its offered
+// load, CO-corrected P99 and (schema 5.24) the rate loadgen achieved, its
+// errors and a status. Both sides are report.RatedPassRecord, so the two cannot
+// drift.
+type ratedPassWire = report.RatedPassRecord
 
 // readRunnerCellResults walks one ansible cell dir's runner output
 // (run*/<scenario>/<server>.json) and lifts each per-scenario result
@@ -1282,8 +1513,12 @@ func readRunnerCellResults(cellDir string, runIdx int, competitor string) ([]cel
 				// surfaced by v3.2 review).
 				rec.SaturationModeRPS = cf.SaturationModeRPS
 				rec.StartedAt, rec.CompletedAt = cf.StartedAt, cf.CompletedAt
+				rec.LoadClass, rec.ClientLockWaitS, rec.PassWindows = cf.LoadClass, cf.ClientLockWaitS, cf.PassWindows
 				if len(cf.RatedPasses) > 0 {
 					rec.RatedPasses = append(rec.RatedPasses, cf.RatedPasses...)
+				}
+				if len(cf.RatedPassesNotKept) > 0 {
+					rec.RatedPassesNotKept = append(rec.RatedPassesNotKept, cf.RatedPassesNotKept...)
 				}
 				out = append(out, rec)
 			}
@@ -1359,6 +1594,14 @@ type cellRecord struct {
 	StartedAt   time.Time `json:"started_at,omitzero"`
 	CompletedAt time.Time `json:"completed_at,omitzero"`
 
+	// LoadClass, ClientLockWaitS and PassWindows carry the runner's
+	// arch-exclusion evidence (schema 5.22, probatorium#442) through the raw
+	// payload: mergeBenchResultsFor turns them into the Document's
+	// load_windows and the run's lock wait, Bench into environment.arch_exclusion.
+	LoadClass       string           `json:"load_class,omitempty"`
+	ClientLockWaitS float64          `json:"client_lock_wait_s,omitempty"`
+	PassWindows     []passWindowWire `json:"pass_windows,omitempty"`
+
 	// ScenarioResources is the SAME sidecar sliced to this scenario's own
 	// window (StartedAt + warmup .. CompletedAt) — the per-cell view a CPU
 	// comparison must read, since Resources is the column-wide mean
@@ -1374,6 +1617,12 @@ type cellRecord struct {
 	// merged Document's latency_at_slo by mergeBenchResults so the gate has
 	// a live signal.
 	RatedPasses []ratedPassWire `json:"rated_passes,omitempty"`
+
+	// RatedPassesNotKept are the sweep's passes that were skipped or never
+	// ran, each with a status and a reason (schema 5.24, probatorium#441).
+	// mergeBenchResults lists them beside the kept ones in the merged
+	// document and never counts them in latency_at_slo.
+	RatedPassesNotKept []ratedPassWire `json:"rated_passes_not_kept,omitempty"`
 
 	// SaturationModeRPS echoes the runner's measured open-loop saturation
 	// RPS so the rated pass's per-fraction targets stay interpretable as
@@ -1618,6 +1867,11 @@ type benchParams struct {
 	// recorded on the merged Document's environment.sut_env so an A/B arm
 	// is identifiable from results.json alone. Nil/empty when none.
 	SUTEnv map[string]string
+	// LoadWindows and ArchExclusion are this arch's pass windows and the
+	// arch-exclusion verdict of a BENCH_TARGET=both run (schema 5.22,
+	// probatorium#442), set per arch by Bench. Nil on single-arch runs.
+	LoadWindows   []report.LoadWindow
+	ArchExclusion *report.ArchExclusion
 }
 
 // clusterScenarioName is the legacy single-scenario fallback. Since
@@ -1680,6 +1934,9 @@ func mergeBenchResultsFor(resultsDir, target string, p benchParams, onlyHost, ou
 		errMsg string
 	}
 	evidence := map[string][]runEvidence{}
+	// scoped holds this merge's raw cells per host: the time-series
+	// sidecar is built from exactly the cells the Document is.
+	scoped := map[string][]cellRecord{}
 	reconstructed := 0
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
@@ -1700,6 +1957,8 @@ func mergeBenchResultsFor(resultsDir, target string, p benchParams, onlyHost, ou
 		if err := json.Unmarshal(data, &payload); err != nil {
 			return "", fmt.Errorf("parse %s: %w", e.Name(), err)
 		}
+		host := strings.TrimSuffix(e.Name(), ".json")
+		scoped[host] = append(scoped[host], payload.Cells...)
 		for _, cell := range payload.Cells {
 			// Effective status: honour the record's classification, else
 			// classify its error string with the SAME report.ClassifyCellError
@@ -1784,6 +2043,12 @@ func mergeBenchResultsFor(resultsDir, target string, p benchParams, onlyHost, ou
 				}
 				cr.RatedSamples = append(cr.RatedSamples, rs)
 			}
+			// Every pass of the sweep, kept or not (schema 5.24,
+			// probatorium#441): what keeps a skipped pass from being silent.
+			// It does not feed latency_at_slo; RatedSamples above does.
+			if recs := report.MergeRatedPassRecords(cell.RatedPasses, cell.RatedPassesNotKept); len(recs) > 0 {
+				cr.RatedPassRecords = append(cr.RatedPassRecords, recs)
+			}
 		}
 	}
 	if reconstructed > 0 {
@@ -1864,11 +2129,24 @@ func mergeBenchResultsFor(resultsDir, target string, p benchParams, onlyHost, ou
 		// The SUT env overrides this run was dispatched with (celeris#585),
 		// so the arm is readable from results.json without server.log.
 		SUTEnv: p.SUTEnv,
+		// The arch-exclusion verdict (schema 5.22, probatorium#442); nil unless
+		// this is one arch of a BENCH_TARGET=both run.
+		ArchExclusion: p.ArchExclusion,
 	}
 
 	archTarget := target
 	if onlyHost != "" {
 		archTarget = onlyHost
+	}
+	// The NIC interrupt placement the SUT ran under (schema 5.21,
+	// goceleris/celeris#1036): one file per bench run, written by the
+	// playbook next to the cells. Absent (nil) on a host that applies none.
+	if archTarget != "both" {
+		nicp, err := readNICIRQPlacement(resultsDir, archTarget)
+		if err != nil {
+			return "", err
+		}
+		env.NICIRQPlacement = nicp
 	}
 	doc := report.BuildDocument(report.BuildInput{
 		HostArchPair:    "linux/" + benchTargetArch(archTarget),
@@ -1876,17 +2154,28 @@ func mergeBenchResultsFor(resultsDir, target string, p benchParams, onlyHost, ou
 		BenchmarkConfig: bench,
 		Servers:         clusterServerMeta(collected, p.CelerisVer, benchTargetArch(archTarget)),
 		Agg:             agg,
+		LoadWindows:     p.LoadWindows,
 	})
 
-	out := filepath.Join(resultsDir, outName)
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(out, data, 0o644); err != nil {
+	// The sidecar is labelled with the arch Publish will file this
+	// Document under (the same archTagFromHostArchPair of its
+	// HostArchPair), so report.WriteTree can refuse it under any other.
+	tsName := timeseriesSidecarName(outName)
+	tsGz, err := buildClusterTimeseries(archTagFromHostArchPair(doc.HostArchPair), scoped)
+	if err != nil {
+		return "", fmt.Errorf("build timeseries sidecar %s: %w", tsName, err)
+	}
+	// Both are built; nothing is on disk yet. Commit them as one pair,
+	// the results document last, so a Document is never left without its
+	// sidecar (commitResultsPair).
+	if err := commitResultsPair(resultsDir, outName, data, tsName, tsGz); err != nil {
 		return "", err
 	}
-	return out, nil
+	return filepath.Join(resultsDir, outName), nil
 }
 
 // clusterServerMeta projects the competitors seen in the raw payloads

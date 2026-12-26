@@ -4,8 +4,12 @@
 
 ```sh
 go mod download
-go install github.com/magefile/mage@latest
+GOWORK=off go install -modfile=.github/tools/go.mod tool   # mage and actionlint, the versions CI runs
 ```
+
+`.github/tools/go.mod` pins both (its go.sum, bumped by Dependabot), the same install the lint
+workflow runs, so a local `mage` cannot drift from CI's. `GOWORK=off` is there because go refuses
+`-modfile` in workspace mode, which a local `go.work` (`.gitignore` lists it) turns on.
 
 Linux is required for any `mage Bench` / `mage Validate` / `mage Soak` since the cluster targets are Linux. macOS is fine for `go build` + `go test ./...`.
 
@@ -39,4 +43,4 @@ The same rule applies across the goceleris repositories:
 
 ### Cluster runs need the `cluster-ok` label
 
-The PR Validation workflow (`.github/workflows/matrix-pr-tier.yml`) executes on the self-hosted bench cluster, so it does not run on every push. A maintainer reviews the diff and adds the `cluster-ok` label; only then does the cluster job start, and only for branches that live in this repository (fork PRs never reach the cluster). The label is consumed per event — re-add it after any push you want re-validated. Cluster runs queue behind any in-flight nightly, weekend-soak or benchmark run and are never cancelled.
+The PR Validation workflow (`.github/workflows/matrix-pr-tier.yml`) executes on the self-hosted bench cluster, so it does not run on every push. A maintainer reviews the diff and adds the `cluster-ok` label; only then does the cluster job start, and only for branches that live in this repository. That branch check is in the workflow file, so it does not stop a fork PR that edits the file or adds a workflow of its own: what holds such a PR is the fork-PR approval policy, so never "Approve and run" a fork PR that touches `.github/`, and an organization member's fork PR does not wait for approval at all (goceleris/celeris#864). While the label stays on, every push to the branch runs the cluster job again (#360); remove the label to stop that. Cluster runs queue behind any in-flight nightly, weekend-soak or benchmark run and are never cancelled.

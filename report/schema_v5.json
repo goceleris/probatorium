@@ -36,6 +36,52 @@
           "type": "object",
           "description": "KEY=VALUE environment overrides the bench merged into the SUT process (v5.9+, celeris#585), so an A/B arm is identifiable from this file alone. Omitted when none were passed.",
           "additionalProperties": { "type": "string" }
+        },
+        "nic_irq_placement": {
+          "type": "object",
+          "description": "The NIC interrupt placement the SUT host ran under (v5.21, goceleris/celeris#1036): the vector name, the one CPU it was pinned to, and per IRQ the smp_affinity_list / effective_affinity_list before and after. Omitted when the host applies none. A changed placement changes comparability.",
+          "required": ["host", "interface", "vector", "cpu", "verified", "irqs"],
+          "properties": {
+            "host": { "type": "string" },
+            "interface": { "type": "string" },
+            "vector": { "type": "string" },
+            "binding": { "type": "string", "enum": ["msi_irqs", "name"], "description": "Which check tied the vector to the interface: every IRQ listed under /sys/class/net/<iface>/device/msi_irqs, or the vector name starting with <iface>-." },
+            "cpu": { "type": "integer", "minimum": 0 },
+            "changed": { "type": "boolean" },
+            "verified": { "type": "boolean" },
+            "irqs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["irq", "before", "after"],
+                "properties": {
+                  "irq": { "type": "integer" },
+                  "before": { "$ref": "#/$defs/nic_irq_affinity" },
+                  "after": { "$ref": "#/$defs/nic_irq_affinity" }
+                }
+              }
+            },
+            "at_end": { "type": "object", "description": "The same record, read back after the last cell (no write). verified=false when the vector left its CPU during the run." },
+            "at_end_error": { "type": "string", "description": "The end-of-run readback's message when it failed." }
+          }
+        },
+        "arch_exclusion": {
+          "type": "object",
+          "description": "Arch-exclusion verdict of a BENCH_TARGET=both run (v5.22, probatorium#442), stamped into both arches' documents at merge time. Omitted on single-arch runs; on a document from a both-arch run, absent means the arches ran concurrently with nothing excluded (written before 5.22).",
+          "required": ["policy", "peer_arch", "cell_order", "checked", "peer_checked", "heavy_heavy_overlaps", "heavy_light_overlaps", "light_light_overlaps", "violations", "missing_timestamps", "lock_wait_seconds"],
+          "properties": {
+            "policy": { "type": "string", "enum": ["heavy", "all", "off"], "description": "heavy: no heavy cell of one arch overlaps a heavy cell of the other. all: no cells overlap. off: nothing excluded." },
+            "peer_arch": { "type": "string" },
+            "cell_order": { "type": "string", "enum": ["forward", "reverse"], "description": "The order this arch walked each column's cells." },
+            "checked": { "type": "integer", "minimum": 0 },
+            "peer_checked": { "type": "integer", "minimum": 0 },
+            "heavy_heavy_overlaps": { "type": "integer", "minimum": 0 },
+            "heavy_light_overlaps": { "type": "integer", "minimum": 0, "description": "Pairs where exactly one window is heavy: the shared load a heavy pass ran under." },
+            "light_light_overlaps": { "type": "integer", "minimum": 0 },
+            "violations": { "type": "integer", "minimum": 0, "description": "Window pairs the policy forbids that intersect. Must be 0 for the document to publish." },
+            "missing_timestamps": { "type": "integer", "minimum": 0 },
+            "lock_wait_seconds": { "type": "number", "minimum": 0 }
+          }
         }
       }
     },
@@ -69,9 +115,69 @@
       "items": { "$ref": "#/$defs/serverResult" }
     },
     "validation_results": { "$ref": "#/$defs/validationResults" },
-    "soak_summary": { "$ref": "#/$defs/soakSummary" }
+    "soak_summary": { "$ref": "#/$defs/soakSummary" },
+    "load_windows": {
+      "type": "array",
+      "description": "Every interval this arch's runner drove load through the loadgen host, one per saturation pass and rated pass (v5.22, probatorium#442). Times are the runner's clock on the loadgen host. Not part of the published summary.json.",
+      "items": {
+        "type": "object",
+        "required": ["competitor", "scenario", "kind", "class", "start", "end"],
+        "properties": {
+          "competitor": { "type": "string" },
+          "scenario": { "type": "string" },
+          "kind": { "type": "string", "enum": ["saturation", "rated"] },
+          "target_rps": { "type": "number" },
+          "class": { "type": "string", "enum": ["heavy", "light"] },
+          "start": { "type": "string", "format": "date-time" },
+          "end": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
   },
   "$defs": {
+    "ratedPass": {
+      "type": "object",
+      "required": ["run", "target_rps", "p99"],
+      "description": "One rated pass of one run of a cell (v5.24). Counts that are absent are zero when status is present.",
+      "properties": {
+        "run": { "type": "integer", "minimum": 0, "description": "Counts the cell's runs that carried rated data, from 0. It is NOT the cell's run index (a DNF run or one without a sweep takes no number), so it does not join to cell_run_statuses." },
+        "fraction": { "type": "number", "description": "Fraction of the cell's saturation rate this pass offered." },
+        "target_rps": { "type": "number", "description": "Offered rate. Zero on a not_run pass whose target was never computed." },
+        "p99": { "type": "integer", "description": "Coordinated-omission-corrected p99, nanoseconds. Zero for a pass that is not ok." },
+        "status": { "type": "string", "enum": ["ok", "skipped", "not_run"], "description": "ok: counted in latency_at_slo and the headline. skipped: the pass ran and produced no usable result. not_run: the pass never started. Absent on a record from a run that predates 5.24 (kept, nothing else known)." },
+        "reason": {
+          "type": "string",
+          "description": "Why a pass is not ok. On an ok pass, only interrupted: the run was cancelled mid-pass, the pass was cut short and kept (the keep rule is unchanged).",
+          "enum": ["loadgen_new", "run_error", "nil_result", "zero_requests", "interrupted", "cell_flagged", "no_saturation_rate", "non_positive_target"]
+        },
+        "detail": { "type": "string", "description": "Error text where there is one." },
+        "achieved_rps": { "type": "number", "description": "loadgen requests per second over the measured window." },
+        "achieved_ratio": { "type": "number", "description": "achieved_rps / target_rps. Below 1 is load loadgen never sent: the p99 is then the pass's backlog, not the server's latency. It reads slightly low: requests counts successes only and loadgen's elapsed time includes teardown (about teardown / the rated window, 20 s or 30 s)." },
+        "requests": { "type": "integer" },
+        "errors": { "type": "integer" },
+        "connect_errors": { "type": "integer", "minimum": 0, "description": "Dial/handshake failures (TCP connect, TLS, WS/SSE upgrade, H1 reconnect dials). In loadgen v1.4.14 each such failure also fails the request and is counted in errors, so connect_errors sits inside errors, give or take a few attempts cut off at phase boundaries (loadgen results.go: counted at the driver, it can differ from the matching errors increments by a few). errors ~ connect_errors means the server was unreachable, not misbehaving." },
+        "dial_retries": { "type": "integer", "minimum": 0 },
+        "close_aborts": { "type": "integer", "minimum": 0 },
+        "shortfall_requests": { "type": "integer", "description": "target x duration - requests - errors; negative when over-delivered." },
+        "duration": { "type": "integer", "description": "Measured window, nanoseconds." },
+        "p50": { "type": "integer" },
+        "p99_9": { "type": "integer" },
+        "max": { "type": "integer" },
+        "start": { "type": "string", "format": "date-time" },
+        "end": { "type": "string", "format": "date-time" },
+        "loadgen_version": { "type": "string" },
+        "scheduler_wait": { "type": "string", "description": "The wait loadgen used between ticks of the pass (v5.25, goceleris/loadgen#102): spin (a timer, then a clock poll for the last 1.5 ms) or timer (a timer alone, which an idle Linux runtime can end up to about 1 ms late). Absent on a pass run by a loadgen that predates it (v1.4.15 and earlier). Compare rated passes only between the same loadgen_version and scheduler_wait." },
+        "scheduler_wait_reason": { "type": "string", "description": "Why loadgen used that wait (v5.25): 'forced by the flag', or 'auto: ' and the rule's reading (scheduler goroutines, usable CPUs, cgroup CPU quota, GOMAXPROCS). Absent when scheduler_wait is." }
+      }
+    },
+    "nic_irq_affinity": {
+      "type": "object",
+      "required": ["affinity", "effective"],
+      "properties": {
+        "affinity": { "type": "string", "description": "/proc/irq/N/smp_affinity_list" },
+        "effective": { "type": "string", "description": "/proc/irq/N/effective_affinity_list" }
+      }
+    },
     "serverResult": {
       "type": "object",
       "required": [
@@ -109,6 +215,16 @@
           "type": "object",
           "description": "Per-scenario merged-across-runs P99 latency, encoded as time.Duration (nanoseconds).",
           "additionalProperties": { "type": "integer" }
+        },
+        "rated_headline_target_rps": {
+          "type": "object",
+          "description": "Per-scenario target RPS that rated_mode_p99_at_target_rps was read at (v5.24, probatorium#441): the highest target among the KEPT rated passes. It is the cell's top fraction only if that pass was kept. Omitted for a cell with no kept pass.",
+          "additionalProperties": { "type": "integer" }
+        },
+        "rated_passes": {
+          "type": "object",
+          "description": "Per-scenario list of every rated pass of every run of the cell, kept or not (v5.24, probatorium#441): the rate loadgen achieved, its errors, and for a pass that is not ok a status and a reason. latency_at_slo and rated_mode_p99_at_target_rps are built from the passes with status 'ok' only; a record WITHOUT status comes from a run that predates 5.24, in the raw files and in this merged document alike (the merge does not fill it in): only target_rps and p99 were recorded, it was kept, and a pass the old runner dropped was never recorded, so a document built from such runs cannot say that no pass was lost (mage Publish counts these records as legacy, not as ok). Omitted for a cell with no rated record. Older readers ignore the field.",
+          "additionalProperties": { "type": "array", "items": { "$ref": "#/$defs/ratedPass" } }
         },
         "latency_at_slo": {
           "type": "object",
@@ -211,7 +327,7 @@
         },
         "window": {
           "type": "object",
-          "description": "Set only on a per-scenario slice (v5.9+): the [start, end] the raw series was cut to (UTC, inclusive at 1 s) and how many samples of each kind fell inside — the denominators behind the summary means.",
+          "description": "Set only on a per-scenario slice (v5.9+): the [start, end] the raw series was cut to (UTC, inclusive at 1 s). observer_samples counts the observer rows of the window; cpu_samples (since 5.26) counts the mpstat rows strictly inside it (seconds floor(start)+2 .. floor(end)-1), the denominator behind mean_cpu_pct, mean_soft_pct and the iowait means. The series keeps every row of the window.",
           "required": ["start", "end", "cpu_samples", "observer_samples"],
           "properties": {
             "start": { "type": "string", "format": "date-time" },
@@ -232,8 +348,16 @@
         "gc_pause_p99_ns": { "type": ["integer", "null"] },
         "goroutine_hwm": { "type": ["integer", "null"] },
         "fd_hwm": { "type": ["integer", "null"] },
-        "mean_soft_pct": { "type": ["number", "null"], "description": "Mean mpstat %soft (softirq) over the window (v5.9+, per-scenario slices only)." },
-        "sut_process_cpu_pct": { "type": ["number", "null"], "description": "SUT process utime+stime over the window as percent of ONE core (v5.9+, per-scenario slices only; 3200 = all 32 cores). Needs an observer that records cpu ticks." }
+        "mean_soft_pct": { "type": ["number", "null"], "description": "Mean mpstat %soft (softirq) over the mpstat rows strictly inside the window (v5.9+, per-scenario slices only; interior rows only since 5.26)." },
+        "sut_process_cpu_pct": { "type": ["number", "null"], "description": "SUT process utime+stime over the window as percent of ONE core (v5.9+, per-scenario slices only; 3200 = all 32 cores), between the first and last observer row of seconds floor(start)+1 .. floor(end)-1 (since 5.26; before it the rows of floor(start) and floor(end), which could hold the warm-up or the idle after the load). Null with fewer than 3 s between them. Needs an observer that records cpu ticks." },
+        "mean_iowait_pct": { "type": ["number", "null"], "description": "Mean mpstat %iowait over the rows that carried the column (v5.17+, celeris#585; on a per-scenario slice the same interior rows as mean_cpu_pct since 5.26). Null when the cpu.log had no %iowait column." },
+        "mean_cpu_ex_iowait_pct": { "type": ["number", "null"], "description": "Mean of (100 - %idle - %iowait) over the same rows as mean_iowait_pct: host CPU that was executing, comparable across io_uring and epoll columns (v5.17+, celeris#585). mean_cpu_pct stays the mean over the same rows as this one on a per-scenario slice (the mpstat rows strictly inside the window since 5.26) and over every CPU row on the column-wide aggregate." },
+        "zc_sends_submitted": { "type": ["integer", "null"], "description": "SUT engine SEND_ZC submits over the window: the delta between the first and last observer samples that published the counter (v5.17+, celeris#585). Null unless at least two samples published it and it never decreased; 0 is a reading." },
+        "zc_notifs": { "type": ["integer", "null"], "description": "SUT engine SEND_ZC notifications over the window (v5.17+, celeris#585); same delta rule as zc_sends_submitted." },
+        "inline_bytes": { "type": ["integer", "null"], "description": "Bytes the SUT's detached streams wrote with a raw write(2), never zero-copy, over the window (v5.17+, celeris#585); same delta rule as zc_sends_submitted." },
+        "ring_bytes": { "type": ["integer", "null"], "description": "Bytes the SUT's io_uring ring sent over the window (v5.17+, celeris#585); same delta rule as zc_sends_submitted." },
+        "bytes_written": { "type": ["integer", "null"], "description": "Total bytes the SUT engine wrote over the window (v5.17+, celeris#585); same delta rule as zc_sends_submitted." },
+        "ring_bytes_fraction": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "ring_bytes / (inline_bytes + ring_bytes) (v5.17+, celeris#585). Null when either is null or both are 0." }
       }
     },
     "resourcePoint": {

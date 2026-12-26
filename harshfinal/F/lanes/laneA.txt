@@ -1,0 +1,24 @@
+redis-redis-bare-g1-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=bare HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=1320
+redis-redis-bare-g1-race race TestHarshRedis HM_DRIVER=redis HM_MODE=bare HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=1800
+redis-redis-unstarted-g1-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=unstarted HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=1200
+redis-redis-unstarted-g1-race race TestHarshRedis HM_DRIVER=redis HM_MODE=unstarted HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=1560
+redis-redis-std-g1-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=std HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=840
+redis-redis-std-g1-race race TestHarshRedis HM_DRIVER=redis HM_MODE=std HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=1380
+redis-redis-epoll-g1-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=epoll HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=128
+redis-redis-epoll-g1-race race TestHarshRedis HM_DRIVER=redis HM_MODE=epoll HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=369
+redis-redis-bare-g2-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=bare HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=100
+redis-redis-bare-g2-race race TestHarshRedis HM_DRIVER=redis HM_MODE=bare HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=80
+redis-redis-unstarted-g2-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=unstarted HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=100
+redis-redis-unstarted-g2-race race TestHarshRedis HM_DRIVER=redis HM_MODE=unstarted HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=80
+redis-redis-std-g2-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=std HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=100
+redis-redis-std-g2-race race TestHarshRedis HM_DRIVER=redis HM_MODE=std HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=80
+redis-redis-epoll-g2-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=epoll HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=100
+redis-redis-epoll-g2-race race TestHarshRedis HM_DRIVER=redis HM_MODE=epoll HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=228
+rediscluster-bare-g1-norace norace TestHarshRedisCluster HM_DRIVER=rediscluster HM_MODE=bare HM_ADDR=hm-rcl:6379 HM_KIND=single:4,pipeline:2,tx:2 HM_CALLS=100000000 HM_SECS=659
+rediscluster-bare-g1-race race TestHarshRedisCluster HM_DRIVER=rediscluster HM_MODE=bare HM_ADDR=hm-rcl:6379 HM_KIND=single:4,pipeline:2,tx:2 HM_CALLS=100000000 HM_SECS=1200
+rediscluster-unstarted-g1-norace norace TestHarshRedisCluster HM_DRIVER=rediscluster HM_MODE=unstarted HM_ADDR=hm-rcl:6379 HM_KIND=single:4,pipeline:2,tx:2 HM_CALLS=100000000 HM_SECS=1009
+rediscluster-unstarted-g1-race race TestHarshRedisCluster HM_DRIVER=rediscluster HM_MODE=unstarted HM_ADDR=hm-rcl:6379 HM_KIND=single:4,pipeline:2,tx:2 HM_CALLS=100000000 HM_SECS=1200
+rediscluster-epoll-g1-norace norace TestHarshRedisCluster HM_DRIVER=rediscluster HM_MODE=epoll HM_ADDR=hm-rcl:6379 HM_KIND=single:4,pipeline:2,tx:2 HM_CALLS=100000000 HM_SECS=100
+rediscluster-epoll-g1-race race TestHarshRedisCluster HM_DRIVER=rediscluster HM_MODE=epoll HM_ADDR=hm-rcl:6379 HM_KIND=single:4,pipeline:2,tx:2 HM_CALLS=100000000 HM_SECS=80
+redis-redis-adaptive-g1-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=adaptive HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=840
+redis-redis-adaptive-g1-race race TestHarshRedis HM_DRIVER=redis HM_MODE=adaptive HM_ADDR=hm-redis:6379 HM_KIND=single:4,tx:2,watch:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=1380

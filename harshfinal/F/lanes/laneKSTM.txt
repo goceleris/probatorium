@@ -1,0 +1,6 @@
+k-stm-pg-sql-bare norace TestKPG HM_DRIVER=k-pg HM_MODE=bare HM_API=sql HM_ADDR=hm-pg:5432 HM_KIND=commit,rollback,exec,insert-returning,query,queryrow,copyfrom HM_KFINAL=1 HM_STREAMING=1 HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-stm-pg-sqlreg-bare norace TestKPG HM_DRIVER=k-pg HM_MODE=bare HM_API=sqlreg HM_ADDR=hm-pg:5432 HM_KIND=commit,rollback,exec,insert-returning,query,queryrow,copyfrom HM_KFINAL=1 HM_STREAMING=1 HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-stm-pgstream-sql-bare norace TestKPGStream HM_DRIVER=k-pgstream HM_MODE=bare HM_API=sql HM_ADDR=hm-pg:5432 HM_KFINAL=1 HM_STREAMING=1 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-stm-pgstream-sqlreg-bare norace TestKPGStream HM_DRIVER=k-pgstream HM_MODE=bare HM_API=sqlreg HM_ADDR=hm-pg:5432 HM_KFINAL=1 HM_STREAMING=1 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-stm-term-sql-bare norace TestKPGTerm HM_DRIVER=k-pgterm HM_MODE=bare HM_API=sql HM_ADDR=hm-pg:5432 HM_STREAMING=1 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-stm-term-sqlreg-bare norace TestKPGTerm HM_DRIVER=k-pgterm HM_MODE=bare HM_API=sqlreg HM_ADDR=hm-pg:5432 HM_STREAMING=1 HM_ITERS=125 HM_CALLS=1 HM_SECS=1

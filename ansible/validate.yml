@@ -244,6 +244,27 @@
             # at a 45-minute budget is 12 hours of its 24-hour window.
             PROBATORIUM_MATRIX_MAX_CONSECUTIVE_FAILURES: "{{ probatorium_matrix_max_consecutive_failures | default('') }}"
             PROBATORIUM_MATRIX_MAX_FAILED_CELLS: "{{ probatorium_matrix_max_failed_cells | default('') }}"
+            # The celeris#588 capture control's injected fault
+            # (debugvars/faults.go): every refapp the validator launches
+            # inherits it and the ones that implement it hold a lock on the
+            # named path at a known instant. Empty in every routine tier;
+            # set only by a matrix-nightly-tier dispatch with refapp_fault.
+            PROBATORIUM_REFAPP_FAULT: "{{ probatorium_refapp_fault | default('') }}"
+            # The same stall capture with NO injected fault (in-stall
+            # dossiers + the refapp's debug side listener): "1" turns it on
+            # (validation/liveness.go stallCaptureEnabled). Empty in every
+            # routine tier; set by a tier dispatched with stall_capture
+            # (celeris#588's release soak).
+            PROBATORIUM_STALL_CAPTURE: "{{ probatorium_stall_capture | default('') }}"
+            # The race tier's adaptive/amd64 ws_echo experiment arms
+            # (probatorium#481; validation/refapparms). Both default to empty,
+            # which changes nothing. CPUS confines every refapp the validator
+            # launches to a taskset -c list (arm A); WORKLOAD_HINT makes the
+            # refapps set celeris.Config.WorkloadHint (arm B: "high" starts the
+            # adaptive engine on io_uring). mage sets the extra-vars for
+            # msa2-server only, so msr1 stays the control.
+            PROBATORIUM_REFAPP_CPUS: "{{ probatorium_refapp_cpus | default('') }}"
+            PROBATORIUM_REFAPP_WORKLOAD_HINT: "{{ probatorium_refapp_workload_hint | default('') }}"
             # Driver-refapp backend addresses. The driver_postgres /
             # driver_redis / driver_memcached refapps look up these env
             # vars (or their -postgres-dsn / -redis-addr / -mc-addr
@@ -263,7 +284,7 @@
             ./validator \
               -target=localhost \
               -duration={{ validate_duration_seconds | default(600) }}s \
-              {% if validate_matrix | default('') == '1' %}-matrix -matrix-refapp-root={{ bench_root }}/validation/refapp -matrix-bin-dir={{ bench_root }}/{{ 'refapps-race' if validate_race | default('') == '1' else ('refapps-checkptr' if validate_checkptr | default('') == '1' else 'refapps') }} -markov={{ bench_root }}/markov/auth_session_ratelimit.yaml {% if validate_matrix_refapps | default('') %}-matrix-refapps={{ validate_matrix_refapps }}{% endif %} {% if validate_matrix_engines | default('') %}-matrix-engines={{ validate_matrix_engines }}{% endif %} {% if validate_resume_dir | default('') %}-matrix-resume-from={{ validate_resume_dir }}{% endif %} {% if validate_refapp_workers | default('') %}-refapp-workers={{ validate_refapp_workers }}{% endif %} \
+              {% if validate_matrix | default('') == '1' %}-matrix -matrix-refapp-root={{ bench_root }}/validation/refapp -matrix-bin-dir={{ bench_root }}/{{ 'refapps-race' if validate_race | default('') == '1' else ('refapps-checkptr' if validate_checkptr | default('') == '1' else 'refapps') }} -markov={{ bench_root }}/markov/auth_session_ratelimit.yaml {% if validate_matrix_refapps | default('') %}-matrix-refapps={{ validate_matrix_refapps }}{% endif %} {% if validate_matrix_engines | default('') %}-matrix-engines={{ validate_matrix_engines }}{% endif %} {% if validate_resume_dir | default('') %}-matrix-resume-from={{ validate_resume_dir }}{% endif %} {% if validate_refapp_workers | default('') %}-refapp-workers={{ validate_refapp_workers }}{% endif %} {% if validate_race | default('') == '1' %}-race-tier{% endif %} \
               {% else %}-celeris-bin={{ bench_root }}/refapps/{{ refapp | default('auth_session_ratelimit') }} -celeris-addr=127.0.0.1:{{ bench_port | default(8080) }} -markov={{ bench_root }}/markov/{{ refapp | default('auth_session_ratelimit') }}.yaml {% if validate_refapp_engine | default('') %}-refapp-engine={{ validate_refapp_engine }}{% endif %} {% if validate_refapp_async | default('') %}-refapp-async-handlers={{ validate_refapp_async }}{% endif %} {% if validate_refapp_workers | default('') %}-refapp-workers={{ validate_refapp_workers }}{% endif %} \
               {% endif %}
               {% if validate_dbservices | default('') == '1' %}-seed-services="postgres=postgres://bench:bench@127.0.0.1:54321/bench?sslmode=disable,redis=127.0.0.1:63791,memcached=127.0.0.1:21211" {% endif %}\
@@ -296,13 +317,25 @@
           changed_when: false
           when: validate_dbservices | default('') == '1'
 
+        # Each refapp leads a process group of its own (remote.Local,
+        # probatorium#415). When the validator overruns `async:`, ansible's
+        # async wrapper SIGKILLs the validator's process group, and that kill
+        # no longer reaches the refapps. This task is then what stops them, so
+        # it ends with SIGKILL as that kill did. The pattern covers every
+        # directory -matrix-bin-dir names: refapps, refapps-race (race tier)
+        # and refapps-checkptr (checkptr tier). pkill -f also matches the argv
+        # of the shell running this block, so the block itself must never
+        # spell a refapp path; the bracket keeps it from matching itself.
+        # workflow_validate_cleanup_test.go holds both rules.
         - name: Stop any leftover validator / refapp processes
           become: true
           ansible.builtin.shell: |
             pkill -x validator 2>/dev/null
             pkill -x validator-checker 2>/dev/null
             pkill -x validator-replay 2>/dev/null
-            pkill -f "[/]refapps/" 2>/dev/null
+            pkill -f "[/]refapps(-race|-checkptr)?/" 2>/dev/null
+            for i in 1 2 3 4 5; do pgrep -f "[/]refapps(-race|-checkptr)?/" > /dev/null || break; sleep 1; done
+            pkill -KILL -f "[/]refapps(-race|-checkptr)?/" 2>/dev/null
             true
           changed_when: false
 

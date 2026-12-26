@@ -1,0 +1,2 @@
+d300-redis-redis-bare-g3-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=bare HM_ADDR=hm-redis:6379 HM_KIND=pipe-retry:2,pipe-release:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=159 HM_DELAY_US=300 HM_DELAY_EVERY=10
+d5000-redis-redis-bare-g3-norace norace TestHarshRedis HM_DRIVER=redis HM_MODE=bare HM_ADDR=hm-redis:6379 HM_KIND=pipe-retry:2,pipe-release:2 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=159 HM_DELAY_US=5000 HM_DELAY_EVERY=10

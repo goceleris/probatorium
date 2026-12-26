@@ -68,6 +68,48 @@ var (
 		Tier:        "tier-1-walker",
 		Predicate:   alwaysOK,
 	}
+	// IH2CStall and IWSStall are not violations: they label the RECORD-ONLY
+	// dossier the orchestrator takes when a walker read has waited past its
+	// stall threshold with no byte back (h2c 3 s, WS 1 s), i.e. INSIDE a
+	// stall, where the I-H2C-HANG / I-WS-HANDSHAKE dossier -- taken after
+	// the budget expired -- is too late for any stall shorter than the
+	// budget (celeris#588). Never gated; the gated counters are unchanged.
+	IH2CStall = Spec{
+		ID:          "I-H2C-STALL",
+		Description: "in-stall capture: an h2c preamble read waited 3 s with no byte back (record-only dossier, not a violation)",
+		Tier:        "tier-1-walker",
+		Predicate:   alwaysOK,
+	}
+	IWSStall = Spec{
+		ID:          "I-WS-STALL",
+		Description: "in-stall capture: a WebSocket handshake read waited 1 s with no byte back (record-only dossier, not a violation)",
+		Tier:        "tier-1-walker",
+		Predicate:   alwaysOK,
+	}
+	// IWSEchoStall is not a violation either: it labels the RECORD-ONLY
+	// dossier a stall-capture run takes when a 64 KiB echo fire timed out,
+	// carrying the two-instant discrimination (WS_ECHO_VERDICT: SLOW_CLASS,
+	// WEDGE_CLASS or INDETERMINATE; validation/ws_echo_verdict.go). The gated
+	// counter stays ws_echo_timeout under I-WS-ECHO (probatorium#481).
+	IWSEchoStall = Spec{
+		ID:          "I-WS-ECHO-STALL",
+		Description: "in-stall capture: a 64 KiB echo fire timed out; two ss snapshots a few seconds apart say slow or wedged (record-only dossier, not a violation)",
+		Tier:        "tier-1-walker",
+		Predicate:   alwaysOK,
+	}
+	// IWSEchoSlow is the finding a race-tier run books for a 64 KiB echo
+	// fire that timed out when the two-instant capture says SLOW_CLASS (the
+	// server application read or wrote in the window; the echoes were only
+	// late). It is not a violation: the counter is ws_echo_timeout_slow, which
+	// the gate does not fail on up to N=3 per cell, in the race tier only; its
+	// record-only dossier carries the same ws-echo-diag.txt as I-WS-ECHO-STALL
+	// (probatorium#481, celeris#871).
+	IWSEchoSlow = Spec{
+		ID:          "I-WS-ECHO-SLOW",
+		Description: "race tier: a 64 KiB echo fire timed out and the two-instant capture says SLOW_CLASS (the server read or wrote in the window, only late); recorded as ws_echo_timeout_slow, not a violation",
+		Tier:        "tier-1-walker",
+		Predicate:   alwaysOK,
+	}
 	// IWSEcho is the wire-level oracle for large detached sends
 	// (celeris#587): 64 KiB WebSocket frames streamed through the refapp's
 	// /ws echo must come back byte-intact, in order, and all of them. Fires

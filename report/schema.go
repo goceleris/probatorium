@@ -167,7 +167,224 @@ import (
 //     An inherited cell keeps the 5.12 Status the run that MEASURED it
 //     recorded; ResumedFrom is what says that run was not this one.
 //     Additive; older readers ignore both fields and neither is gated.
-const SchemaVersion = "5.13"
+//   - 5.14 — the engine error-class split (celeris#645, celeris#646).
+//     celeris#646 turned EngineMetrics.ErrorCount from one atomic a dozen
+//     branches incremented into the derived SUM of eleven cause buckets,
+//     plus StandbyErrorCount, the adaptive engine's share-by-sub-engine
+//     split. Adds, on Tier1Summary, EngineErrorCount, EngineErrorClasses
+//     (the end-of-cell total of each bucket, keyed by its debugvars name;
+//     report.ErrorClasses says what each counts) and
+//     EngineStandbyErrorCount, and SIX of the twelve as per-cell series
+//     columns: engine_error_accept_fd_limit, engine_error_accept_cancelled,
+//     engine_error_accept_other, engine_error_conn_table_cap,
+//     engine_error_send_peer_gone and engine_standby_error_count. The
+//     other six are end-of-cell totals only — report.ErrorClasses.Why
+//     records the call bucket by bucket, and the short version is that a
+//     bucket earns a 1 Hz column when the question asked of it is "when"
+//     and the artifact carries something timestamped to join that
+//     against. Nothing here is gated, unlike the 5.11 witnesses beside
+//     it: these count things a correct engine does under load
+//     (celeris#646 measured 88,010 ErrorSendPeerGone over 88,776 accepts
+//     on a healthy io_uring load), so a threshold before a run has said
+//     what normal looks like would be a number nobody measured.
+//     Additive; older readers ignore every field.
+//   - 5.15 — every published engine counter reaches the artifact
+//     (probatorium#391). probatorium#386 made the refapps publish all
+//     fifty-two engine.EngineMetrics fields, and twenty of them still
+//     reached no artifact: ParseDebugVars, properties.Snapshot, the
+//     per-cell series and this struct were each a hand-list of their own,
+//     so celeris.engine_transplant_stranded was emitted by every refapp and
+//     recorded nowhere. Adds, on Tier1Summary, EngineCounters — each
+//     report.EngineCounters entry reduced over the samples that carried
+//     the engine block by its declared Kind (the highest reading for a
+//     running maximum, the last for every other kind, never a sum), keyed
+//     by its debugvars name: the four celeris#647
+//     hand-off outcomes (handoff_refused, drain_stopped, stranded,
+//     adopt_refused), the eight celeris#533 / celeris#607 recv-stall
+//     witnesses, detach and zero-copy accounting, the inline / ring egress
+//     split and async_routes, plus four keys the series already carried
+//     with no end-of-cell total (engine_standby_close_count,
+//     engine_workers, engine_bytes_read, engine_bytes_written). Adds TEN
+//     per-cell series columns: the four hand-off outcomes,
+//     engine_recv_stall_nanos, engine_recv_stall_max_nanos,
+//     engine_recv_linked_arms, engine_recv_linked_blocked_nanos,
+//     engine_recv_linked_blocked_max_nanos and engine_detached_conns.
+//     report.EngineCounters.Why records the column-or-total call key by
+//     key, and .Kind how readings may be combined (two are running maxima
+//     that must never be summed). celeris.engine_throughput is the one
+//     published key carried nowhere: no engine assigns it (celeris#653),
+//     so a carried 0 would read as a measured rate (celeris removed the
+//     field before v1.6.0; 5.19 records the key's removal). Nothing new is
+//     gated: engine_transplant_stranded is documented must-stay-zero, but
+//     moving it into ZeroWitnessMeaning is a gate change this version does
+//     not make. Additive; older readers ignore every field.
+//   - 5.16 — the celeris#657 hand-off counters (probatorium#410). celeris
+//     9f4d89b (celeris#676, #681, #687) added eighteen EngineMetrics
+//     fields: the stale-recv loss witnesses, the fd-lifetime rule's holds,
+//     reaps and refusals, and the post-switch sweep with its five residual
+//     gauges. Adds all eighteen to Tier1Summary.EngineCounters and TWELVE
+//     per-cell series columns (W1 = engine_stale_recv_data_transplanted +
+//     _unattributed, W2 = engine_transplant_handoff_in_flight, the
+//     must-stay-zero hold_rescued, double_claim and reap_failed, the
+//     sweep's passes and the five engine_transplant_residual_* gauges).
+//     Adds the report.CounterPeakGauge kind: the five residual gauges are
+//     reduced by their HIGHEST SAMPLED reading. A zero peak clears every
+//     sampled instant (the property loop samples at 1 Hz); it does not prove
+//     zero at an unsampled switch verdict, though a residue that stands after
+//     a switch is sampled. Nothing new is gated: the six counters celeris
+//     documents as must-stay-zero carry their meaning in EngineCounter.MustStayZero,
+//     and moving any of them into ZeroWitnessMeaning is a gate change this
+//     version does not make. Additive; older readers ignore every field.
+//   - 5.17 — the bench SUT's CPU and egress become attributable
+//     (celeris#585). Adds, on ResourceSummary (column-wide Resources and
+//     every per-scenario ScenarioResources slice), MeanIOWaitPct and
+//     MeanCPUExIOWaitPct -- mean_cpu_pct counts %iowait as busy, and an
+//     io_uring worker waiting in io_uring_enter is charged as iowait, so
+//     the 20260829 io_uring column's 96.3 % "busy" was 55.4 % executing --
+//     and the engine egress deltas ZCSendsSubmitted, ZCNotifs,
+//     InlineBytes, RingBytes, BytesWritten and RingBytesFraction, read
+//     from the SUT's /debug/vars, which the bench server now serves on a
+//     side listener (servers/celeris/debugvars.go) and cmd/observer
+//     records per second. Without them a SEND_ZC on/off A/B could not
+//     tell "zero-copy costs nothing" from "zero-copy never ran". Additive;
+//     older readers ignore every field, mean_cpu_pct keeps its meaning,
+//     and nothing is gated.
+//   - 5.18 — the celeris#685 close-path counters (celeris 3e7abba, #793).
+//     celeris added two EngineMetrics fields for its io_uring fd-lifetime
+//     rule on the close paths: CloseFDDeferred (closes whose descriptor
+//     stayed open until the last op the kernel owed on it completed, a
+//     rate) and CloseFDForced (descriptors the 5 s release backstop closed
+//     with an op still owed; documented must-stay-zero). Adds both to
+//     Tier1Summary.EngineCounters and ONE per-cell series column,
+//     engine_close_fd_forced, appended. Nothing new is gated:
+//     engine_close_fd_forced carries its meaning in
+//     EngineCounter.MustStayZero, and moving it into ZeroWitnessMeaning is
+//     a gate change this version does not make (probatorium#416 holds that
+//     decision for the celeris#657 counters). Additive; older readers
+//     ignore every field.
+//   - 5.19 — the celeris#812 held SEND_ZC send buffers (celeris e2508c7,
+//     #813). celeris added five EngineMetrics fields for the io_uring
+//     release backstop, which now holds a closed connection's send buffer
+//     past its 5 s until the SEND_ZC's notification instead of reusing it:
+//     CloseZCNotifHeld (holds started, a rate), the GAUGES
+//     CloseZCNotifHeldNow and CloseZCNotifHeldBytes (buffers held right
+//     now and their capacity, reduced by their highest sampled reading,
+//     report.CounterPeakGauge), CloseZCNotifForced (a buffer given up with
+//     a SEND_ZC still owed; documented must-stay-zero) and
+//     ShutdownZCBufRetained (buffers a worker shutdown kept for the life of
+//     the process). Adds all five to Tier1Summary.EngineCounters and THREE
+//     per-cell series columns, appended: engine_close_zc_notif_held_now,
+//     engine_close_zc_notif_held_bytes and engine_close_zc_notif_forced.
+//     Nothing new is gated: engine_close_zc_notif_forced carries its
+//     meaning in EngineCounter.MustStayZero, as engine_close_fd_forced does.
+//     The same celeris (celeris#830, #894) removed EngineMetrics.Throughput,
+//     so the refapps no longer publish celeris.engine_throughput, which no
+//     artifact carried (probatorium#480). Additive; older readers ignore
+//     every field.
+//   - 5.20 — the informational twin of I-MEM-1 (probatorium#466). The
+//     heap-slope predicate gained a scatter floor; the validator now also
+//     runs the rule as it was before the floor beside the gated one on
+//     the same series and records it, never gated. Adds
+//     Tier1Summary.PropertyInformational (property_informational), keyed
+//     by predicate ID, present only when the twin declared a violation
+//     in the cell: its label, its violation count, the count of
+//     evaluations the gated rule absolved, a flag for a cell it absolved
+//     entirely, and its first message. Gate() does not read it. Additive;
+//     older readers ignore the field.
+//   - 5.21 — the NIC interrupt placement the bench ran under
+//     (goceleris/celeris#1036). msr1 has one RX and one TX queue per
+//     port and no RSS, and exploratory, post hoc runs saw a ~200 ms
+//     whole-port TX stall when the TX-completion vector was serviced by a
+//     CPU without a loop (a working explanation, not an established one).
+//     The bench now pins that vector to CPU 1 before every bench run, a
+//     host-tuning choice (ansible nic_irq_placement), and records it.
+//     Adds Environment.NICIRQPlacement (nic_irq_placement): interface, vector name, CPU, and per IRQ the
+//     smp_affinity_list / effective_affinity_list found before and read back
+//     after, plus the end-of-run readback. Omitted when the host applies no
+//     placement (every amd64 run). A changed placement changes
+//     comparability. Nothing is gated. Additive; older readers ignore the
+//     field.
+//   - 5.22 — arch exclusion on a BENCH_TARGET=both run (probatorium#442).
+//     Both arches are driven from msa2-client at the same time, and a
+//     heavy cell of one arch that overlapped the other arch's heavy cell
+//     read backlog clocks (ws-large-echo 6 of 10 overlapping x86 passes at
+//     1 s or more, 0 of 42 others, run 33256654220). The runner now holds
+//     a host-wide lock around every heavy cell and records the interval of
+//     every saturation and rated pass. Adds Document.LoadWindows
+//     (load_windows: competitor, scenario, kind, class, start, end, and the
+//     target of a rated pass) and Environment.ArchExclusion
+//     (arch_exclusion: the policy, this arch's cell order, the peer arch,
+//     the overlap counts of the finished run and the lock wait). Both are
+//     omitted on single-arch runs. A document from a both-arch run that
+//     lacks arch_exclusion predates the fix: the arches ran concurrently
+//     with nothing excluded. load_windows stays in results-<arch>.json; the
+//     published summary.json drops it (SplitDocument) and env.json keeps
+//     the verdict. The publish gate refuses a document whose verdict shows
+//     a forbidden overlap. Additive; older readers ignore both fields.
+//   - 5.23 — race tier observability (probatorium#481, celeris#871). A
+//     failed race run (39560945814) could not say when its h2c_hang and
+//     ws_handshake_fail events happened (the slow ring keeps only reads over
+//     one second; those closed in 12 ms), what the refapp ran under, or how
+//     many ws_echo fires were SLOW. Adds Tier1Summary.H2CHangSpan
+//     (h2c_hang_span) and WSHandshakeFailSpan (ws_handshake_fail_span): the
+//     first and last event of the kind with UTC instant, since_ready_ms,
+//     cause, error and addresses; and Tier1Summary.RefappSched
+//     (refapp_sched): the refapp's per-thread Cpus_allowed_list read from
+//     /proc at ready, in every run, plus GOMAXPROCS when the stall-capture
+//     side listener answered. Adds two ws_echo keys, ws_echo_slow_over_n and
+//     ws_echo_slow_no_clean_fire: the SLOW_CLASS fires the race tier's guard
+//     refused, a subset of ws_echo_timeout (which still fails and is still
+//     the only one gated). Nothing new is gated. Additive; older readers
+//     ignore every field.
+//   - 5.24 — every rated pass is recorded (probatorium#441, refs; the validity
+//     rule and the schedule lag remain open there). The runner kept
+//     {target_rps, p99} for a pass that returned requests and dropped any
+//     other with one stderr line, so a run could not say how much load
+//     loadgen delivered, how many requests failed, or that a pass was
+//     missing. Adds ServerResult.RatedPasses (rated_passes: scenario ->
+//     one RatedPassResult per pass per run: fraction, target_rps,
+//     achieved_rps, achieved_ratio, requests, errors, connect_errors,
+//     dial_retries, close_aborts, shortfall_requests, duration, p50, p99,
+//     p99_9, max, start, end, loadgen_version, and a status ok | skipped |
+//     not_run with a reason and the error text for a pass that is not ok)
+//     and ServerResult.RatedHeadlineTargetRPS (rated_headline_target_rps:
+//     the target rated_mode_p99_at_target_rps was read at, the highest KEPT
+//     target). On the runner's per-cell JSON and raw/<host>.json the passes
+//     that are not kept are a separate array, rated_passes_not_kept, and
+//     rated_passes keeps its pre-5.24 meaning (kept passes, now with the
+//     added fields), so a reader that predates 5.24 sees the same
+//     rated_passes entries it always did and ignores the rest.
+//     latency_at_slo and rated_mode_p99_at_target_rps are built from the
+//     kept passes exactly as before: nothing published changes value.
+//     Additive; older readers ignore both fields.
+//   - 5.25 — each rated pass records which wait loadgen used between ticks
+//     (goceleris/loadgen#102). loadgen v1.4.16 adds a choice of wait (spin
+//     or timer, -sched-wait); its default spins only on a large client, so a
+//     pass's latency depends on which wait ran. Adds RatedPassRecord
+//     scheduler_wait ("spin" or "timer") and scheduler_wait_reason ("auto:
+//     ..." with the usable CPUs, quota and GOMAXPROCS loadgen read, or
+//     "forced by the flag"), copied from loadgen's result beside
+//     loadgen_version. Empty for a pass run by a loadgen that predates them
+//     (v1.4.15 and earlier). Nothing is gated and nothing published changes
+//     value. Additive; older readers ignore both fields.
+//   - 5.26 — the per-scenario CPU figures are computed from rows strictly
+//     inside the window (probatorium#625). A row at the window edge can hold
+//     the closed-loop warm-up (its whole-second stamp was read before the
+//     window began) or the idle after the load stopped, which made the
+//     check row of run 49178154629 read 73 to 77 % in 13 of 24 columns
+//     against 53 to 56 % in the rest. The VALUES of sut_process_cpu_pct
+//     (observer rows floor(start)+1 .. floor(end)-1), mean_cpu_pct,
+//     mean_soft_pct, mean_iowait_pct and mean_cpu_ex_iowait_pct (mpstat rows
+//     floor(start)+2 .. floor(end)-1) and window.cpu_samples (the number of
+//     mpstat rows behind those means, no longer every row of the window)
+//     change for the same run; a document of 5.25 or earlier holds the edge
+//     rows, so these six fields must not be compared across the two. The
+//     observer also records ts_ms next to ts (the tick in milliseconds),
+//     which the report uses only for the elapsed time between the two rows
+//     it takes. The series, the column-wide resources, peak/steady RSS, FD,
+//     goroutine, GC and the egress deltas, rate and p99 are unchanged.
+//     No field is added or removed.
+const SchemaVersion = "5.26"
 
 // SchemaAtLeast reports whether version (a "major.minor" string as
 // emitted in SchemaVersion) is at least want. Malformed input is
@@ -345,6 +562,14 @@ type Document struct {
 	// Soak, when non-nil, attaches the long-running soak summary
 	// produced by the validator-replay harness. Optional.
 	Soak *SoakSummary `json:"soak_summary,omitempty"`
+
+	// LoadWindows is every interval this arch's runner drove load through
+	// the loadgen host: one per saturation pass and one per rated pass
+	// (schema 5.22, probatorium#442). The cross-arch overlap check
+	// (CheckArchOverlap) reads it. Omitted when the run recorded none
+	// (single-arch runs, pre-5.22 runner output). It stays in the results
+	// file and is not part of the published summary.json.
+	LoadWindows []LoadWindow `json:"load_windows,omitempty"`
 }
 
 // Environment captures the host fabric and the kernel/sysctl knobs the
@@ -380,6 +605,72 @@ type Environment struct {
 	// identifiable from results.json alone, next to the engine's own
 	// server.log arm line.
 	SUTEnv map[string]string `json:"sut_env,omitempty"`
+
+	// NICIRQPlacement records the standing NIC interrupt placement the
+	// SUT host ran under (schema 5.21, goceleris/celeris#1036): which
+	// vector was pinned to which CPU, what it was before, and what the
+	// kernel reported after. Nil when the host applies none (amd64 hosts,
+	// or msr1 with the placement variable emptied), so a run without one
+	// is distinguishable from a run with one.
+	NICIRQPlacement *NICIRQPlacement `json:"nic_irq_placement,omitempty"`
+
+	// ArchExclusion is the arch-exclusion verdict of a BENCH_TARGET=both run
+	// (schema 5.22, probatorium#442), computed at merge time from both
+	// arches' load windows and stamped into both documents. Nil on a
+	// single-arch run and on every document written before 5.22; on a
+	// both-arch document nil means the arches ran concurrently with
+	// nothing excluded.
+	ArchExclusion *ArchExclusion `json:"arch_exclusion,omitempty"`
+}
+
+// NICIRQPlacement is the record ansible/files/nic_irq_pin.sh prints and
+// ansible/tasks/nic_irq_placement.yml writes next to the run
+// (nic-irq-placement.json). The pin is an explicit single-CPU write, verified
+// by reading effective_affinity_list back; a run whose readback differed
+// never gets this far, the play fails first.
+type NICIRQPlacement struct {
+	// Host is the SUT the placement was applied on (e.g. msr1).
+	Host string `json:"host"`
+	// Interface is the NIC the vector belongs to (e.g. enp1s0).
+	Interface string `json:"interface"`
+	// Vector is the interrupt NAME in /proc/interrupts (e.g. enp1s0-8);
+	// the IRQ number is per boot, so the numbers live in IRQs.
+	Vector string `json:"vector"`
+	// Binding says which check tied the vector to Interface: "msi_irqs"
+	// (every IRQ is listed under /sys/class/net/<iface>/device/msi_irqs) or
+	// "name" (the vector name starts with "<iface>-"). Empty in records
+	// written before the field existed.
+	Binding string `json:"binding,omitempty"`
+	// CPU is the one CPU the vector was pinned to.
+	CPU int `json:"cpu"`
+	// Changed is true when this run wrote the pin, false when the vector
+	// was already there.
+	Changed bool `json:"changed"`
+	// Verified is true when every IRQ read back on CPU, both the
+	// smp_affinity_list and the effective_affinity_list.
+	Verified bool `json:"verified"`
+	// IRQs holds one entry per /proc/interrupts line with that name.
+	IRQs []NICIRQVector `json:"irqs"`
+	// AtEnd is the readback taken after the last cell, before the artefacts
+	// were collected. Nil when the end-of-run readback did not happen. Its
+	// Verified is false when the vector had left its CPU during the run.
+	AtEnd *NICIRQPlacement `json:"at_end,omitempty"`
+	// AtEndError is the end-of-run readback's own message when it failed
+	// (the vector left its CPU, or is gone); empty when it passed.
+	AtEndError string `json:"at_end_error,omitempty"`
+}
+
+// NICIRQVector is one interrupt's affinity before and after the pin.
+type NICIRQVector struct {
+	IRQ    int            `json:"irq"`
+	Before NICIRQAffinity `json:"before"`
+	After  NICIRQAffinity `json:"after"`
+}
+
+// NICIRQAffinity is a smp_affinity_list / effective_affinity_list reading.
+type NICIRQAffinity struct {
+	Affinity  string `json:"affinity"`
+	Effective string `json:"effective"`
 }
 
 // BenchmarkConfig records the orchestrator flags + tunables that
@@ -434,6 +725,22 @@ type ServerResult struct {
 	// RPS. The key is Scenario.Name(); the value is the merged-across-
 	// runs P99 in nanoseconds (time.Duration's wire encoding).
 	RatedModeP99AtTargetRPS map[string]time.Duration `json:"rated_mode_p99_at_target_rps"`
+
+	// RatedHeadlineTargetRPS is, per scenario, the target the entry of
+	// RatedModeP99AtTargetRPS was measured at: the highest target among the
+	// KEPT passes (schema 5.24, probatorium#441). It is the cell's top
+	// fraction only if that pass was kept; when the 0.9 pass was skipped the
+	// headline is the 0.75 pass's, and this says so. Omitted for a cell with
+	// no kept pass.
+	RatedHeadlineTargetRPS map[string]int `json:"rated_headline_target_rps,omitempty"`
+
+	// RatedPasses lists, per scenario, every rated pass of every run of the
+	// cell, whatever became of it (schema 5.24, probatorium#441): target,
+	// the rate loadgen achieved, its errors, and for a pass that was skipped
+	// or never ran a status and a reason, so no pass is missing without a
+	// record. latency_at_slo and the headline are built from the passes with
+	// status "ok" only. Omitted for a cell with no rated record.
+	RatedPasses map[string][]RatedPassResult `json:"rated_passes,omitempty"`
 
 	// LatencyAtSLO is the headline metric: per-scenario, the maximum
 	// sustained RPS at which the merged-across-runs P99 stays under the
@@ -524,6 +831,23 @@ type ServerResult struct {
 	// v3.8 celeris column crash vanished exactly this way). Omitted
 	// when every run was OK. Older readers ignore it.
 	CellRunStatuses map[string][]string `json:"cell_run_statuses,omitempty"`
+}
+
+// PropertyInformational is what an informational twin of a gated
+// predicate recorded in one cell (schema 5.20). See
+// [Tier1Summary.PropertyInformational].
+type PropertyInformational struct {
+	// Label names the twin rule.
+	Label string `json:"label"`
+	// Violations: samples on which the twin declared a violation.
+	Violations int64 `json:"violations"`
+	// AbsolvedEvaluations: the part of Violations on which the gated
+	// predicate declared none.
+	AbsolvedEvaluations int64 `json:"absolved_evaluations"`
+	// Absolved: the twin tripped and the gated predicate never did.
+	Absolved bool `json:"absolved"`
+	// FirstMessage is the twin's first violation message.
+	FirstMessage string `json:"first_message,omitempty"`
 }
 
 // ValidationResults captures the fixture-graph property tests and the
@@ -809,6 +1133,12 @@ type Tier1Summary struct {
 	// PropertyViolationIDs: distinct predicate IDs that failed at least
 	// once, sorted.
 	PropertyViolationIDs []string `json:"property_violation_ids,omitempty"`
+	// PropertyInformational is the informational twin of a gated
+	// predicate (schema 5.20), keyed by the predicate's ID, present only
+	// when the twin declared a violation in this cell. NOT gated: Gate
+	// never reads it. For I-MEM-1 it is the rule before the scatter floor,
+	// so a reader sees every trip the floor absolved.
+	PropertyInformational map[string]PropertyInformational `json:"property_informational,omitempty"`
 	// PropertyPollErrors: polls that yielded no sample (transport error,
 	// non-200, unparseable body). Informational.
 	PropertyPollErrors int64 `json:"property_poll_errors"`
@@ -852,6 +1182,46 @@ type Tier1Summary struct {
 	// walker that sent 3,306,726, and nothing noticed for as long as only
 	// one side was recorded.
 	EngineRequestsTotal int64 `json:"engine_requests_total,omitempty"`
+	// EngineErrorCount is the engine's final ErrorCount and
+	// EngineErrorClasses the eleven cause buckets celeris#646 derives it
+	// from, keyed by their debugvars name (report.ErrorClasses says what
+	// each one counts). celeris assigns the total from the buckets and
+	// keeps no separate running total, so sum(EngineErrorClasses) ==
+	// EngineErrorCount holds here and the split can be checked rather
+	// than trusted.
+	//
+	// Diagnostic, not gated -- deliberately, and unlike EngineZeroWitness
+	// directly above. Those counters each name an event that cannot
+	// happen in a correct engine; these count things that legitimately
+	// happen, and celeris#646 measured 88,010 ErrorSendPeerGone over
+	// 88,776 accepts on a healthy io_uring abandon-churn load. Until a
+	// run says what normal looks like per engine, a threshold would be a
+	// number nobody measured.
+	EngineErrorCount   int64            `json:"engine_error_count,omitempty"`
+	EngineErrorClasses map[string]int64 `json:"engine_error_classes,omitempty"`
+	// EngineStandbyErrorCount is the share of EngineErrorCount the
+	// adaptive engine's STANDBY sub-engine contributed, the same split
+	// PeakStandbyActiveConns applies to the live gauge. The buckets say
+	// what went wrong; this says which sub-engine it went wrong on, and
+	// celeris#645 needs both. Zero on every non-adaptive engine, and not
+	// a member of EngineErrorClasses -- it cuts the same total along the
+	// other axis, so summing it with the buckets would double count.
+	EngineStandbyErrorCount int64 `json:"engine_standby_error_count,omitempty"`
+	// EngineCounters is every published engine counter that has no named
+	// field or registry of its own above, keyed by its debugvars name
+	// (report.EngineCounters says what each counts, what KIND of reading it
+	// is, and whether the per-cell series samples it). Each value reduces the
+	// samples whose document carried the engine block by that kind: the
+	// highest reading of a running maximum or of a peak gauge (the
+	// celeris#687 residual gauges, schema 5.16, and the celeris#812 held
+	// send-buffer gauges, schema 5.19), and the last reading of
+	// everything else -- the cell's final total, gauge level or static count
+	// -- never a sum over samples (schema 5.15, probatorium#391).
+	//
+	// A map for the reason EngineZeroWitness is one. Absent means no sample
+	// carried engine metrics; present and zero means measured. Diagnostic,
+	// not gated.
+	EngineCounters map[string]int64 `json:"engine_counters,omitempty"`
 
 	// Per-slice sub-tallies (one per workload-mix slice from
 	// validator-prod issue #55). Each is a plain `map[string]int64`
@@ -863,7 +1233,12 @@ type Tier1Summary struct {
 	//   h2c_churn    → h2c_sent, h2c_upgraded, h2c_declined, h2c_crashed, h2c_hang
 	//   ws_torture   → ws_sent, ws_upgraded, ws_handshake_fail, ws_closed_correctly, ws_accepted_bad_frame, ws_hang_no_close, ws_endpoint_absent
 	//   sse_kill     → sse_sent, sse_established, sse_events_read, sse_killed_mid_stream, sse_server_closed_early, sse_handshake_fail, sse_endpoint_absent
-	//   ws_echo      → ws_echo_fires, ws_echo_upgraded, ws_echo_sent, ws_echo_ok, ws_echo_corrupt (= ws_echo_egress_interleave + ws_echo_other_corrupt), ws_echo_reorder, ws_echo_missing, ws_echo_timeout
+	//   ws_echo      → ws_echo_fires, ws_echo_upgraded, ws_echo_sent, ws_echo_ok, ws_echo_corrupt (= ws_echo_egress_interleave + ws_echo_other_corrupt), ws_echo_reorder, ws_echo_missing, ws_echo_timeout, ws_echo_timeout_slow
+	//                  ws_echo_timeout_slow is the race tier's recorded latency: timed-out fires whose
+	//                  two-instant capture said SLOW_CLASS. Not in ws_echo_timeout, not in the cross-arch
+	//                  diff, tolerated by Gate only with GateOptions.ToleratesWSEchoSlow (probatorium#481).
+	//                  ws_echo_slow_over_n / ws_echo_slow_no_clean_fire (schema 5.23) split, by guard
+	//                  reason, the SLOW_CLASS fires the guard refused; a subset of ws_echo_timeout, not gated.
 	Adversarial map[string]int64 `json:"adversarial,omitempty"`
 	H2CChurn    map[string]int64 `json:"h2c_churn,omitempty"`
 	WSTorture   map[string]int64 `json:"ws_torture,omitempty"`
@@ -894,6 +1269,28 @@ type Tier1Summary struct {
 	// hold. Omitted on a cell with no slow fire.
 	H2CSlowReads []SlowFire `json:"h2c_slow_reads,omitempty"`
 	WSSlowReads  []SlowFire `json:"ws_slow_reads,omitempty"`
+	// H2CHangSpan / WSHandshakeFailSpan place the cell's h2c_hang and
+	// ws_handshake_fail events in time (schema 5.23, probatorium#481): the
+	// first and the last one, with their cause and verbatim error. The slow
+	// ring above keeps only reads over one second, so a hang that closed in
+	// 12 ms (the shape of race run 39560945814) had no instant anywhere.
+	// Record only; Gate() does not read them. Omitted when the cell had none.
+	H2CHangSpan         *EventSpan `json:"h2c_hang_span,omitempty"`
+	WSHandshakeFailSpan *EventSpan `json:"ws_handshake_fail_span,omitempty"`
+	// RefappSched is the refapp's CPU view, read by the validator from
+	// /proc when the refapp is ready (schema 5.23, probatorium#481), in every
+	// run and not only a stall-capture one. Omitted when no refapp pid was
+	// seen. See RefappSched for what it can and cannot say.
+	RefappSched *RefappSched `json:"refapp_sched,omitempty"`
+	// LoadShaping records that the cell's walkers were paced below their
+	// closed-loop rate, and by how much (probatorium#481, celeris#871). Omitted
+	// when nothing was shaped, which is every cell outside the race tier's
+	// adaptive cell. Additive WITHOUT a schema bump, on purpose: the bump would
+	// re-stamp schema_version in every nightly, checkptr, weekend and bench
+	// document, which this change is meant to leave byte-identical; the field's
+	// presence is what tells a shaped cell from an unshaped one, in any 5.24
+	// document. See LoadShaping.
+	LoadShaping *LoadShaping `json:"load_shaping,omitempty"`
 	// ReadyAt is the UTC instant (RFC3339Nano) the refapp announced its
 	// bound address, i.e. the origin of every SlowFire.SinceReadyMs and
 	// of the mod-60 phase histogram the design computes offline.
@@ -933,6 +1330,75 @@ type WalkerLatency struct {
 	Dial  LatencyBuckets `json:"dial"`
 	Write LatencyBuckets `json:"write"`
 	Read  LatencyBuckets `json:"read"`
+}
+
+// EventStamp is one event of a rare kind (an h2c_hang, a ws_handshake_fail)
+// with the instant it happened. TS is UTC (RFC3339Nano), the same clock as
+// SlowFire.TS, Tier1Summary.ReadyAt and the epoch seconds of the per-cell
+// properties_series.csv, so it joins with all three.
+type EventStamp struct {
+	TS string `json:"ts"`
+	// SinceReadyMs is TS minus the refapp's ready instant; 0 when the
+	// walker ran without one.
+	SinceReadyMs int64 `json:"since_ready_ms,omitempty"`
+	// Cause is the walker's classification: eof, reset, timeout, status or
+	// other (the same words as the ws_handshake_fail_* and h2c_hang_*
+	// counters).
+	Cause string `json:"cause"`
+	// Err is the verbatim error that ended the read; empty for a non-101
+	// status or a zero-length read.
+	Err        string `json:"err,omitempty"`
+	LocalAddr  string `json:"local_addr,omitempty"`
+	RemoteAddr string `json:"remote_addr,omitempty"`
+}
+
+// EventSpan is the earliest and the latest event of one kind in a cell, and
+// how many were stamped. Count equals the counter it sits beside.
+type EventSpan struct {
+	Count int64      `json:"count"`
+	First EventStamp `json:"first"`
+	Last  EventStamp `json:"last"`
+}
+
+// LoadShaping is the pacing a cell's Markov walkers ran under. It exists so a
+// reader of a race-tier cell can see that its load was shaped, and by how much,
+// without reading the validator's source.
+//
+// Walkers is the whole fleet's count (Config.ConcurrencyFloor applied) and
+// MarkovWalkers the part of it that was paced; both are the counts the cell ran
+// with, so a shaped cell can be compared walker for walker with an unshaped one.
+// MarkovMinPeriodUs is the pacing, in microseconds: the least time between the
+// STARTS of two requests of one Markov walker (open loop: a slow response does
+// not make the next start earlier, and nothing is caught up afterwards). The
+// fleet therefore offers at most MarkovWalkers / MarkovMinPeriodUs requests per
+// microsecond, whatever the response time.
+type LoadShaping struct {
+	Reason            string `json:"reason"`
+	Walkers           int    `json:"walkers"`
+	MarkovWalkers     int    `json:"markov_walkers"`
+	MarkovMinPeriodUs int64  `json:"markov_min_period_us"`
+}
+
+// RefappSched is what the validator read of the refapp's CPU placement.
+//
+// ThreadMasks counts the refapp's threads by their own Cpus_allowed_list.
+// LeaderCPUsAllowedList is the thread-group leader's alone, which is NOT the
+// process's mask: celeris pins each engine loop's thread to one CPU and the
+// main thread can be one of them (race run 38410499633 read "0" and was taken
+// for a one-CPU confinement). Read ThreadMasks.
+//
+// GOMAXPROCS is in no /proc file. It is recorded only when the refapp's own
+// /debug/sched answered (a stall-capture run, which starts the side
+// listener); otherwise it is 0 and GOMAXPROCSNote says why. Unavailable, when
+// set, is why nothing could be read at all.
+type RefappSched struct {
+	At                    string         `json:"at,omitempty"`
+	Unavailable           string         `json:"unavailable,omitempty"`
+	Threads               int            `json:"threads,omitempty"`
+	LeaderCPUsAllowedList string         `json:"leader_cpus_allowed_list,omitempty"`
+	ThreadMasks           map[string]int `json:"thread_masks,omitempty"`
+	GOMAXPROCS            int            `json:"gomaxprocs,omitempty"`
+	GOMAXPROCSNote        string         `json:"gomaxprocs_note,omitempty"`
 }
 
 // SlowFire is one walker fire whose read leg exceeded one second.
@@ -1018,8 +1484,10 @@ type ResourceStats struct {
 // ResourceWindow describes the slice a per-scenario ResourceStats was
 // computed over (schema v5.9+, celeris#585). Start is the scenario's
 // runner started_at plus the warm-up, End its completed_at; both
-// inclusive at 1 s resolution. The counts are the samples that fell
-// inside — the denominators behind every mean in the summary.
+// inclusive at 1 s resolution. ObserverSamples counts the observer rows of
+// the window; CPUSamples (since 5.26) counts the mpstat rows strictly
+// inside it, the denominator behind mean_cpu_pct, mean_soft_pct and the
+// iowait means. The series keeps every row of the window.
 type ResourceWindow struct {
 	Start           time.Time `json:"start"`
 	End             time.Time `json:"end"`
@@ -1038,8 +1506,9 @@ type ResourceSummary struct {
 	GoroutineHWM   *int64   `json:"goroutine_hwm,omitempty"`
 	FDHWM          *int64   `json:"fd_hwm,omitempty"`
 
-	// MeanSoftPct is the mean mpstat %soft (softirq) over the window
-	// (schema v5.9+). Nil when the cpu.log carried no %soft column or the
+	// MeanSoftPct is the mean mpstat %soft (softirq) over the mpstat rows
+	// strictly inside the window (schema v5.9+; interior rows only since
+	// 5.26, as MeanCPUPct). Nil when the cpu.log carried no %soft column or the
 	// stats were not windowed per scenario.
 	MeanSoftPct *float64 `json:"mean_soft_pct,omitempty"`
 
@@ -1047,10 +1516,48 @@ type ResourceSummary struct {
 	// (schema v5.9+): (utime+stime delta from /proc/<pid>/stat) / wall
 	// time, in percent of ONE core (so 3200 means every one of 32 cores),
 	// the same convention as top/pidstat. Separates the server's CPU from
-	// host-wide softirq/kernel work that mean_cpu_pct folds in. Nil when
-	// the observer wrote no cpu tick columns (pre-v5.9 observer) or fewer
-	// than two ticks samples fell in the window.
+	// host-wide softirq/kernel work that mean_cpu_pct folds in. Taken
+	// between the first and last observer row of seconds floor(start)+1 ..
+	// floor(end)-1 (since 5.26; before it the rows of floor(start) and
+	// floor(end), which can hold the warm-up or the idle after the load).
+	// Nil when the observer wrote no cpu tick columns (pre-v5.9 observer)
+	// or those rows are less than three seconds apart.
 	SUTProcessCPUPct *float64 `json:"sut_process_cpu_pct,omitempty"`
+
+	// MeanIOWaitPct is the mean mpstat %iowait over the rows whose
+	// %iowait parsed (a non-negative value), and MeanCPUExIOWaitPct the
+	// mean of (100 - %idle - %iowait) over those same rows: host CPU that
+	// was actually executing (schema v5.17, celeris#585). MeanCPUPct stays
+	// the mean over the same rows, iowait column or not (on a per-scenario
+	// slice the mpstat rows floor(start)+2 .. floor(end)-1 since 5.26; the
+	// column-wide aggregate is every valid CPU row). It counts
+	// %iowait as busy, and io_uring charges a worker waiting in
+	// io_uring_enter as iowait, so an io_uring column's MeanCPUPct is not
+	// comparable with an epoll column's; this pair is. Nil when no row
+	// carried a %iowait value.
+	MeanIOWaitPct      *float64 `json:"mean_iowait_pct,omitempty"`
+	MeanCPUExIOWaitPct *float64 `json:"mean_cpu_ex_iowait_pct,omitempty"`
+
+	// The SUT engine's egress over the window (schema v5.17, celeris#585),
+	// each the delta of the cumulative engine.EngineMetrics counter
+	// between the first and last observer sample that carried it -- nil
+	// unless at least two samples carried it and it never decreased
+	// between them (summarizeEgress). They are
+	// the exposure witnesses a SEND_ZC A/B cannot be read without:
+	// ZCSendsSubmitted / ZCNotifs say whether the zero-copy arm ran at all
+	// (0 in an OFF arm; 0 in an ON arm means the treatment never fired),
+	// and InlineBytes / RingBytes split BytesWritten into the bytes a
+	// detached stream wrote with a raw write(2) -- never zero-copy -- and
+	// the bytes the io_uring ring sent. RingBytesFraction = ring / (inline
+	// + ring). Nil when the SUT published no such counter (non-celeris,
+	// pre-#585 bench server, celeris before the field existed); 0 is a
+	// reading.
+	ZCSendsSubmitted  *int64   `json:"zc_sends_submitted,omitempty"`
+	ZCNotifs          *int64   `json:"zc_notifs,omitempty"`
+	InlineBytes       *int64   `json:"inline_bytes,omitempty"`
+	RingBytes         *int64   `json:"ring_bytes,omitempty"`
+	BytesWritten      *int64   `json:"bytes_written,omitempty"`
+	RingBytesFraction *float64 `json:"ring_bytes_fraction,omitempty"`
 }
 
 // ResourcePoint is one downsampled sample in a ResourceStats.Series.

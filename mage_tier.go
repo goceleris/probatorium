@@ -3,13 +3,19 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/goceleris/probatorium/budget"
+	"github.com/goceleris/probatorium/servers"
 )
 
 // Benchmark-tier orchestration (probatorium#172/#166/#167). BenchTier
@@ -31,13 +37,15 @@ import (
 // JSON carries both panels on the same scenario.
 //
 // Per-cell execution: a cell visits ONE (server, scenario) pair and
-// runs the saturation pass unconditionally. If the scenario is in
-// the rated subset (currently get-json / post-4k) and the runner is
-// launched with BENCH_RATED=1, the same cell ALSO runs the rated
-// sweep after the saturation pass. The cell's JSON carries both maps
-// on the same row; the bench's published Document has a per-scenario
-// SaturationModeRPS (every scenario) + a per-scenario LatencyAtSLO
-// (only the rated 2).
+// runs the saturation pass unconditionally. If the profile is rated and
+// the cell matches the profile's rated glob (budget.RatedGlob: every
+// budget.RatedScenarios scenario on every capable server, 401 cells), the
+// same cell ALSO runs the rated sweep once its saturation pass is clean.
+// The cell's JSON carries both maps on the same row; the published
+// Document has a per-scenario SaturationModeRPS (every scenario) and a
+// per-scenario LatencyAtSLO / RatedModeP99AtTargetRPS (rated scenarios
+// only). Before probatorium#418 the rated glob never reached the runner,
+// which then rated every clean cell (~770 of 813).
 //
 // Flow:
 //
@@ -49,9 +57,10 @@ import (
 //  3. Set BENCH_START_DATE to the bench start timestamp (UTC yyyymmdd) and
 //     reuse it for Publish so the whole run lands under a single date even
 //     when it crosses midnight.
-//  4. One Bench + one Publish onto run-1. BENCH_RATED=1 is set so every
-//     cell does its rated sweep; BENCH_SKIP_RATED=1 disables the rated
-//     subpass for throughput-only runs.
+//  4. One Bench + one Publish onto run-1. For a rated profile BENCH_RATED=1,
+//     BENCH_RATED_CELLS (the rated glob) and BENCH_RATED_DURATION (the
+//     profile's rated pass window) are set, so the rated cells do their
+//     rated sweep; BENCH_SKIP_RATED=1 disables it for throughput-only runs.
 //
 // Env knobs (in addition to every BENCH_*/PUBLISH_*/DOCS_TOKEN knob):
 //
@@ -64,6 +73,7 @@ import (
 //	                           for the exhaustive sweep (~30h on one arch,
 //	                           needs a raised BENCH_BUDGET). Default: full.
 //	BENCH_TARGET=both          msa2-server | msr1 | both (both = 2 arches)
+//	BENCH_ARCH_EXCLUSIVE=      both only: all (default) | heavy | off, see Bench
 //	BENCH_SKIP_RATED=          "1" runs saturation passes only. Every
 //	                           cell still runs the saturation pass; the
 //	                           rated sweep is skipped per-cell.
@@ -80,13 +90,20 @@ func BenchTier() error {
 	p := budget.ForProfile(os.Getenv("BENCH_PROFILE"))
 	// The bench ALWAYS runs exactly one pass; profiles ship Runs=1.
 	p.Runs = 1
-	// Arch count drives the cost model: BENCH_TARGET=both is two arches
-	// (serial today — #168 ArchParallel is blocked on loadgen arm64).
-	if envOrDefault("BENCH_TARGET", defaultClusterTarget) == "both" {
+	// Arch count drives the cost model: BENCH_TARGET=both is two arches, run
+	// concurrently from the one msa2-client (#168), under the cross-arch client
+	// lock (BENCH_ARCH_EXCLUSIVE, probatorium#442), which costs wall-clock.
+	target := envOrDefault("BENCH_TARGET", defaultClusterTarget)
+	if target == "both" {
 		p.Arches = 2
 	} else {
 		p.Arches = 1
 	}
+	archPolicy, err := resolveArchExclusion(target)
+	if err != nil {
+		return err
+	}
+	p.ArchExclusion = archPolicy
 
 	// The fit budget defaults to the 24h weekly cluster invariant
 	// (budget.Budget) but can be raised per-invocation via BENCH_BUDGET for
@@ -102,6 +119,19 @@ func BenchTier() error {
 			return fmt.Errorf("BENCH_BUDGET %q: %w", v, err)
 		}
 		fitBudget = d
+	}
+
+	// The opt-in baseline columns (BENCH_BASELINE=1, servers/baseline.go) are
+	// extra cells the profile's pins do not count: project the grid that will
+	// run, so the gate cannot pass a baseline dispatch on the baseline-less
+	// numbers. The workflow raises BENCH_BUDGET for a baseline dispatch.
+	// A preset scope (the workflow's `cells` and `rated_cells` inputs) changes
+	// which cells run and how many are rated: project that, not the profile's
+	// pins. rated_cells='*' on the full profile rates all 813 cells (about twice
+	// the model's 401) and used to pass this gate on the pins' numbers.
+	p, err = tierProjection(p)
+	if err != nil {
+		return err
 	}
 
 	log, ok := p.FitWithin(fitBudget)
@@ -120,8 +150,8 @@ func BenchTier() error {
 	benchStartDate := time.Now().UTC().Format("20060102")
 	_ = os.Setenv("BENCH_START_DATE", benchStartDate)
 
-	// One bench: the runner does BOTH the saturation pass and the rated
-	// sweep (per rated-scenario) inside each cell. The published per-cell
+	// One bench: the runner does BOTH the saturation pass and, on the rated
+	// cells, the rated sweep inside each cell. The published per-cell
 	// JSON carries both maps on the same row. The rated sweep is opt-in via
 	// BENCH_SKIP_RATED=1 (set when the caller wants throughput-only — e.g.
 	// for the weekly smoke test). Per-scenario rated data lands in
@@ -132,13 +162,7 @@ func BenchTier() error {
 	// no rated sweep (RatedPasses==0, e.g. the "fast" routine/weekly profile).
 	// Rated is the dominant per-cell cost (4 closed-loop passes), so the
 	// default fast profile leaves it off and runs the full grid saturation-only.
-	skipRated := os.Getenv("BENCH_SKIP_RATED") == "1" || os.Getenv("BENCH_SKIP_RATED") == "true" || p.RatedPasses == 0
-	if skipRated {
-		_ = os.Unsetenv("BENCH_RATED")
-	} else {
-		_ = os.Setenv("BENCH_RATED", "1")
-	}
-	setBenchEnvFromProfile(p, false)
+	benchTierEnv(p)
 
 	// Publish preflight: if this run WILL publish at the end, prove NOW (before
 	// the multi-hour bench) that the docs token + version resolve. A missing
@@ -147,6 +171,9 @@ func BenchTier() error {
 	// token was unresolvable on the runner. Skipped for data-only runs.
 	skipPublish := os.Getenv("BENCH_PUBLISH") == "0" || os.Getenv("BENCH_PUBLISH") == "false"
 	if !skipPublish {
+		if err := publishPolicyGate(archPolicy); err != nil {
+			return err
+		}
 		if err := publishPreflight(); err != nil {
 			return fmt.Errorf("publish preflight failed — aborting before the bench to avoid wasting cluster time (set BENCH_PUBLISH=0 for a data-only run): %w", err)
 		}
@@ -200,15 +227,173 @@ func BenchTier() error {
 	return nil
 }
 
+// dryRunSummary is the runner's dry-run line for a rated run:
+// "the rated sweep runs on <rated> of the <cells> cells".
+var dryRunSummary = regexp.MustCompile(`the rated sweep runs on (\d+) of the (\d+) cells`)
+
+// parseDryRunSummary reads the cell count and the rated cell count out of a
+// rated `cmd/runner -dry-run`'s stderr. Pure, so it is unit-testable.
+func parseDryRunSummary(stderr string) (cells, rated int, err error) {
+	m := dryRunSummary.FindStringSubmatch(stderr)
+	if m == nil {
+		return 0, 0, fmt.Errorf("the runner's dry run printed no rated-sweep summary:\n%s", strings.TrimSpace(stderr))
+	}
+	rated, _ = strconv.Atoi(m[1])
+	cells, _ = strconv.Atoi(m[2])
+	return cells, rated, nil
+}
+
+// realizedCounts asks the runner itself which cells a scope schedules and how
+// many get the rated sweep: the registry, the capability gating and
+// BENCH_BASELINE all apply, as they will in the run. A variable so a test can
+// stand in for the exec.
+var realizedCounts = func(cells, ratedCells string) (int, int, error) {
+	cmd := exec.Command("go", "run", "./cmd/runner", "-dry-run", "-runs", "1",
+		"-cells", cells, "-rated", "-rated-cells", ratedCells)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if _, err := cmd.Output(); err != nil {
+		return 0, 0, fmt.Errorf("resolve the cell counts of -cells %q -rated-cells %q: %w\n%s", cells, ratedCells, err, strings.TrimSpace(stderr.String()))
+	}
+	return parseDryRunSummary(stderr.String())
+}
+
+// scopedProjection returns the profile to gate. With neither BENCH_CELLS nor
+// BENCH_RATED_CELLS preset it is p itself (the pins are the grid). Otherwise
+// the cell and rated cell counts are the runner's realized counts for the
+// scope that will run (baseline columns included, since the dry run reads
+// BENCH_BASELINE), so a wider rated scope is priced and a narrower one is not
+// over-charged. scoped reports that the counts already include the baseline
+// columns. A profile without a rated sweep rates nothing whatever the glob.
+func scopedProjection(p budget.Profile) (budget.Profile, bool, error) {
+	cells := strings.TrimSpace(os.Getenv("BENCH_CELLS"))
+	rated := strings.TrimSpace(os.Getenv("BENCH_RATED_CELLS"))
+	comps := strings.TrimSpace(os.Getenv("BENCH_COMPETITORS"))
+	if comps == "all" {
+		comps = ""
+	}
+	if cells == "" && comps == "" && (rated == "" || p.RatedPasses == 0) {
+		return p, false, nil
+	}
+	if cells == "" {
+		cells = budget.CellsGlob(p)
+	}
+	if comps != "" {
+		// the runner's dry run schedules every column the cells glob matches;
+		// BENCH_COMPETITORS narrows the columns the bench runs, so narrow the
+		// glob the same way.
+		cells = narrowCellsToColumns(cells, splitTrimNonEmpty(comps))
+	}
+	if rated == "" {
+		rated = budget.RatedGlob(p)
+	}
+	n, r, err := realizedCounts(cells, rated)
+	if err != nil {
+		return p, false, fmt.Errorf("cannot project the scoped run, refusing rather than gating the profile's pins: %w", err)
+	}
+	if p.RatedPasses == 0 {
+		r = 0
+	}
+	fmt.Printf("scoped run: BENCH_CELLS=%q BENCH_RATED_CELLS=%q realize %d cells, %d rated (the profile's pins: %d, %d)\n", cells, rated, n, r, p.Cells, p.RatedCells)
+	p.Cells, p.RatedCells = n, r
+	return p, true, nil
+}
+
+// tierProjection is the profile BenchTier gates: the scoped counts when a scope
+// is preset (they already include the baseline columns), else the pins plus the
+// baseline columns when BENCH_BASELINE is on.
+func tierProjection(p budget.Profile) (budget.Profile, error) {
+	p, scoped, err := scopedProjection(p)
+	if err != nil {
+		return p, err
+	}
+	if !scoped {
+		p = baselineProjection(p)
+	}
+	return p, nil
+}
+
+// publishPolicyGate refuses, before the multi-hour bench, a run that would
+// publish documents the publish gate will refuse: policy heavy (the exemption of
+// the light rows failed P6 on arm64) and policy off (the arches overlapped).
+// Run data-only with BENCH_PUBLISH=0, or override with BENCH_PUBLISH_FORCE=1 as
+// at the publish gate. A single-arch run has no policy ("") and is not affected.
+// The workflow's setup job refuses the same dispatches.
+func publishPolicyGate(policy string) error {
+	if (policy == "heavy" || policy == "off") && os.Getenv("BENCH_PUBLISH_FORCE") != "1" {
+		return fmt.Errorf("BENCH_ARCH_EXCLUSIVE=%s would publish documents the publish gate refuses (policy heavy failed P6 on arm64, policy off lets the arches overlap; docs/ARCH-EXCLUSION-VALIDATION.md): set BENCH_PUBLISH=0 for a data-only run, use the default policy (all), or BENCH_PUBLISH_FORCE=1 to override", policy)
+	}
+	return nil
+}
+
+// narrowCellsToColumns restricts a cell glob list ("<scenario>/<server>",
+// "!<exclude>") to the named columns: every include glob keeps the scenario
+// half and keeps the columns its server half matches, spelt out; excludes stay.
+// The result has no include glob when no named column matches (a scope that
+// schedules nothing, which the bench itself refuses).
+func narrowCellsToColumns(cells string, cols []string) string {
+	var out []string
+	hasInclude := false
+	for _, part := range strings.Split(cells, ",") {
+		g := strings.TrimSpace(part)
+		if g == "" {
+			continue
+		}
+		if strings.HasPrefix(g, "!") {
+			out = append(out, g)
+			continue
+		}
+		sc, srv, ok := strings.Cut(g, "/")
+		if !ok { // "*" alone matches every cell
+			sc, srv = "*", "*"
+		}
+		for _, c := range cols {
+			if m, _ := path.Match(srv, c); m {
+				out = append(out, sc+"/"+c)
+				hasInclude = true
+			}
+		}
+	}
+	if !hasInclude {
+		return "!*/*"
+	}
+	return strings.Join(out, ",")
+}
+
+// baselineProjection adds the opt-in baseline columns to p's cell counts when
+// BENCH_BASELINE is on (servers.BaselineEnabled) and returns p unchanged
+// otherwise.
+func baselineProjection(p budget.Profile) budget.Profile {
+	if !servers.BaselineEnabled() {
+		return p
+	}
+	fmt.Printf("baseline columns ON (%s): +%d saturation cells, +%d rated cells projected\n",
+		servers.BaselineEnvVar, budget.BaselineRealizedCells, budget.BaselineRatedRealizedCells)
+	return p.WithBaseline()
+}
+
+// benchTierEnv resolves the BENCH_* env the one Bench of a BenchTier run of
+// profile p reads.
+func benchTierEnv(p budget.Profile) {
+	skipRated := os.Getenv("BENCH_SKIP_RATED") == "1" || os.Getenv("BENCH_SKIP_RATED") == "true" || p.RatedPasses == 0
+	if skipRated {
+		_ = os.Unsetenv("BENCH_RATED")
+	} else {
+		_ = os.Setenv("BENCH_RATED", "1")
+	}
+	setBenchEnvFromProfile(p, !skipRated)
+}
+
 // setBenchEnvFromProfile pushes the resolved profile's per-cell tuning +
-// cell glob into the BENCH_* env Bench() reads. The new design does
-// NOT have a separate rated pass — every cell does BOTH the saturation
-// pass and the rated sweep inside one execution, so BENCH_RATED is
-// managed by the caller (BenchTier) and this function only sets the
-// per-pass tuning + cell glob. The `rated` argument is preserved for
-// the legacy "two-pass" callers (Bench, Publish when BENCH_RATED is
-// not set) — when true, the cell glob scopes to the rated subset
-// AND BENCH_RATED is toggled.
+// cell glob into the BENCH_* env Bench() reads. There is no separate
+// rated pass: a rated cell does BOTH the saturation pass and the rated
+// sweep inside one execution, so the saturation glob and window are set
+// either way. BENCH_RATED itself is the caller's (benchTierEnv). With
+// rated, it also scopes the sweep and sizes its passes from the profile:
+// BENCH_RATED_CELLS = budget.RatedGlob(p) (the runner's -rated-cells)
+// and BENCH_RATED_DURATION = p.RatedDuration. Without those two the
+// runner rated every clean cell at mage Bench's 30 s default
+// (probatorium#418), whatever the budget model planned.
 //
 // Honour a pre-set BENCH_DURATION / BENCH_WARMUP. The bench (and the
 // BenchTier entrypoint) read BENCH_DURATION before setBenchEnvFromProfile
@@ -221,42 +406,36 @@ func BenchTier() error {
 // (benchmark-tier.yml's `cells` input) scopes the run to those globs
 // instead of the profile's, so a 3-scenario A/B does not pay for the
 // column's whole catalogue. The budget projection (FitWithin, run before
-// this) still counts the profile's full grid, which a scoped run passes
-// trivially — logged, not hidden.
+// this) counts the scope that will run: scopedProjection asks the runner's dry
+// run for the realized cell and rated cell counts of a preset BENCH_CELLS /
+// BENCH_RATED_CELLS, so neither a scoped run nor a widened rated scope slips
+// past the gate on the profile's pins.
 func setBenchEnvFromProfile(p budget.Profile, rated bool) {
 	setCells := func(profileGlob string) {
 		glob, overridden := resolveBenchCells(os.Getenv("BENCH_CELLS"), profileGlob)
 		if overridden {
-			fmt.Printf("  BENCH_CELLS preset %q overrides the %s profile glob %q (the budget projection counted the profile's %d cells; this scoped run is strictly smaller)\n",
-				glob, p.Name, profileGlob, p.Cells)
+			fmt.Printf("  BENCH_CELLS preset %q overrides the %s profile glob %q (the budget was projected from the scope's realized %d cells / %d rated)\n",
+				glob, p.Name, profileGlob, p.Cells, p.RatedCells)
 		}
 		_ = os.Setenv("BENCH_CELLS", glob)
 	}
-	if rated {
-		_ = os.Setenv("BENCH_RATED", "1")
-		setCells(budget.RatedGlob(p))
-		if os.Getenv("BENCH_DURATION") == "" {
-			_ = os.Setenv("BENCH_DURATION", durString(p.RatedDuration))
-		}
-		if os.Getenv("BENCH_WARMUP") == "" {
-			_ = os.Setenv("BENCH_WARMUP", durString(p.RatedWarmup))
-		}
+	setCells(budget.CellsGlob(p))
+	if os.Getenv("BENCH_DURATION") == "" {
+		_ = os.Setenv("BENCH_DURATION", durString(p.Duration))
+	}
+	if os.Getenv("BENCH_WARMUP") == "" {
+		_ = os.Setenv("BENCH_WARMUP", durString(p.Warmup))
+	}
+	if !rated {
+		return
+	}
+	// A preset wins here too, like BENCH_CELLS above: a caller may widen or
+	// narrow the rated scope, or shorten the passes, for a scoped run.
+	if strings.TrimSpace(os.Getenv("BENCH_RATED_CELLS")) == "" {
+		_ = os.Setenv("BENCH_RATED_CELLS", budget.RatedGlob(p))
+	}
+	if os.Getenv("BENCH_RATED_DURATION") == "" {
 		_ = os.Setenv("BENCH_RATED_DURATION", durString(p.RatedDuration))
-	} else {
-		// Saturation-pass tuning: full cell glob, saturation
-		// duration. Do NOT touch BENCH_RATED — the caller in the
-		// unified path has already set it to "1" so the runner does
-		// the rated sweep inside every cell. The legacy Bench() +
-		// Publish() callers (without BENCH_RATED set) end up with
-		// BENCH_RATED unset, which is the correct behaviour for a
-		// pure-saturation call.
-		setCells(budget.CellsGlob(p))
-		if os.Getenv("BENCH_DURATION") == "" {
-			_ = os.Setenv("BENCH_DURATION", durString(p.Duration))
-		}
-		if os.Getenv("BENCH_WARMUP") == "" {
-			_ = os.Setenv("BENCH_WARMUP", durString(p.Warmup))
-		}
 	}
 }
 

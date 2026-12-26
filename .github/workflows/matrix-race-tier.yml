@@ -38,6 +38,72 @@ on:
         required: false
         type: string
         default: 1h
+      stall_capture:
+        description: >-
+          celeris#588 stall capture with no injected fault: every refapp
+          serves /debug/pprof on a side listener, and a walker read that
+          waits past its stall threshold (h2c 3 s, WS 1 s) takes a
+          record-only dossier inside the stall (ss snapshot and a
+          side-listener goroutine dump). Off (default) on routine and
+          scheduled runs; the release soak is dispatched with it on
+          (celeris#588's release criterion). The dossiers are not gated:
+          the gates judge the run as usual. The race tier does not need it for
+          its ws_echo tolerance: the validator's -race-tier arms the ws_echo
+          capture by itself (a SLOW_CLASS timeout is recorded, not failed).
+          With it on, a ws_echo fire that
+          times out is held open, its sender stopped, and the walker keeps
+          reading while ss -tmi of both ends, the echo counters, the refapp's
+          per-thread CPU masks and its GOMAXPROCS and engine counters are
+          taken at t0 and t0+3 s: an I-WS-ECHO-STALL dossier whose
+          ws-echo-diag.txt starts with a WS_ECHO_VERDICT= line
+          (SLOW_CLASS, WEDGE_CLASS or INDETERMINATE; probatorium#481).
+        required: false
+        default: false
+        type: boolean
+      refapp_cpus:
+        description: >-
+          Experiment arm A (probatorium#481), off by default: confine every
+          refapp on msa2-server (amd64) to this CPU list, taskset -c syntax
+          (for example 2-5), at least 2 CPUs. msr1 is not touched and stays
+          the control. Empty runs the refapp unconfined, as today. The arm is
+          read back per cell from refapp_sched.txt (thread masks, GOMAXPROCS),
+          not from this input.
+        required: false
+        default: ""
+        type: string
+      refapp_workload_hint:
+        description: >-
+          Experiment arm B (probatorium#481), off by default: the refapps set
+          celeris.Config.WorkloadHint on msa2-server. high starts the adaptive
+          engine on io_uring instead of epoll-then-switch. low is identical to
+          empty at the pinned celeris sha (both start on epoll), so it is a
+          no-op, not an arm. high is silently ignored when io_uring is not
+          viable, for H2C and when CELERIS_ADAPTIVE_START is set, so the
+          effect is read back per cell (REFAPP_IOURING in refapp_sched.txt:
+          the refapp holds an io_uring instance at ready), not from this
+          input. Empty runs as today. Under high the gate no longer expects
+          each adaptive cell to switch (a cell started on io_uring has no
+          switch to count), for the whole run including the msr1 control
+          cells; under low or empty it still does.
+        required: false
+        default: ""
+        type: string
+      governor:
+        description: >-
+          CPU frequency governor of every cluster host (msa2-server, msr1,
+          msa2-client). performance (DEFAULT): after mage Deploy and before
+          the validate step every host's scaling driver / governor / EPP /
+          limits / frequency / boost / idle states are recorded
+          (results/cpu-power/orig/<host>.json), performance is written on
+          every CPU that has a governor and read back (a host that did not
+          take fails the job before the gate runs), and after the gate (also
+          when it failed or was cancelled) every recorded value is written
+          back, read back and compared with the original
+          (results/cpu-power/restore-status.txt: RESTORED-EQUAL, else the job
+          is red). Idle states are never written. keep: record only.
+        required: false
+        default: performance
+        type: string
 
 permissions:
   contents: read
@@ -50,8 +116,50 @@ jobs:
   setup:
     name: bootstrap cluster runners
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 25, not 15: the bootstrap fetches a 215 MiB actions-runner
+    # tarball per host on a cold cache, and a slow-network day took
+    # 13m05s of a 15-minute budget and cancelled the nightly
+    # (probatorium#387). The cache added there removes the fetch from
+    # every later run; this is the headroom for the first one.
+    timeout-minutes: 25
     steps:
+      - name: Refuse a malformed experiment arm before any host is touched
+        # probatorium#481. mage Validate refuses the same values later; this
+        # is the cheap early copy, so a typo costs seconds, not a bootstrap.
+        env:
+          REFAPP_CPUS: ${{ inputs.refapp_cpus }}
+          REFAPP_WORKLOAD_HINT: ${{ inputs.refapp_workload_hint }}
+          GOVERNOR: ${{ inputs.governor }}
+        run: |
+          set -eu
+          case "${GOVERNOR:-}" in
+            ""|performance|keep) ;;
+            *) echo "governor must be performance or keep, got: $GOVERNOR" >&2; exit 1 ;;
+          esac
+          case "$REFAPP_WORKLOAD_HINT" in
+            ""|high|low) ;;
+            *) echo "refapp_workload_hint must be high, low or empty, got: $REFAPP_WORKLOAD_HINT" >&2; exit 1 ;;
+          esac
+          if [ -n "$REFAPP_CPUS" ]; then
+            # grep matches line by line: refuse a multi-line value outright.
+            if [ "$(printf '%s' "$REFAPP_CPUS" | wc -l)" -ne 0 ] || ! printf '%s' "$REFAPP_CPUS" | grep -Eq '^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$'; then
+              echo "refapp_cpus must be a taskset -c list such as 2-5 or 0,2,4, got: $REFAPP_CPUS" >&2
+              exit 1
+            fi
+            n=0
+            for tok in $(printf '%s' "$REFAPP_CPUS" | tr ',' ' '); do
+              case "$tok" in
+                *-*) lo=${tok%-*}; hi=${tok#*-}
+                     if [ "$hi" -lt "$lo" ]; then echo "descending range $tok in refapp_cpus" >&2; exit 1; fi
+                     n=$((n + hi - lo + 1)) ;;
+                *) n=$((n + 1)) ;;
+              esac
+            done
+            if [ "$n" -lt 2 ]; then
+              echo "refapp_cpus must name at least 2 CPUs, got: $REFAPP_CPUS" >&2
+              exit 1
+            fi
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -81,9 +189,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.0"
+          go-version: "1.27.4"
           cache: true
       - name: Install the aarch64 cross C compiler and its libc headers
         # libc6-dev-arm64-cross is only a Recommends of the compiler package,
@@ -97,7 +205,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - name: Install mage
         run: |
-          go install github.com/magefile/mage@latest
+          go install -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" tool
+          "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: mage BuildRaceRefapps
         env:
@@ -105,7 +214,7 @@ jobs:
           BUILD_RACE_OUT: race-refapps
         run: mage BuildRaceRefapps
       - name: Upload -race refapps
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: race-refapps-${{ github.run_id }}
           path: race-refapps/
@@ -122,19 +231,28 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.0"
+          go-version: "1.27.4"
           cache: true
 
       - name: Install mage
         # mage isn't in the root go.mod; install it into GOPATH/bin
-        # ahead of every mage invocation. Cheap (~5s) and avoids
-        # `go run github.com/magefile/mage` which needs mage in
-        # go.mod.
+        # ahead of every mage invocation, at the version the CI tools
+        # module names and its go.sum hashes (.github/tools; Dependabot
+        # bumps it), so a mage release cannot change a tier run
+        # (probatorium#458). `tool` installs every tool that module
+        # lists (mage, actionlint).
         run: |
-          go install github.com/magefile/mage@latest
+          go install -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" tool
+          "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Record the Go version of every binary this run builds
+        shell: bash
+        run: |
+          : > "$RUNNER_TEMP/go-version.record"
+          echo "GO_VERSION_RECORD=$RUNNER_TEMP/go-version.record" >> "$GITHUB_ENV"
 
       - name: Use bootstrap-provisioned ansible
         # runner-setup.yml provisioned an ansible-core venv at
@@ -177,10 +295,35 @@ jobs:
             ansible/inventory.yml "${RUNNER_ROOT}/.ssh/known_hosts"
 
       - name: Download -race refapps
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: race-refapps-${{ github.run_id }}
           path: race-refapps
+
+      # probatorium#481. Only the weekend soak used to start the host
+      # sampler (probatorium#354), so a race run's hosts carried the last
+      # weekend's series and current-run.txt: race run 39560945814's forensics
+      # read tag=weekend-38441116109, long past its deadline, and the
+      # per-minute memory / load / OOM / link-flap record of the run itself
+      # did not exist. Same read-only, self-terminating sampler, bracketing
+      # this run; the tag cuts the series into this run. About 24 ms of CPU a
+      # minute per host, also on msa2-server. Best-effort: it cannot fail the
+      # run, and each step is bounded to 5 minutes.
+      #
+      # Its lifetime is set outright. Left to VALIDATE_DURATION it would be
+      # that plus a 2 h margin (about 200 min for the default 80m), longer
+      # than this job's 180 minute limit, so a killed job would leave a
+      # sampler writing on the hosts into the next tier. 150m ends it inside
+      # the job limit whatever happens; the normal path stops it earlier, in
+      # the stop step below. A dispatch with a duration over about 2h20m
+      # loses the tail of the series, not the run.
+      - name: Start the host sampler (read-only, 1/min)
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          SAMPLER_DURATION: 150m
+          SAMPLER_TAG: race-${{ github.run_id }}
+        run: mage HostSamplerStart
 
       - name: mage Deploy (stage refapps + validator)
         env:
@@ -193,6 +336,17 @@ jobs:
           # refapps. Pull-only — containers start in validate.yml.
           DEPLOY_NEEDS_DBSERVICES: "1"
         run: mage Deploy
+
+      # CPU governor (release runs): record every cluster host, write performance, read it back,
+      # before anything is validated (.github/scripts/cpu-governor.sh). No continue-on-error: a
+      # governor that did not take fails the job before the gate runs. The validate steps below
+      # are unchanged. The matching always() restore step follows the diff gate.
+      - name: CPU governor (record, set performance, read back)
+        timeout-minutes: 15
+        env:
+          CPU_GOVERNOR: ${{ inputs.governor || 'performance' }}
+          CLUSTER_USE_LAN: "1"
+        run: bash .github/scripts/cpu-governor.sh set
 
       - name: mage Validate (matrix mode, both archs)
         env:
@@ -238,6 +392,14 @@ jobs:
           # driver_redis / driver_memcached cells produce 100% Tier 3
           # errored (refapp exits before ready).
           VALIDATE_DBSERVICES: "1"
+          # celeris#588 stall capture (dispatch input stall_capture); empty
+          # on a scheduled run and on a routine dispatch.
+          PROBATORIUM_STALL_CAPTURE: ${{ inputs.stall_capture && '1' || '' }}
+          # probatorium#481 experiment arms (dispatch inputs refapp_cpus and
+          # refapp_workload_hint); empty on a scheduled run and a routine
+          # dispatch. mage carries them to msa2-server only.
+          PROBATORIUM_REFAPP_CPUS: ${{ inputs.refapp_cpus }}
+          PROBATORIUM_REFAPP_WORKLOAD_HINT: ${{ inputs.refapp_workload_hint }}
         run: mage Validate
 
       - name: mage ValidateGate (absolute zero-signal gate)
@@ -262,11 +424,26 @@ jobs:
           # Every adaptive cell must promote epoll -> io_uring at least once;
           # the matrix sizes those cells so the controller's threshold is
           # reachable, and this proves it was (celeris#580).
-          VALIDATE_GATE_EXPECT_ADAPTIVE_SWITCH: "1"
+          # Not under arm B (refapp_workload_hint high): a cell started on
+          # io_uring has no epoll -> io_uring switch to count. low starts on
+          # epoll like empty and still switches, so it keeps the check. The
+          # check is run-wide, so under high the msr1 control cells lose it too.
+          VALIDATE_GATE_EXPECT_ADAPTIVE_SWITCH: ${{ inputs.refapp_workload_hint != 'high' && '1' || '' }}
           # Every cell of this tier is a -race build and must have declared
           # I-RACE; a refapp that silently lost the detector would otherwise
           # hide behind the waiver.
           VALIDATE_GATE_EXPECT_INSTRUMENTED: "I-RACE"
+          # The race tier judges liveness and records latency
+          # (probatorium#481, celeris#871): a ws_echo timeout whose two-instant
+          # capture said SLOW_CLASS (the server read and wrote in the window,
+          # only late) is booked as ws_echo_timeout_slow and does not fail the
+          # gate, up to 3 per cell and only in a cell that shows a -race build.
+          # WEDGE_CLASS, INDETERMINATE (a fire with no capture included) and
+          # every other violation still fail. No other tier sets this, so
+          # nightly, soak, weekend and checkptr keep failing on a ws_echo
+          # timeout. The validator's side is -race-tier (ansible/validate.yml,
+          # on validate_race).
+          VALIDATE_GATE_TOLERATE_WS_ECHO_SLOW: "1"
         run: mage ValidateGate
 
       - name: mage ValidateDiff (cross-engine + cross-arch gate)
@@ -288,9 +465,38 @@ jobs:
           VALIDATE_DIFF_STRICT: "1"
         run: mage ValidateDiff
 
+      # Restore the governor: every recorded value written back, read back and compared with the
+      # original (results/cpu-power/restore-status.txt: RESTORED-EQUAL, else this step and the job
+      # are red). After the judges (mage ValidateDiff reads results/ and must not meet the copy),
+      # before the upload; `if: always()`. A no-op when the set step recorded nothing.
+      - name: CPU governor (restore, record, compare with the original)
+        if: always()
+        timeout-minutes: 20
+        env:
+          CPU_GOVERNOR: ${{ inputs.governor || 'performance' }}
+          CLUSTER_USE_LAN: "1"
+        run: bash .github/scripts/cpu-governor.sh restore
+
+      # Before the upload, so the series travels with the run's results;
+      # `if: always()` so it runs when the gate failed. Never fails the run.
+      - name: Stop the host sampler and collect its series
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: mage HostSamplerStop
+
+      - name: Put the Go version of the measured binaries into the results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p results
+          cp "$GO_VERSION_RECORD" results/go-version.txt || echo "::warning::no Go version record: this leg is re-run"
+          go version race-refapps/refapp-*-race-* | sed 's#^race-refapps/##' >> results/go-version.txt || echo "::warning::no Go version of the -race refapps: this leg is re-run"
+          cat results/go-version.txt || true
+
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: matrix-race-results-${{ github.run_id }}
           path: results/

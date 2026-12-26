@@ -58,6 +58,8 @@ type FeatureSet struct {
 	SSE           bool
 	TLS           bool
 	AsyncHandlers bool
+	// StreamWriter: the /sw-* routes are served ([Capabilities.StreamWriter]).
+	StreamWriter bool
 }
 
 // BuildSpec is the build recipe for one adapter. Every concrete value
@@ -135,6 +137,20 @@ type Adapter struct {
 	Engine           string
 	Bin              BuildSpec
 
+	// SUTEnv is the RUN-TIME environment this column's server process is
+	// launched with (celeris#585), merged over the harness's own base env
+	// and the dispatch-wide BENCH_SUT_ENV, the column winning on a shared
+	// key. GoBinary.Env is BUILD-time only, so before this field two
+	// columns could differ only by binary or -engine; with it, two columns
+	// can share one binary and one -engine and differ in a runtime knob
+	// (CELERIS_IOURING_SEND_ZC=on vs off), which is what lets an A/B and
+	// its in-run A/A twin run minutes apart in one dispatch instead of
+	// hours apart in several. Keys and values obey the BENCH_SUT_ENV rules
+	// (mage validates them); run_bench_cell.yml refuses to bench a
+	// listener whose /proc/<pid>/environ lacks them. Nil for every column
+	// the registry ships today.
+	SUTEnv map[string]string
+
 	// Capabilities is the declared Phase-2 capability manifest for this
 	// adapter — the single source of truth the scheduler trusts instead of
 	// guessing driver / middleware / streaming support from the Category
@@ -146,6 +162,12 @@ type Adapter struct {
 	// facets (HTTP1 / HTTP2C / …) stay engine-derived and are NOT part of
 	// this manifest.
 	Capabilities Capabilities
+
+	// Baseline marks an OPT-IN comparator column (the celeris release the
+	// run is compared against, servers/baseline.go). A Baseline adapter is
+	// a Registry member but is left out of Names and AdaptersSorted, so out
+	// of every "all" / "*/*" expansion, unless BENCH_BASELINE is on.
+	Baseline bool
 }
 
 // Capabilities is an adapter's declared Phase-2 capability manifest. Each
@@ -170,6 +192,9 @@ type Capabilities struct {
 	WS         bool
 	SSE        bool
 	TLS        bool
+	// StreamWriter: the adapter serves the /sw-* routes of the StreamWriter
+	// rows (scenarios/streamwriter.go).
+	StreamWriter bool
 }
 
 // Registry is the set of every adapter known to probatorium, keyed by
@@ -236,7 +261,7 @@ var Registry = map[string]Adapter{
 	// processes — a flow-control artifact, not merit. To keep the matrix a
 	// fair fight we equalize the advertised per-stream window to celeris's
 	// profile (1 MiB initial window + 100 max concurrent streams; see
-	// celeris resource/config.go, which also notes 1 MiB matches
+	// celeris internal/resource/config.go, which also notes 1 MiB matches
 	// golang.org/x/net/http2 and fasthttp2):
 	//   - Go columns (gin/echo/chi/iris/hertz/stdhttp) and the Rust
 	//     hyper-based columns (axum/hyper) already advertise a 1 MiB window
@@ -253,7 +278,7 @@ var Registry = map[string]Adapter{
 	//     their binding constraint.
 	//
 	// gin / echo / chi / iris — net/http-based routers. Each carries an
-	// h1 and an h2c (h2c.NewHandler-wrapped) variant.
+	// h1 and an h2c variant; h2c is net/http's own (Server.Protocols).
 	"gin-h1": {
 		Name: "gin-h1", Category: "go-net-http", Language: "go", Framework: "gin", FrameworkVersion: "v1.12.0", Engine: "h1",
 		Bin:          GoBinary{ModuleDir: "servers/gin"},
@@ -580,19 +605,19 @@ var Registry = map[string]Adapter{
 		Name: "celeris-iouring-h1-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "iouring-h1-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-iouring-auto+upg-async": {
 		Name: "celeris-iouring-auto+upg-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "iouring-auto+upg-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-epoll-h1-sync": {
 		Name: "celeris-epoll-h1-sync", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "epoll-h1-sync",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-std-h1": {
 		Name: "celeris-std-h1", Category: "celeris", Language: "go", Framework: "celeris",
@@ -606,13 +631,13 @@ var Registry = map[string]Adapter{
 		Name: "celeris-adaptive-h1-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "adaptive-h1-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-adaptive-auto+upg-async": {
 		Name: "celeris-adaptive-auto+upg-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "adaptive-auto+upg-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	// engine × sync/async grid completers — epoll-async (h1 + h2c) and
 	// iouring-h1-sync — so the matrix can isolate the sync-vs-async axis on
@@ -621,19 +646,19 @@ var Registry = map[string]Adapter{
 		Name: "celeris-epoll-h1-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "epoll-h1-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-epoll-auto+upg-async": {
 		Name: "celeris-epoll-auto+upg-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "epoll-auto+upg-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-iouring-h1-sync": {
 		Name: "celeris-iouring-h1-sync", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "iouring-h1-sync",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 
 	// hono / elysia — wave 4b. TypeScript adapters running natively
@@ -763,7 +788,7 @@ var Registry = map[string]Adapter{
 	},
 	// uws — uWebSockets.js (NEW node role; launcher tier like bun). HTTP/1.1.
 	"uws": {
-		Name: "uws", Category: "node-uws", Language: "node", Framework: "uWebSockets.js", FrameworkVersion: "v20.68.0", Engine: "h1",
+		Name: "uws", Category: "node-uws", Language: "node", Framework: "uWebSockets.js", FrameworkVersion: "v20.70.0", Engine: "h1",
 		Bin: NativeBinary{
 			Lang:   "node",
 			RunCmd: "{name} -bind {bind}",
@@ -811,10 +836,15 @@ var Registry = map[string]Adapter{
 
 // Names returns every registered adapter name in stable sorted order.
 // The returned slice is freshly allocated and safe to mutate.
+//
+// Opt-in baseline columns (Adapter.Baseline) are left out unless
+// BENCH_BASELINE is on; Registry itself always holds them.
 func Names() []string {
 	out := make([]string, 0, len(Registry))
-	for k := range Registry {
-		out = append(out, k)
+	for k, a := range Registry {
+		if a.visible() {
+			out = append(out, k)
+		}
 	}
 	sort.Strings(out)
 	return out

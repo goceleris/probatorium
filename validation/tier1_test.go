@@ -2,6 +2,7 @@ package validation
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -218,7 +220,7 @@ func TestRunMarkovWalker_LoginThenCookieFlow(t *testing.T) {
 		return loginPosts >= 1 && authedReqs >= wantAuthed
 	})
 	defer cancel()
-	runMarkovWalker(ctx, parent, srv.URL, minimalMatrix(t), 0xa11ce, &tally)
+	runMarkovWalker(ctx, ctx, parent, srv.URL, minimalMatrix(t), 0xa11ce, 0, &tally)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -322,14 +324,157 @@ func TestWaitForReady_NoGoroutineLeak(t *testing.T) {
 		if addr != "127.0.0.1:0" {
 			t.Fatalf("waitForReady iter %d: addr=%q, want 127.0.0.1:0", i, addr)
 		}
-		// SIGTERM the refapp to free its pipe goroutines.
+		// SIGTERM the refapp to free its pipe goroutines, and reap it: a
+		// signalled child that is never waited for stays a zombie of this
+		// test binary until it exits (probatorium#415).
 		_ = proc.Signal(0xf)
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), tier1TestBudget)
+		if _, err := proc.Wait(waitCtx); err != nil {
+			t.Errorf("reap iter %d: %v", i, err)
+		}
+		waitCancel()
 	}
 	// Wait for the background reaping rather than budgeting for it.
 	final := settleUnder(base + growthBound)
 	if growth := final - base; growth > growthBound {
 		t.Errorf("goroutine count grew by %d over %d iterations (base=%d final=%d) — likely leak",
 			growth, iterations, base, final)
+	}
+}
+
+// readyThenEOF is a remote.Process that writes its ready line and closes its
+// stderr at once, so the scanner goroutine inside waitForReady has the line
+// and the end of the stream both ready before the caller looks at either.
+type readyThenEOF struct{}
+
+func (readyThenEOF) PID() int         { return 1 }
+func (readyThenEOF) Signal(int) error { return nil }
+func (readyThenEOF) Wait(context.Context) (remote.WaitResult, error) {
+	return remote.WaitResult{}, nil
+}
+func (readyThenEOF) Stderr() io.Reader {
+	return strings.NewReader("noise\nready addr=127.0.0.1:7\n")
+}
+
+// earlyExit is a remote.Process that dies before it ever prints a ready line, leaving a panic on stderr.
+type earlyExit struct{}
+
+func (earlyExit) PID() int         { return 1 }
+func (earlyExit) Signal(int) error { return nil }
+func (earlyExit) Wait(context.Context) (remote.WaitResult, error) {
+	return remote.WaitResult{}, nil
+}
+func (earlyExit) Stderr() io.Reader {
+	return strings.NewReader("panic: boom\ngoroutine 1 [running]:\nexit status 2\n")
+}
+
+// TestWaitForReady_ARefappThatNeverSaysReadyIsReportedWithItsStderr: the other side of the test below. A refapp that exits before its ready line is
+// "exited before ready", with every line it wrote under "--- refapp stderr ---", the last one included: the drain of lineCh on the end of the stream
+// must not turn that into a ready, nor lose the line the scanner had buffered (before the #546 fix the last line was lost in a few calls of 2000).
+func TestWaitForReady_ARefappThatNeverSaysReadyIsReportedWithItsStderr(t *testing.T) {
+	for i := 0; i < 2000; i++ {
+		addr, err := waitForReady(context.Background(), earlyExit{}, tier1TestReadyTimeout)
+		if err == nil || addr != "" {
+			t.Fatalf("iteration %d: addr=%q err=%v, want an error and no address", i, addr, err)
+		}
+		msg := err.Error()
+		for _, want := range []string{"refapp exited before ready", "--- refapp stderr ---", "panic: boom", "goroutine 1 [running]:", "exit status 2"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("iteration %d: the error lacks %q: %q", i, want, msg)
+			}
+		}
+	}
+}
+
+// TestWaitForReady_ReadyLineIsNotLostToTheEndOfTheStream: a refapp that wrote
+// its ready line and then closed its stderr is ready. waitForReady used to
+// select between the line and the end of the stream at random when the
+// caller was late, and lost the ready line as "refapp exited before ready:
+// EOF" (#546, which surfaced as TestReplayOneSeed_TeardownFailureIsReported
+// failing with ExitCode -1). The race is a scheduling one, so the test
+// repeats it; the leading noise line makes the scanner park on the cap-1
+// lineCh, which makes the loss frequent (about half of the calls). With the
+// fix reverted it fails on every run at -cpu 1, 2, 4 and 10.
+func TestWaitForReady_ReadyLineIsNotLostToTheEndOfTheStream(t *testing.T) {
+	const iterations = 2000
+	lost := 0
+	for i := 0; i < iterations; i++ {
+		addr, err := waitForReady(context.Background(), readyThenEOF{}, tier1TestReadyTimeout)
+		if err != nil || addr != "127.0.0.1:7" {
+			lost++
+		}
+	}
+	if lost > 0 {
+		t.Errorf("%d of %d waitForReady calls lost a ready line that was written before the stream ended", lost, iterations)
+	}
+}
+
+// TestWaitForReady_KeepsReadingAfterTheReadyLine: after the ready line,
+// waitForReady stops reporting lines but must keep reading the refapp's
+// output to EOF (probatorium#425). The driver's output pipe has no buffer, so
+// with no reader the refapp's next line parks a driver goroutine in a write
+// for good, even once the refapp is reaped, and a refapp that writes more
+// than a pipe holds stalls in write(2).
+//
+// Each refapp prints the ready line, then a flood, then exits on its own.
+// Nothing signals it, so there is no race to win: it can exit only if its
+// output is read, and once it has, every driver goroutine must be gone. The
+// deadlines only bound how long a red takes. A leak never converges.
+func TestWaitForReady_KeepsReadingAfterTheReadyLine(t *testing.T) {
+	// The count is of goroutines in this test binary, not of this test's
+	// own, so it is taken against what the earlier tests left behind.
+	fanIns := func() int {
+		buf := make([]byte, 1<<20)
+		for {
+			n := runtime.Stack(buf, true)
+			if n < len(buf) {
+				return strings.Count(string(buf[:n]), "remote.fanInLines(")
+			}
+			buf = make([]byte, 2*len(buf))
+		}
+	}
+	for _, tc := range []struct {
+		name, flood string
+	}{
+		// ~700 bytes: the OS pipe holds it all, so the refapp exits, but
+		// the driver's fan-in is parked writing the lines nobody takes.
+		{"a flood the OS pipe holds", "seq 1 200"},
+		// ~590 KB: more than the OS pipe and the driver's pipe can hold
+		// between them, so the refapp itself stalls in write(2).
+		{"a flood the OS pipe does not hold", "seq 1 100000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := fanIns()
+			proc, err := remote.NewLocal("/bin/sh").Start(context.Background(),
+				[]string{"-c", `echo "ready addr=127.0.0.1:0"; ` + tc.flood})
+			if err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			// A refapp that stalls is killed and reaped, so a red leaves
+			// no process behind (probatorium#415).
+			t.Cleanup(func() {
+				_ = proc.Signal(int(syscall.SIGKILL))
+				ctx, cancel := context.WithTimeout(context.Background(), tier1TestBudget)
+				defer cancel()
+				_, _ = proc.Wait(ctx)
+			})
+			if _, err := waitForReady(context.Background(), proc, tier1TestReadyTimeout); err != nil {
+				t.Fatalf("waitForReady: %v", err)
+			}
+			waitCtx, waitCancel := context.WithTimeout(context.Background(), tier1TestBudget)
+			defer waitCancel()
+			res, err := proc.Wait(waitCtx)
+			if err != nil || res != (remote.WaitResult{}) {
+				t.Fatalf("the refapp did not exit on its own (Wait: %+v, %v): its output is not being read, so it is stalled in write(2)", res, err)
+			}
+			deadline := time.Now().Add(tier1TestBudget)
+			for n := fanIns(); n > base; n = fanIns() {
+				if time.Now().After(deadline) {
+					t.Fatalf("%d driver fan-in goroutine(s) still running %s after the refapp exited and was reaped (base %d): nothing reads the output pipe, so they are parked in a write", n-base, tier1TestBudget, base)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
 	}
 }
 

@@ -86,7 +86,9 @@ import (
 // One walker, off-budget, exactly like the RFC conformance slice: one
 // connection at a time against the hundreds a cell already drives changes
 // no counter the gate reads, and taking a Markov slot would have changed
-// the load profile of every cell to buy nothing.
+// the load profile of every cell to buy nothing. The one exception is the
+// heap: a native engine holds each fire's echo backlog on it, which is why
+// the walker pauses where I-MEM-1 takes its troughs (ws_echo_quiet.go).
 
 // wsEchoFrameBytes is the payload size of every frame the slice sends,
 // matching the bench tier's ws-large-echo scenario (scenarios/streaming.go)
@@ -110,8 +112,9 @@ const wsEchoMaxInFlight = 64
 const wsEchoRcvBuf = 64 * 1024
 
 // wsEchoInterval paces fires. Each fire holds its connection for about
-// wsEchoStreamDuration plus the drain, so the walker is effectively one
-// connection back to back; the interval only bounds the gap between them.
+// wsEchoStreamDuration plus the drain, so outside its quiet gaps
+// (ws_echo_quiet.go) the walker is effectively one connection back to back;
+// the interval only bounds the gap between them.
 const wsEchoInterval = 250 * time.Millisecond
 
 // wsEchoReadPace is the pause after every frame the reader takes WHILE the
@@ -123,11 +126,13 @@ const wsEchoReadPace = 3 * time.Millisecond
 // the unit tests can run a whole fire in a fraction of a second.
 var wsEchoStreamDuration = 1 * time.Second
 
-// wsEchoMaxHold bounds one fire end to end: dial, handshake, stream,
-// drain, close. See wsMaxHold and TestStreamHoldsStayUnderTheConnCloseBound:
-// a detached stream is not stamped in the refapp's last-byte table, so this
-// must stay well under I-CONN-1's deadline. A var so the timeout class can
-// be unit-tested in well under a second.
+// wsEchoMaxHold bounds the dial, and then, from the end of the dial, the
+// handshake, stream and drain; the close handshake after them has its own
+// wsEchoCloseWait (wsEchoFireBound adds the three). See wsMaxHold and
+// TestStreamHoldsStayUnderTheConnCloseBound: a detached stream is not
+// stamped in the refapp's last-byte table, so this must stay well under
+// I-CONN-1's deadline. A var so the timeout class can be unit-tested in well
+// under a second.
 var wsEchoMaxHold = 2 * time.Second
 
 // wsEchoCloseWait bounds the close handshake after a drained fire.
@@ -156,6 +161,20 @@ type wsEchoTally struct {
 	// Per-fire outcomes.
 	missing atomic.Int64
 	timeout atomic.Int64
+	// timeoutSlow counts timed-out fires that the race tier booked as a
+	// non-failing SLOW_CLASS finding instead of timeout (ws_echo_slow.go).
+	// Not gated; the gate tolerates up to N per cell in the race tier only.
+	timeoutSlow atomic.Int64
+	// timeoutSlowOverN / timeoutSlowNoClean split, by guard reason, the
+	// SLOW_CLASS fires the race tier refused to tolerate. They are a subset of
+	// timeout (those fires are counted there and fail), kept apart so the
+	// failure reads as latency over the tolerance and not as a wedge.
+	timeoutSlowOverN   atomic.Int64
+	timeoutSlowNoClean atomic.Int64
+	// cleanFires counts fires that drained: every echo came back. The
+	// SLOW guard reads it to tell a late server from one that delivers
+	// nothing.
+	cleanFires atomic.Int64
 	// frameErr counts fires whose server stream stopped parsing as RFC 6455
 	// frames (a length beyond the cap, a header mid-payload). Diagnostic
 	// detail for a missing fire, not a separate signal.
@@ -166,6 +185,9 @@ type wsEchoTally struct {
 	// cutAtDeadline counts fires the run context ended mid-stream. Not a
 	// defect: the budget ran out.
 	cutAtDeadline atomic.Int64
+	// diag, when set, takes the two-instant capture of a timed-out fire
+	// (ws_echo_diag.go). Installed in a stall-capture run only.
+	diag atomic.Pointer[wsEchoDiag]
 }
 
 // wsEchoSnapshot is the value-typed projection emitted into the tally
@@ -185,9 +207,13 @@ type wsEchoSnapshot struct {
 	Reorder          int64 `json:"ws_echo_reorder"`
 	Missing          int64 `json:"ws_echo_missing"`
 	Timeout          int64 `json:"ws_echo_timeout"`
-	FrameErr         int64 `json:"ws_echo_frame_err"`
-	CloseOK          int64 `json:"ws_echo_close_ok"`
-	CutAtDeadline    int64 `json:"ws_echo_cut_at_deadline"`
+	TimeoutSlow      int64 `json:"ws_echo_timeout_slow"`
+	// Subset of ws_echo_timeout: SLOW_CLASS fires over the tolerance.
+	TimeoutSlowOverN   int64 `json:"ws_echo_slow_over_n"`
+	TimeoutSlowNoClean int64 `json:"ws_echo_slow_no_clean_fire"`
+	FrameErr           int64 `json:"ws_echo_frame_err"`
+	CloseOK            int64 `json:"ws_echo_close_ok"`
+	CutAtDeadline      int64 `json:"ws_echo_cut_at_deadline"`
 }
 
 // recordRoute stores the pre-flight verdict for this cell (the same probe
@@ -213,22 +239,26 @@ func (t *wsEchoTally) snapshot() wsEchoSnapshot {
 		Reorder:          t.reorder.Load(),
 		Missing:          t.missing.Load(),
 		Timeout:          t.timeout.Load(),
-		FrameErr:         t.frameErr.Load(),
-		CloseOK:          t.closeOK.Load(),
-		CutAtDeadline:    t.cutAtDeadline.Load(),
+		TimeoutSlow:      t.timeoutSlow.Load(),
+
+		TimeoutSlowOverN:   t.timeoutSlowOverN.Load(),
+		TimeoutSlowNoClean: t.timeoutSlowNoClean.Load(),
+		FrameErr:           t.frameErr.Load(),
+		CloseOK:            t.closeOK.Load(),
+		CutAtDeadline:      t.cutAtDeadline.Load(),
 	}
 }
 
 // summariseWSEcho formats a snapshot for the run summary log line.
 func summariseWSEcho(s wsEchoSnapshot) string {
-	return fmt.Sprintf("ws_echo_fires=%d ws_echo_sent=%d ws_echo_ok=%d ws_echo_corrupt=%d ws_echo_reorder=%d ws_echo_missing=%d ws_echo_timeout=%d",
-		s.Fires, s.Sent, s.OK, s.Corrupt, s.Reorder, s.Missing, s.Timeout)
+	return fmt.Sprintf("ws_echo_fires=%d ws_echo_sent=%d ws_echo_ok=%d ws_echo_corrupt=%d ws_echo_reorder=%d ws_echo_missing=%d ws_echo_timeout=%d ws_echo_timeout_slow=%d",
+		s.Fires, s.Sent, s.OK, s.Corrupt, s.Reorder, s.Missing, s.Timeout, s.TimeoutSlow)
 }
 
 // runWSLargeEchoWalker fires fireWSLargeEcho at hostPort + path per
-// tickInterval until ctx is done. seed is the per-walker PCG seed; the
-// frame masks are drawn from it, so the same seed puts the same bytes on
-// the wire.
+// tickInterval until ctx is done, holding no connection inside a quiet gap
+// (ws_echo_quiet.go). seed is the per-walker PCG seed; the frame masks are
+// drawn from it, so the same seed puts the same bytes on the wire.
 func runWSLargeEchoWalker(ctx context.Context, hostPort, path string,
 	seed uint64, tickInterval time.Duration, tally *wsEchoTally,
 ) {
@@ -246,6 +276,16 @@ func runWSLargeEchoWalker(ctx context.Context, hostPort, path string,
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			if wait := wsEchoQuietWait(time.Now()); wait > 0 {
+				quiet := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					quiet.Stop()
+					return
+				case <-quiet.C:
+				}
+				continue
+			}
 			fireWSLargeEcho(ctx, hostPort, path, rng, tally)
 		}
 	}
@@ -282,7 +322,10 @@ func fireWSLargeEcho(ctx context.Context, hostPort, path string, rng *rand.Rand,
 		tally.handshakeFail.Add(1)
 		return
 	}
-	br := bufio.NewReaderSize(conn, wsEchoFrameBytes)
+	// bytesIn counts what the fire pulled off the socket; only the timeout
+	// diagnosis reads it (ws_echo_diag.go).
+	var bytesIn atomic.Uint64
+	br := bufio.NewReaderSize(countingConn{Conn: conn, n: &bytesIn}, wsEchoFrameBytes)
 	status, err := wsReadUpgradeResponse(br)
 	if err != nil {
 		tally.handshakeFail.Add(1)
@@ -353,6 +396,9 @@ func fireWSLargeEcho(ctx context.Context, hostPort, path string, rng *rand.Rand,
 	}()
 	v := newWSEchoVerifier()
 	drained := false
+	// diagnose is set when this fire timed out in a stall-capture run: the
+	// timeout is then counted after the capture (ws_echo_diag.go).
+	var diagnose *wsEchoDiag
 	connEnded := false // the peer closed, reset, or stopped speaking frames
 readLoop:
 	for {
@@ -365,7 +411,13 @@ readLoop:
 				tally.cutAtDeadline.Add(1)
 				connEnded = true
 			case errors.Is(err, os.ErrDeadlineExceeded):
-				tally.timeout.Add(1)
+				if diag := tally.diag.Load(); diag.claim() {
+					// Counted after the two-instant capture below, not now:
+					// the tally tick ends the cell on a timeout.
+					diagnose = diag
+				} else {
+					tally.timeout.Add(1)
+				}
 				connEnded = true
 			case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
 				errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
@@ -423,6 +475,39 @@ readLoop:
 	close(stop)
 	_ = conn.SetWriteDeadline(time.Now())
 	<-sendDone
+	if drained {
+		tally.cleanFires.Add(1)
+	}
+	if diagnose != nil {
+		// The sender is joined, the connection still open: take the two
+		// instants, decide what the timeout is (ws_echo_slow.go), hand the
+		// record over, and only then book it.
+		rep := diagnose.run(ctx, conn, br, &received, &sent, &bytesIn)
+		tolerated := diagnose.book(&rep, tally.cleanFires.Load())
+		// Nothing more is needed from the connection, and Deliver may wait a
+		// long time for the orchestrator's slot (an in-stall dossier of the
+		// same stall can be holding it). A detached stream that stays open
+		// keeps ageing in the refapp's last-byte table, where I-CONN-1 would
+		// add a second violation to the cell.
+		_ = conn.Close()
+		if diagnose.Deliver != nil {
+			diagnose.Deliver(ctx, rep)
+		}
+		if tolerated {
+			tally.timeoutSlow.Add(1)
+		} else {
+			tally.timeout.Add(1)
+			// A SLOW_CLASS fire the guard refused is still the failing
+			// ws_echo_timeout; it is also counted by reason so the failure
+			// reads as latency over the tolerance and not as a wedge.
+			switch rep.GuardReason {
+			case guardOverN:
+				tally.timeoutSlowOverN.Add(1)
+			case guardNoClean:
+				tally.timeoutSlowNoClean.Add(1)
+			}
+		}
+	}
 	if connEnded {
 		return
 	}

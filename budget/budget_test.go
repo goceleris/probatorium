@@ -177,8 +177,9 @@ func TestGlobsAreNonEmpty(t *testing.T) {
 // TestRatedGlobsConsistent guards the rated wiring. Rated now runs each
 // RatedScenario on every participating server ("<scenario>/*"), so the realized
 // count is capability-gated — NOT a clean product — and is pinned from a live
-// `cmd/runner -dry-run -cells '<ratedGlobs()>' | grep -c '^run0'` (388),
-// re-verified when RatedScenarios or the registry change. This test guards the
+// `cmd/runner -dry-run -runs 1 -cells '*/*' -rated -rated-cells '<RatedGlob>'`
+// (401), re-verified when RatedScenarios or the registry change
+// (cmd/runner's TestRatedSweepRunsOnlyOnTheModelsRatedCells checks the pin). This test guards the
 // cheap invariants the pin can't: exactly one glob per rated scenario, both
 // rated pins agree, and the pin covers at least one cell per scenario (a stale
 // scenario whose glob matched nothing would drag the realized count below this
@@ -249,5 +250,155 @@ func TestColumnWallClock(t *testing.T) {
 	if rated <= v38OldGuard {
 		t.Errorf("rated column projection %v must exceed the v3.8 guard %v that killed the run; "+
 			"a smaller projection means the data-loss bug is back", rated, v38OldGuard)
+	}
+}
+
+// TestRatedCostIsTheSweepTheRunnerRuns is probatorium#418: FitWithin and the
+// hang guard must price a rated cell the same way. The runner's rated sweep is
+// RatedPasses closed-loop passes, and each re-runs the saturation warmup
+// (runRatedSweep clones the saturation loadgen.Config), which is what
+// ColumnWallClock charges. FitWithin charged one RatedWarmup plus the passes,
+// so the projection of every rated profile came in short of what the runner
+// spends even on the model's own rated cells.
+func TestRatedCostIsTheSweepTheRunnerRuns(t *testing.T) {
+	for _, p := range []Profile{HeadlineWeekly(), Full()} {
+		p.Arches = 1
+		sweep := ColumnWallClock(1, p.RatedPasses, p.Warmup, p.Duration, p.RatedDuration) -
+			ColumnWallClock(1, 0, p.Warmup, p.Duration, p.RatedDuration)
+		if want := time.Duration(p.RatedCells) * sweep; p.Rated() != want {
+			t.Errorf("%s: Rated() = %v for %d rated cells, want %v (%d cells x %v, the sweep ColumnWallClock charges: %d x (warmup %v + rated %v))",
+				p.Name, p.Rated(), p.RatedCells, want, p.RatedCells, sweep, p.RatedPasses, p.Warmup, p.RatedDuration)
+		}
+	}
+}
+
+// TestRatedCellsGlobIsTheRatedProfilesGlob: mage Bench rates
+// RatedCellsGlob() when BENCH_RATED=1 comes without BENCH_RATED_CELLS, so it
+// must be the rated glob BenchTier forwards for either rated profile.
+func TestRatedCellsGlobIsTheRatedProfilesGlob(t *testing.T) {
+	for _, p := range []Profile{HeadlineWeekly(), Full()} {
+		if got := RatedGlob(p); got != RatedCellsGlob() {
+			t.Errorf("%s: RatedGlob = %q, RatedCellsGlob = %q", p.Name, got, RatedCellsGlob())
+		}
+	}
+}
+
+// TestBaselineProjection pins what the opt-in baseline columns cost and
+// which workflow budgets cover them (benchmark-tier.yml `baseline` input):
+// the routine fast profile still fits 24h with them, headline and full
+// do not fit the budgets they have without them and need the raised ones.
+func TestBaselineProjection(t *testing.T) {
+	for _, p := range []Profile{Fast(), HeadlineWeekly(), Full()} {
+		with := p.WithBaseline()
+		if with.Cells != p.Cells+BaselineRealizedCells {
+			t.Errorf("%s: WithBaseline cells = %d, want %d", p.Name, with.Cells, p.Cells+BaselineRealizedCells)
+		}
+		if p.RatedCells == 0 && with.RatedCells != 0 {
+			t.Errorf("%s: a saturation-only profile gained %d rated cells", p.Name, with.RatedCells)
+		}
+		if p.RatedCells > 0 && with.RatedCells != p.RatedCells+BaselineRatedRealizedCells {
+			t.Errorf("%s: WithBaseline rated cells = %d, want %d", p.Name, with.RatedCells, p.RatedCells+BaselineRatedRealizedCells)
+		}
+		if with.WallClock() <= p.WallClock() {
+			t.Errorf("%s: the baseline columns must add wall-clock (%v -> %v)", p.Name, p.WallClock(), with.WallClock())
+		}
+	}
+	if _, ok := Fast().WithBaseline().FitWithin(Budget); !ok {
+		t.Error("fast with the baseline columns must still fit 24h")
+	}
+	// The workflow budgets of a baseline dispatch (headline 48h, full 80h):
+	// they fit, and the budgets of the baseline-less dispatch (36h / 60h) do
+	// not, so a baseline dispatch cannot run on the old gate by accident.
+	for _, c := range []struct {
+		p        Profile
+		old, new time.Duration
+	}{
+		{HeadlineWeekly(), 36 * time.Hour, 48 * time.Hour},
+		{Full(), 60 * time.Hour, 80 * time.Hour},
+	} {
+		if _, ok := c.p.FitWithin(c.old); !ok {
+			t.Errorf("%s must fit its baseline-less budget %v", c.p.Name, c.old)
+		}
+		w := c.p.WithBaseline()
+		if _, ok := w.FitWithin(c.old); ok {
+			t.Errorf("%s with the baseline fits %v: the old budget would hide the extra cost", c.p.Name, c.old)
+		}
+		if log, ok := w.FitWithin(c.new); !ok {
+			t.Errorf("%s with the baseline must fit %v:\n%s", c.p.Name, c.new, log)
+		}
+	}
+}
+
+// TestArchExclusionPricesTheClientLock: a both-arch run under the client lock
+// (probatorium#442) costs one arch's wall-clock plus the lock overhead; with the
+// lock on every cell the arches take turns (about two arches' worth); with no
+// lock it is the plain parallel wall-clock.
+func TestArchExclusionPricesTheClientLock(t *testing.T) {
+	mk := func(excl string) Profile {
+		p := Full()
+		p.Arches, p.ArchParallel, p.ArchExclusion = 2, true, excl
+		return p
+	}
+	one := Full()
+	oneArch := one.WallClock()
+	if got := mk("").WallClock(); got != oneArch {
+		t.Fatalf("no lock: %v, want one arch's %v", got, oneArch)
+	}
+	heavy := mk("heavy").WallClock()
+	if want := time.Duration(float64(oneArch) * (1 + ArchLockOverheadHeavy)); heavy < want-time.Millisecond || heavy > want+time.Millisecond {
+		t.Fatalf("heavy lock: %v, want %v", heavy, want)
+	}
+	if all := mk("all").WallClock(); all < 2*oneArch-time.Minute || all > 2*oneArch+time.Minute {
+		t.Fatalf("lock on every cell: %v, want about two arches' %v", all, 2*oneArch)
+	}
+	if oneArch >= heavy || heavy >= mk("all").WallClock() {
+		t.Fatal("policies must cost off < heavy < all")
+	}
+}
+
+// TestFullBaselineUnderAllCannotFitTheJob pins the fit verdict of the default
+// arch policy (`all`, probatorium#442) on the grids that carry the opt-in
+// baseline columns, and logs the projections it rests on. profile=full on both
+// arches with the baseline columns under `all` is twice the one-arch grid:
+// about 131 h, above the 7200 minute (120 h) job limit before Deploy and
+// Cleanup are counted, and still above it with the model's 7% over-projection
+// taken off. No BENCH_BUDGET can admit it; the workflow refuses it.
+func TestFullBaselineUnderAllCannotFitTheJob(t *testing.T) {
+	const jobLimit = 7200 * time.Minute
+	proj := func(p Profile, arches int, policy string, baseline bool) time.Duration {
+		p.Runs, p.Arches, p.ArchExclusion = 1, arches, policy
+		if baseline {
+			p = p.WithBaseline()
+		}
+		return p.WallClock()
+	}
+	hours := func(d time.Duration) float64 { return d.Hours() }
+	full := Full()
+	allBase := proj(full, 2, "all", true)
+	heavyBase := proj(full, 2, "heavy", true)
+	oneBase := proj(full, 1, "", true)
+	t.Logf("profile=full baseline=true: target=both all %.2f h (%s), target=both heavy %.2f h (%s), single arch (amd64 or arm64) %.2f h (%s)",
+		hours(allBase), allBase.Round(time.Minute), hours(heavyBase), heavyBase.Round(time.Minute), hours(oneBase), oneBase.Round(time.Minute))
+	t.Logf("profile=full baseline=false: target=both all %.2f h, heavy %.2f h, single arch %.2f h",
+		hours(proj(full, 2, "all", false)), hours(proj(full, 2, "heavy", false)), hours(proj(full, 1, "", false)))
+	t.Logf("profile=headline baseline=true: all %.2f h, heavy %.2f h, single %.2f h; fast baseline=true: all %.2f h, heavy %.2f h, single %.2f h",
+		hours(proj(HeadlineWeekly(), 2, "all", true)), hours(proj(HeadlineWeekly(), 2, "heavy", true)), hours(proj(HeadlineWeekly(), 1, "", true)),
+		hours(proj(Fast(), 2, "all", true)), hours(proj(Fast(), 2, "heavy", true)), hours(proj(Fast(), 1, "", true)))
+
+	if allBase <= jobLimit {
+		t.Fatalf("full+baseline under all projects %s, which now fits the %s job limit: the workflow's refusal of it (and its test) are stale", allBase, jobLimit)
+	}
+	if low := time.Duration(float64(allBase) / 1.07); low <= jobLimit {
+		t.Errorf("even %s (the projection less the model's 7%% over-projection) fits the %s limit; the refusal rests on the model", low, jobLimit)
+	}
+	// What does fit: the same grid on one arch, or under the weaker lock.
+	for name, d := range map[string]time.Duration{"heavy": heavyBase, "single arch": oneBase} {
+		if d+6*time.Hour > jobLimit {
+			t.Errorf("full+baseline %s projects %s, which with Deploy and Cleanup does not fit the %s limit", name, d, jobLimit)
+		}
+	}
+	// And without the baseline, `all` fits only thinly (the dispatch the default now is).
+	if d := proj(full, 2, "all", false); d+6*time.Hour > jobLimit || d < 100*time.Hour {
+		t.Errorf("full under all projects %s: want 100-114 h", d)
 	}
 }

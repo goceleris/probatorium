@@ -163,6 +163,45 @@ type Tally struct {
 	// PeakStandbyActiveConns is the most connections the adaptive
 	// engine's standby half ever held. Zero on every other engine.
 	PeakStandbyActiveConns int64 `json:"peak_standby_active_conns,omitempty"`
+	// EngineErrorCount is the engine's final ErrorCount, and
+	// EngineErrorClasses the eleven cause buckets celeris#646 derives it
+	// from, keyed by their debugvars name. celeris assigns the total from
+	// the buckets and keeps no separate running total, so
+	// sum(EngineErrorClasses) == EngineErrorCount holds in the artifact
+	// and a reader can check the split adds up without trusting it.
+	//
+	// A map and not named fields for the reason
+	// [Tally.EngineZeroWitness] is one: celeris#646 leaves no generic
+	// "bump the error count" call, so a new error branch has to name a
+	// bucket, and this set will grow. A field-by-field literal is how
+	// celeris#627 silently dropped ten fields. Absent means the refapp
+	// published no engine metrics; present and zero means measured and
+	// clean.
+	//
+	// Nothing here is gated. See report.ErrorClasses.
+	EngineErrorCount   int64            `json:"engine_error_count,omitempty"`
+	EngineErrorClasses map[string]int64 `json:"engine_error_classes,omitempty"`
+	// EngineStandbyErrorCount is the share of EngineErrorCount the
+	// adaptive engine's standby half contributed -- the same split
+	// PeakStandbyActiveConns applies to the live gauge. Zero on every
+	// other engine. Kept out of EngineErrorClasses on purpose: it cuts
+	// the same total along a different axis, so it is not a member of
+	// the sum.
+	EngineStandbyErrorCount int64 `json:"engine_standby_error_count,omitempty"`
+	// EngineCounters is every report.EngineCounters entry, keyed by its
+	// debugvars name, reduced over the samples whose document carried the
+	// engine block by its declared Kind: the highest reading of a running
+	// maximum or a peak gauge, the last reading of every other kind
+	// (recordEngineCounters says why). Most of it is what
+	// probatorium#386 published and nothing downstream read until
+	// probatorium#391: the celeris#647 hand-off outcomes, the celeris#607
+	// recv-stall ledger, detach and zero-copy accounting.
+	//
+	// A map for the reason EngineZeroWitness is one. Absent means no sample
+	// carried engine metrics; present and zero means measured.
+	//
+	// Nothing here is gated.
+	EngineCounters map[string]int64 `json:"engine_counters,omitempty"`
 	// NotJudged are the instrumented IDs whose every evaluation was a
 	// skip -- typically the slope predicates in a cell shorter than
 	// warm-up + window (15 min). They verified nothing and are excluded
@@ -192,6 +231,11 @@ type Tally struct {
 	FailureSummaries map[string]string `json:"failure_summaries,omitempty"`
 	// PerPredicate maps every evaluated ID to its violation count.
 	PerPredicate map[string]int64 `json:"per_predicate,omitempty"`
+	// Informational holds the informational twin of a predicate
+	// ([properties.Spec.Shadow]) that declared a violation at least once,
+	// keyed by the predicate's ID. NOT gated: nothing in Violations,
+	// ViolationIDs, PerPredicate, Passed or Failed reads it.
+	Informational map[string]ShadowTally `json:"informational,omitempty"`
 
 	// IdleWindows is the highest orchestrator idle window observed (0 when
 	// the cell never idled) and IdleBaselineGoroutines the goroutine count
@@ -206,6 +250,23 @@ type Tally struct {
 	LastHeapInuse      int64 `json:"last_heap_inuse_bytes"`
 	FirstRSS           int64 `json:"first_rss_bytes"`
 	LastRSS            int64 `json:"last_rss_bytes"`
+}
+
+// ShadowTally is what an informational twin recorded in one cell.
+type ShadowTally struct {
+	// Label names the shadow rule.
+	Label string `json:"label"`
+	// Violations is the number of samples on which the shadow declared a
+	// violation (after its Persist streak), counted like Tally.Violations.
+	Violations int64 `json:"violations"`
+	// AbsolvedEvaluations is the part of Violations on which the real
+	// predicate declared none: what the rule change absolved.
+	AbsolvedEvaluations int64 `json:"absolved_evaluations"`
+	// Absolved is true when the shadow tripped and the real predicate
+	// never did in this cell.
+	Absolved bool `json:"absolved"`
+	// FirstMessage is the shadow's first violation message.
+	FirstMessage string `json:"first_message,omitempty"`
 }
 
 // Passed is the number of instrumented predicates that reached a
@@ -244,10 +305,15 @@ type Evaluator struct {
 	specs  []properties.Spec
 	ctx    properties.Context
 	tally  Tally
-	per    map[string]int64  // declared violations per ID
-	judged map[string]int64  // verdict-reaching evaluations per ID
-	streak map[string]int    // consecutive failing evaluations per ID (Persist)
-	first  map[string]string // first violation message per ID
+	per    map[string]int64 // declared violations per ID
+	judged map[string]int64 // verdict-reaching evaluations per ID
+	streak map[string]int   // consecutive failing evaluations per ID (Persist)
+	// Informational twins (properties.Spec.Shadow): their own streaks and
+	// counts, never mixed into per, judged, tally.Violations or the
+	// gate's inputs.
+	shadowStreak map[string]int
+	shadow       map[string]*ShadowTally
+	first        map[string]string // first violation message per ID
 	// declared is the union of the refapp's celeris.instrumented_properties
 	// over every sample. A union and not the last sample's value because a
 	// poll that failed mid-run must not retract a declaration the refapp
@@ -270,12 +336,14 @@ type Evaluator struct {
 // SelectPredicates(tier)).
 func NewEvaluator(specs []properties.Spec) *Evaluator {
 	e := &Evaluator{
-		specs:    specs,
-		per:      map[string]int64{},
-		judged:   map[string]int64{},
-		streak:   map[string]int{},
-		first:    map[string]string{},
-		declared: map[string]bool{},
+		specs:        specs,
+		per:          map[string]int64{},
+		judged:       map[string]int64{},
+		streak:       map[string]int{},
+		shadowStreak: map[string]int{},
+		shadow:       map[string]*ShadowTally{},
+		first:        map[string]string{},
+		declared:     map[string]bool{},
 	}
 	for _, s := range specs {
 		e.per[s.ID] = 0
@@ -373,7 +441,11 @@ func (e *Evaluator) Observe(snap properties.Snapshot, now time.Time) []Violation
 	e.tally.EngineAsyncPromotedConns = max(e.tally.EngineAsyncPromotedConns, snap.EngineAsyncPromotedConns)
 	e.tally.EngineRequestsTotal = max(e.tally.EngineRequestsTotal, snap.EngineRequestsTotal)
 	e.tally.PeakStandbyActiveConns = max(e.tally.PeakStandbyActiveConns, snap.EngineStandbyActiveConns)
+	e.tally.EngineErrorCount = max(e.tally.EngineErrorCount, snap.EngineErrorCount)
+	e.tally.EngineStandbyErrorCount = max(e.tally.EngineStandbyErrorCount, snap.EngineStandbyErrorCount)
 	e.recordZeroWitnesses(snap)
+	e.recordErrorClasses(snap)
+	e.recordEngineCounters(snap)
 	if snap.EngineRequestsTotal > 0 {
 		bytes := snap.EngineBytesRead + snap.EngineBytesWritten
 		if !e.haveBase {
@@ -393,30 +465,70 @@ func (e *Evaluator) Observe(snap properties.Snapshot, now time.Time) []Violation
 
 	var out []Violation
 	for _, s := range e.specs {
-		ok, msg := s.Predicate(&snap, e.ctx)
-		if properties.IsSkip(ok, msg) {
-			e.tally.Skips++
-			continue
+		v, declared := e.evalSpec(s, &snap)
+		if declared {
+			out = append(out, v)
 		}
-		e.tally.Evaluations++
-		e.judged[s.ID]++
-		if ok {
-			e.streak[s.ID] = 0
-			continue
+		if s.Shadow != nil {
+			e.observeShadow(s, &snap, declared)
 		}
-		e.streak[s.ID]++
-		if e.streak[s.ID] < s.Persist {
-			continue
-		}
-		e.tally.Violations++
-		first := e.per[s.ID] == 0
-		e.per[s.ID]++
-		if first {
-			e.first[s.ID] = msg
-		}
-		out = append(out, Violation{ID: s.ID, Message: msg, Snapshot: snap, First: first})
 	}
 	return out
+}
+
+// evalSpec runs one predicate over the current context and reports the
+// violation it declares on this sample, if any.
+func (e *Evaluator) evalSpec(s properties.Spec, snap *properties.Snapshot) (Violation, bool) {
+	ok, msg := s.Predicate(snap, e.ctx)
+	if properties.IsSkip(ok, msg) {
+		e.tally.Skips++
+		return Violation{}, false
+	}
+	e.tally.Evaluations++
+	e.judged[s.ID]++
+	if ok {
+		e.streak[s.ID] = 0
+		return Violation{}, false
+	}
+	e.streak[s.ID]++
+	if e.streak[s.ID] < s.Persist {
+		return Violation{}, false
+	}
+	e.tally.Violations++
+	first := e.per[s.ID] == 0
+	e.per[s.ID]++
+	if first {
+		e.first[s.ID] = msg
+	}
+	return Violation{ID: s.ID, Message: msg, Snapshot: *snap, First: first}, true
+}
+
+// observeShadow runs the informational twin of s through its own Persist
+// streak. declared says whether s itself declared a violation on this
+// sample; a sample on which the shadow declares one and s does not is an
+// absolved evaluation. Nothing here reaches the gate.
+func (e *Evaluator) observeShadow(s properties.Spec, snap *properties.Snapshot, declared bool) {
+	ok, msg := s.Shadow.Predicate(snap, e.ctx)
+	if properties.IsSkip(ok, msg) {
+		return
+	}
+	if ok {
+		e.shadowStreak[s.ID] = 0
+		return
+	}
+	e.shadowStreak[s.ID]++
+	if e.shadowStreak[s.ID] < s.Persist {
+		return
+	}
+	t := e.shadow[s.ID]
+	if t == nil {
+		t = &ShadowTally{Label: s.Shadow.Label, FirstMessage: msg}
+		e.shadow[s.ID] = t
+	}
+	t.Violations++
+	if !declared {
+		t.AbsolvedEvaluations++
+	}
 }
 
 // Context returns a copy of the current [properties.Context] (History
@@ -457,6 +569,165 @@ func (e *Evaluator) recordZeroWitnesses(snap properties.Snapshot) {
 	}
 }
 
+// recordErrorClasses keeps the highest value each celeris#646 cause bucket
+// reached. Same shape and same reasoning as recordZeroWitnesses -- the
+// counters are cumulative, so the peak is the cell total, and max() rather
+// than assignment so a failed poll's zero snapshot cannot retract a reading.
+//
+// What it is NOT is a judgement. Every bucket here counts something a
+// correct engine does under load, so nothing reads these to fail a cell;
+// they exist so the next nightly can say WHICH branch produced an adaptive
+// cell's 421 errors instead of only that neither sub-engine alone accounts
+// for them (celeris#645).
+func (e *Evaluator) recordErrorClasses(snap properties.Snapshot) {
+	if e.tally.EngineErrorClasses == nil {
+		// Seed every declared bucket at zero, so the artifact records the
+		// full set the cell was measured against rather than only the
+		// ones that moved -- an absent key would otherwise be ambiguous
+		// between "clean" and "this build has no such bucket".
+		e.tally.EngineErrorClasses = make(map[string]int64, len(report.ErrorClasses))
+		for k := range report.ErrorClasses {
+			e.tally.EngineErrorClasses[k] = 0
+		}
+	}
+	for k, v := range map[string]int64{
+		"engine_error_accept_fd_limit":   snap.EngineErrorAcceptFDLimit,
+		"engine_error_accept_cancelled":  snap.EngineErrorAcceptCancelled,
+		"engine_error_accept_other":      snap.EngineErrorAcceptOther,
+		"engine_error_conn_table_cap":    snap.EngineErrorConnTableCap,
+		"engine_error_conn_register":     snap.EngineErrorConnRegister,
+		"engine_error_listener_recreate": snap.EngineErrorListenerRecreate,
+		"engine_error_transplant_adopt":  snap.EngineErrorTransplantAdopt,
+		"engine_error_send_peer_gone":    snap.EngineErrorSendPeerGone,
+		"engine_error_send":              snap.EngineErrorSend,
+		"engine_error_request_body":      snap.EngineErrorRequestBody,
+		"engine_error_handler":           snap.EngineErrorHandler,
+	} {
+		if v > e.tally.EngineErrorClasses[k] {
+			e.tally.EngineErrorClasses[k] = v
+		}
+	}
+}
+
+// recordEngineCounters reduces, for every report.EngineCounters entry, the
+// readings of the samples whose document carried the engine block, by the
+// Kind the entry declares (reduceEngineCounter).
+//
+// Never a sum. Every counter here is cumulative, an engine-side running
+// maximum, a gauge, a peak gauge or static, so one reading already IS the
+// cell's value: summing samples multiplies it by the sample count, and
+// summing a *_max_nanos manufactures an episode nothing observed. A running
+// maximum keeps its highest reading, the one rule report.CounterRunningMax
+// allows, and so does a peak gauge (report.CounterPeakGauge); every other
+// kind keeps its last. For the cumulative counters and the running maxima the
+// two agree while nothing resets mid-cell (celeris's adaptive engine builds
+// each sub-engine at most once and never replaces it), and max is what keeps
+// a running maximum right if that ever stops being true. For the gauges,
+// last is the reading that keeps a persistent drift visible in either
+// direction, where a peak would hide the negative one. The peak gauges,
+// which cannot go negative, keep the peak for the opposite reason. For
+// celeris#687's residual gauges the question is whether any switch left
+// residue standing, and only a zero peak answers it for every switch the cell
+// made. For celeris#812's held send-buffer gauges it is whether a hold stood
+// at all, and the most heap the holds kept alive.
+//
+// A sample whose document carried no engine block (EngineName empty) is
+// skipped rather than recorded, since every engine key in it was absent and
+// an absent key parses as zero -- exactly the reading max() exists to stop
+// retracting a total. The map is created at the first sample that does carry
+// one, so an absent map means never measured and a present zero means
+// measured zero.
+func (e *Evaluator) recordEngineCounters(snap properties.Snapshot) {
+	if snap.EngineName == "" {
+		return
+	}
+	if e.tally.EngineCounters == nil {
+		e.tally.EngineCounters = make(map[string]int64, len(report.EngineCounters))
+	}
+	for k, v := range map[string]int64{
+		"engine_transplant_handoff_refused":       snap.EngineTransplantHandoffRefused,
+		"engine_transplant_drain_stopped":         snap.EngineTransplantDrainStopped,
+		"engine_transplant_stranded":              snap.EngineTransplantStranded,
+		"engine_transplant_adopt_refused":         snap.EngineTransplantAdoptRefused,
+		"engine_recv_resume_while_cancel_pending": snap.EngineRecvResumeWhileCancelPending,
+		"engine_recv_resume_while_recv_in_flight": snap.EngineRecvResumeWhileRecvInFlight,
+		"engine_recv_arm_declined":                snap.EngineRecvArmDeclined,
+		"engine_recv_stall_nanos":                 snap.EngineRecvStallNanos,
+		"engine_recv_stall_max_nanos":             snap.EngineRecvStallMaxNanos,
+		"engine_recv_linked_arms":                 snap.EngineRecvLinkedArms,
+		"engine_recv_linked_blocked_nanos":        snap.EngineRecvLinkedBlockedNanos,
+		"engine_recv_linked_blocked_max_nanos":    snap.EngineRecvLinkedBlockedMaxNanos,
+		"engine_detached_conns":                   snap.EngineDetachedConns,
+		"engine_detach_window_closes":             snap.EngineDetachWindowCloses,
+		"engine_zc_sends_submitted":               snap.EngineZCSendsSubmitted,
+		"engine_zc_notifs":                        snap.EngineZCNotifs,
+		"engine_inline_bytes":                     snap.EngineInlineBytes,
+		"engine_ring_bytes":                       snap.EngineRingBytes,
+		"engine_async_routes":                     snap.EngineAsyncRoutes,
+		"engine_standby_close_count":              snap.EngineStandbyCloseCount,
+		"engine_workers":                          snap.EngineWorkers,
+		"engine_bytes_read":                       snap.EngineBytesRead,
+		"engine_bytes_written":                    snap.EngineBytesWritten,
+		// The celeris#657 hand-off counters celeris 9f4d89b added.
+		"engine_stale_recv_data_closed":        snap.EngineStaleRecvDataClosed,
+		"engine_stale_recv_data_transplanted":  snap.EngineStaleRecvDataTransplanted,
+		"engine_stale_recv_data_unattributed":  snap.EngineStaleRecvDataUnattributed,
+		"engine_transplant_handoff_in_flight":  snap.EngineTransplantHandoffInFlight,
+		"engine_transplant_held":               snap.EngineTransplantHeld,
+		"engine_transplant_reaps":              snap.EngineTransplantReaps,
+		"engine_transplant_reap_misses":        snap.EngineTransplantReapMisses,
+		"engine_transplant_hold_rescued":       snap.EngineTransplantHoldRescued,
+		"engine_transplant_double_claim":       snap.EngineTransplantDoubleClaim,
+		"engine_transplant_claim_deferred":     snap.EngineTransplantClaimDeferred,
+		"engine_transplant_reap_failed":        snap.EngineTransplantReapFailed,
+		"engine_transplant_reap_unsupported":   snap.EngineTransplantReapUnsupported,
+		"engine_transplant_sweep_passes":       snap.EngineTransplantSweepPasses,
+		"engine_transplant_residual_detached":  snap.EngineTransplantResidualDetached,
+		"engine_transplant_residual_h2":        snap.EngineTransplantResidualH2,
+		"engine_transplant_residual_pinned":    snap.EngineTransplantResidualPinned,
+		"engine_transplant_residual_unstarted": snap.EngineTransplantResidualUnstarted,
+		"engine_transplant_residual_busy":      snap.EngineTransplantResidualBusy,
+		// The celeris#685 close-path counters celeris 3e7abba added.
+		"engine_close_fd_deferred": snap.EngineCloseFDDeferred,
+		"engine_close_fd_forced":   snap.EngineCloseFDForced,
+		// The celeris#812 held SEND_ZC send buffers celeris e2508c7 added.
+		"engine_close_zc_notif_held":       snap.EngineCloseZCNotifHeld,
+		"engine_close_zc_notif_held_now":   snap.EngineCloseZCNotifHeldNow,
+		"engine_close_zc_notif_held_bytes": snap.EngineCloseZCNotifHeldBytes,
+		"engine_close_zc_notif_forced":     snap.EngineCloseZCNotifForced,
+		"engine_shutdown_zc_buf_retained":  snap.EngineShutdownZCBufRetained,
+	} {
+		held, seen := e.tally.EngineCounters[k]
+		e.tally.EngineCounters[k] = reduceEngineCounter(report.EngineCounters[k].Kind, held, seen, v)
+	}
+}
+
+// reduceEngineCounter folds one engine reading into the value the tally holds
+// for a counter of the given kind; the first reading is taken as it is.
+// TestEachEngineCounterIsReducedByItsDeclaredKind holds every case to the rule
+// its kind declares, over readings where sum, max, first and last all differ.
+func reduceEngineCounter(kind report.EngineCounterKind, held int64, seen bool, reading int64) int64 {
+	if !seen {
+		return reading
+	}
+	switch kind {
+	case report.CounterRunningMax:
+		return max(held, reading)
+	case report.CounterCumulative:
+		return reading
+	case report.CounterGauge:
+		return reading
+	case report.CounterStatic:
+		return reading
+	case report.CounterPeakGauge:
+		return max(held, reading)
+	default:
+		// Unreachable for a recorded counter: every one is declared with one
+		// of the five kinds (TestEachEngineCounterIsDeclaredAndReadsItsOwnKey).
+		return reading
+	}
+}
+
 func (e *Evaluator) Context() properties.Context { return e.ctx }
 
 // Tally returns the current summary.
@@ -494,6 +765,14 @@ func (e *Evaluator) Tally() Tally {
 			}
 			t.FailureSummaries[s.ID] = e.first[s.ID]
 		}
+	}
+	for id, sh := range e.shadow {
+		if t.Informational == nil {
+			t.Informational = map[string]ShadowTally{}
+		}
+		c := *sh
+		c.Absolved = e.per[id] == 0
+		t.Informational[id] = c
 	}
 	sort.Strings(t.Predicates)
 	sort.Strings(t.NotInstrumented)

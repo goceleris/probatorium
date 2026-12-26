@@ -1,0 +1,18 @@
+k-mc-text-std norace TestKMC HM_DRIVER=k-mc HM_MODE=std HM_PROTO=text HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,incr,multiget-big HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-mc-text-epoll norace TestKMC HM_DRIVER=k-mc HM_MODE=epoll HM_PROTO=text HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,incr,multiget-big HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-mc-text-adaptive norace TestKMC HM_DRIVER=k-mc HM_MODE=adaptive HM_PROTO=text HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,incr,multiget-big HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-mc-binary-bare norace TestKMC HM_DRIVER=k-mc HM_MODE=bare HM_PROTO=binary HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,multiget-big HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-mc-binary-unstarted norace TestKMC HM_DRIVER=k-mc HM_MODE=unstarted HM_PROTO=binary HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,multiget-big HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-mc-binary-std norace TestKMC HM_DRIVER=k-mc HM_MODE=std HM_PROTO=binary HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,multiget-big HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-mc-binary-epoll norace TestKMC HM_DRIVER=k-mc HM_MODE=epoll HM_PROTO=binary HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,multiget-big HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-mc-binary-adaptive norace TestKMC HM_DRIVER=k-mc HM_MODE=adaptive HM_PROTO=binary HM_ADDR=hm-mc2:11211 HM_KIND=get,set,delete,multiget,multiget-big HM_ITERS=300 HM_CALLS=1 HM_SECS=1
+k-pgstream-native-bare norace TestKPGStream HM_DRIVER=k-pgstream HM_MODE=bare HM_API=native HM_ADDR=hm-pg:5432 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-pgstream-native-unstarted norace TestKPGStream HM_DRIVER=k-pgstream HM_MODE=unstarted HM_API=native HM_ADDR=hm-pg:5432 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-pgstream-native-epoll norace TestKPGStream HM_DRIVER=k-pgstream HM_MODE=epoll HM_API=native HM_ADDR=hm-pg:5432 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-pgstream-sql-bare norace TestKPGStream HM_DRIVER=k-pgstream HM_MODE=bare HM_API=sql HM_ADDR=hm-pg:5432 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-pgstream-sqlreg-bare norace TestKPGStream HM_DRIVER=k-pgstream HM_MODE=bare HM_API=sqlreg HM_ADDR=hm-pg:5432 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-term-native-bare norace TestKPGTerm HM_DRIVER=k-pgterm HM_MODE=bare HM_API=native HM_ADDR=hm-pg:5432 HM_ITERS=400 HM_CALLS=1 HM_SECS=1
+k-term-native-unstarted norace TestKPGTerm HM_DRIVER=k-pgterm HM_MODE=unstarted HM_API=native HM_ADDR=hm-pg:5432 HM_ITERS=125 HM_CALLS=1 HM_SECS=1
+k-term-native-epoll norace TestKPGTerm HM_DRIVER=k-pgterm HM_MODE=epoll HM_API=native HM_ADDR=hm-pg:5432 HM_ITERS=400 HM_CALLS=1 HM_SECS=1
+k-term-sql-bare norace TestKPGTerm HM_DRIVER=k-pgterm HM_MODE=bare HM_API=sql HM_ADDR=hm-pg:5432 HM_ITERS=400 HM_CALLS=1 HM_SECS=1
+k-term-sqlreg-bare norace TestKPGTerm HM_DRIVER=k-pgterm HM_MODE=bare HM_API=sqlreg HM_ADDR=hm-pg:5432 HM_ITERS=400 HM_CALLS=1 HM_SECS=1

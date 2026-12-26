@@ -1,0 +1,2 @@
+pg-native-bare-pb-norace norace TestHarshPG HM_DRIVER=pg HM_MODE=bare HM_API=native HM_ADDR=postgres://postgres@hm-pg:5432/postgres?sslmode=disable HM_KIND=rows-stream:1,hang:2 HM_CANARY=1 HM_CALLS=100000000 HM_SECS=86
+pg-native-unstarted-pc-race race TestHarshPG HM_DRIVER=pg HM_MODE=unstarted HM_API=native HM_ADDR=postgres://postgres@hm-pg:5432/postgres?sslmode=disable HM_KIND=copyfrom:1 HM_CANARY=1 HM_CALLS=100000000 HM_SECS=147

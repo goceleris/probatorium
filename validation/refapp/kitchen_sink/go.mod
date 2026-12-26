@@ -1,15 +1,15 @@
 module github.com/goceleris/probatorium/validation/refapp/kitchen_sink
 
-go 1.27.0
+go 1.27.3
 
 require (
-	golang.org/x/net v0.59.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
-	golang.org/x/text v0.42.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 )
 
 require (
-	github.com/goceleris/celeris v1.5.12-0.20260915093907-9aa258cf1362
+	github.com/goceleris/celeris v1.5.12-0.20261021042539-713b40dfdd0d
 	github.com/goceleris/probatorium/validation/refapp/internal/debugvars v0.0.0
 )
 

@@ -22,6 +22,53 @@ const seriesFlushEvery = 30
 // engine's own error counter (a step in it at the second of a walker's
 // slow-read record is the deaf-listener signature, celeris#588). See
 // seriesWriter for why that distinction is the whole point.
+//
+// celeris#646 split that error counter into eleven cause buckets, and only
+// SIX of the twelve new counters are here. The rest are end-of-cell totals on
+// Tier1Summary.EngineErrorClasses and nothing else. A bucket earns a column
+// when the question asked of it is "when" and the artifact carries something
+// timestamped to join that against -- the promotion instant, the transplant
+// hand-off, a walker's slow-read fire, or the per-second denominators a rate
+// needs. report.ErrorClasses records the call for each of the eleven, one
+// bucket at a time, and TestTheSeriesCarriesExactlyTheBucketsDeclaredForIt
+// fails if the two ever disagree.
+//
+// probatorium#391 (schema 5.15) applied the same bar to the rest of
+// engine.EngineMetrics and admitted TEN of its twenty keys: the four
+// celeris#647 hand-off outcomes, the five recv-stall and linked-recv duration
+// columns celeris#607 turned on, and engine_detached_conns, the only gauge.
+// report.EngineCounters records the call for each, and
+// TestTheSeriesCarriesExactlyTheEngineCountersDeclaredForIt enforces it.
+// TestEveryPublishedEngineKeyHasAColumnOrADeclaration fails on a published key
+// that has neither a column nor a declaration saying it is tally-only.
+//
+// Schema 5.16 applied it to the eighteen celeris#657 counters celeris 9f4d89b
+// added and admitted TWELVE: the three loss witnesses W1 and W2
+// (engine_stale_recv_data_transplanted, _unattributed and
+// engine_transplant_handoff_in_flight), the three celeris#681 counters
+// documented must-stay-zero, the sweep's pass count, and the five residual
+// gauges, whose question is their level at each switch verdict -- a row joined
+// to adaptive_switches. The other six are totals: five rates of the hand-off mechanism and
+// engine_stale_recv_data_closed, which counts close races.
+//
+// Schema 5.18 applied it to the two celeris#685 close-path counters celeris
+// 3e7abba added and admitted ONE: engine_close_fd_forced, documented
+// must-stay-zero, whose question is which close burst left an op owed -- a
+// row joined to engine_close_count and adaptive_switches. The rate
+// engine_close_fd_deferred is a total, read against engine_close_count.
+//
+// Schema 5.19 applied it to the five celeris#812 held-send-buffer counters
+// celeris e2508c7 added and admitted THREE: the two gauges
+// engine_close_zc_notif_held_now and _held_bytes, whose question is whether a
+// hold stood and how much heap it kept -- rows joined to heap_inuse, rss and
+// engine_close_count -- and engine_close_zc_notif_forced, documented
+// must-stay-zero, whose question is which close burst left a SEND_ZC owed. The
+// rate engine_close_zc_notif_held and engine_shutdown_zc_buf_retained, which
+// moves only at a worker's shutdown, are totals.
+//
+// New columns are APPENDED, never inserted: the header names every column and
+// a reader should key off it, but an appended column cannot invalidate a
+// column index somebody already wrote down against a shipped artifact.
 var seriesColumns = []string{
 	"ts", "goroutines", "heap_inuse", "heap_alloc", "heap_objects",
 	"heap_idle", "heap_released", "stack_inuse", "rss",
@@ -41,6 +88,38 @@ var seriesColumns = []string{
 	"engine_recv_cqe_unaccounted",
 	"engine_recv_sq_full",
 	"engine_recv_stall_episodes",
+	"engine_error_accept_fd_limit",
+	"engine_error_accept_cancelled",
+	"engine_error_accept_other",
+	"engine_error_conn_table_cap",
+	"engine_error_send_peer_gone",
+	"engine_standby_error_count",
+	"engine_transplant_handoff_refused",
+	"engine_transplant_drain_stopped",
+	"engine_transplant_stranded",
+	"engine_transplant_adopt_refused",
+	"engine_recv_stall_nanos",
+	"engine_recv_stall_max_nanos",
+	"engine_recv_linked_arms",
+	"engine_recv_linked_blocked_nanos",
+	"engine_recv_linked_blocked_max_nanos",
+	"engine_detached_conns",
+	"engine_stale_recv_data_transplanted",
+	"engine_stale_recv_data_unattributed",
+	"engine_transplant_handoff_in_flight",
+	"engine_transplant_hold_rescued",
+	"engine_transplant_double_claim",
+	"engine_transplant_reap_failed",
+	"engine_transplant_sweep_passes",
+	"engine_transplant_residual_detached",
+	"engine_transplant_residual_h2",
+	"engine_transplant_residual_pinned",
+	"engine_transplant_residual_unstarted",
+	"engine_transplant_residual_busy",
+	"engine_close_fd_forced",
+	"engine_close_zc_notif_held_now",
+	"engine_close_zc_notif_held_bytes",
+	"engine_close_zc_notif_forced",
 }
 
 // seriesWriter appends one row per property-loop sample to a CSV in the cell
@@ -119,6 +198,38 @@ func (s *seriesWriter) Record(snap properties.Snapshot) {
 		snap.EngineRecvCQEUnaccounted,
 		snap.EngineRecvSQFull,
 		snap.EngineRecvStallEpisodes,
+		snap.EngineErrorAcceptFDLimit,
+		snap.EngineErrorAcceptCancelled,
+		snap.EngineErrorAcceptOther,
+		snap.EngineErrorConnTableCap,
+		snap.EngineErrorSendPeerGone,
+		snap.EngineStandbyErrorCount,
+		snap.EngineTransplantHandoffRefused,
+		snap.EngineTransplantDrainStopped,
+		snap.EngineTransplantStranded,
+		snap.EngineTransplantAdoptRefused,
+		snap.EngineRecvStallNanos,
+		snap.EngineRecvStallMaxNanos,
+		snap.EngineRecvLinkedArms,
+		snap.EngineRecvLinkedBlockedNanos,
+		snap.EngineRecvLinkedBlockedMaxNanos,
+		snap.EngineDetachedConns,
+		snap.EngineStaleRecvDataTransplanted,
+		snap.EngineStaleRecvDataUnattributed,
+		snap.EngineTransplantHandoffInFlight,
+		snap.EngineTransplantHoldRescued,
+		snap.EngineTransplantDoubleClaim,
+		snap.EngineTransplantReapFailed,
+		snap.EngineTransplantSweepPasses,
+		snap.EngineTransplantResidualDetached,
+		snap.EngineTransplantResidualH2,
+		snap.EngineTransplantResidualPinned,
+		snap.EngineTransplantResidualUnstarted,
+		snap.EngineTransplantResidualBusy,
+		snap.EngineCloseFDForced,
+		snap.EngineCloseZCNotifHeldNow,
+		snap.EngineCloseZCNotifHeldBytes,
+		snap.EngineCloseZCNotifForced,
 	}
 	for i, x := range v {
 		s.row[i] = strconv.FormatInt(x, 10)

@@ -1,0 +1,3 @@
+redis-redis-bare-g2-race race TestHarshRedis HM_DRIVER=redis HM_MODE=bare HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=80
+redis-redis-std-g2-race race TestHarshRedis HM_DRIVER=redis HM_MODE=std HM_ADDR=hm-redis:6379 HM_KIND=pubsub:2,pubsub-slow:1 HM_SERVER=redis HM_CALLS=100000000 HM_SECS=80
+rediscluster-epoll-g1-race race TestHarshRedisCluster HM_DRIVER=rediscluster HM_MODE=epoll HM_ADDR=hm-rcl:6379 HM_KIND=single:4,pipeline:2,tx:2 HM_CALLS=100000000 HM_SECS=80

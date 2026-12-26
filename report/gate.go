@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -22,8 +23,42 @@ func (v Violation) String() string {
 	return fmt.Sprintf("%s/%s/%s %s=%d (%s)", v.Refapp, v.Engine, v.Arch, v.Field, v.Value, v.Why)
 }
 
+// WSEchoSlowTolerance is N of the race tier's ws_echo SLOW_CLASS tolerance:
+// at most this many timed-out 64 KiB echo fires per cell may be booked as a
+// non-failing finding, ws_echo_timeout_slow (probatorium#481, celeris#871).
+// Pre-registered at 3: the race tier's adaptive/amd64 cell timed out once per
+// run in 12 of 12 baseline, switch-free and relocated runs, and every run's
+// first timeout ended its cell, so one per run is a right-censored count, not
+// a rate; three leaves room above it, and a fourth is a different regime. The
+// validator (-race-tier) and the gate use this one constant.
+const WSEchoSlowTolerance = 3
+
+// WSEchoSlowKey is the Tier1Summary.WSEcho key of the race tier's recorded
+// SLOW_CLASS ws_echo timeouts.
+const WSEchoSlowKey = "ws_echo_timeout_slow"
+
+// WSEchoSlowOverNKey and WSEchoSlowNoCleanKey count, by the guard's reason,
+// the SLOW_CLASS timeouts the race tier did not tolerate. Both are a subset of
+// ws_echo_timeout (which fails and is the only one gated): attribution that
+// says the failing timeout was latency over the tolerance, not a wedge.
+const (
+	WSEchoSlowOverNKey   = "ws_echo_slow_over_n"
+	WSEchoSlowNoCleanKey = "ws_echo_slow_no_clean_fire"
+)
+
 // GateOptions tunes the absolute gate.
 type GateOptions struct {
+	// ToleratesWSEchoSlow is the race tier's semantics for the ws_echo SLOW
+	// class: the gate fails on liveness defects and records latency, so a
+	// cell's ws_echo_timeout_slow (a timed-out 64 KiB echo fire whose
+	// two-instant capture said SLOW_CLASS) does not fail it, up to
+	// WSEchoSlowTolerance per cell and only in a cell that shows a -race
+	// build. Everything else, ws_echo_timeout (WEDGE_CLASS, INDETERMINATE, a
+	// tripped guard) included, fails as before. Off in every other tier: a
+	// ws_echo_timeout_slow there is a violation, because the key can only be
+	// non-zero in a run the validator took for the race tier. Set by
+	// VALIDATE_GATE_TOLERATE_WS_ECHO_SLOW=1, which the race workflow alone sets.
+	ToleratesWSEchoSlow bool
 	// ExpectedCells > 0 fails the gate when fewer cells are present: a cell
 	// that crashed, was skipped, or never reported is a failure, not a pass.
 	ExpectedCells int
@@ -392,6 +427,37 @@ func causeSuffix(m map[string]int64, key string) string {
 	return " (" + strings.Join(parts, ", ") + ")"
 }
 
+// slowRefusedSuffix says, on the ws_echo_timeout violation, how many of its
+// timeouts were SLOW_CLASS fires the race tier's guard refused to tolerate
+// (ws_echo_slow_over_n, ws_echo_slow_no_clean_fire), so a failure that is
+// latency over the tolerance does not read as a wedge. Empty for any other
+// key and when none were refused, which includes every document written
+// before the counters existed.
+func slowRefusedSuffix(m map[string]int64, key string) string {
+	if key != "ws_echo_timeout" {
+		return ""
+	}
+	over, noClean := m[WSEchoSlowOverNKey], m[WSEchoSlowNoCleanKey]
+	refused := over + noClean
+	if refused == 0 {
+		return ""
+	}
+	total := m[key]
+	var why []string
+	if over > 0 {
+		why = append(why, fmt.Sprintf("%d SLOW_CLASS fire(s): latency over the race tier's tolerance, not a wedge", over))
+	}
+	if noClean > 0 {
+		why = append(why, fmt.Sprintf("%d SLOW_CLASS fire(s) refused because no fire drained cleanly since the first SLOW one", noClean))
+	}
+	counters := fmt.Sprintf("%s=%d, %s=%d", WSEchoSlowOverNKey, over, WSEchoSlowNoCleanKey, noClean)
+	if refused >= total {
+		return fmt.Sprintf(" -- %s (%s)", strings.Join(why, "; "), counters)
+	}
+	return fmt.Sprintf(" -- %d of %d were SLOW_CLASS fires the race tier refused: %s (%s); the others were WEDGE_CLASS, INDETERMINATE or had no capture",
+		refused, total, strings.Join(why, "; "), counters)
+}
+
 // slowFireDetail maps a gated total to the slow-fire ring that carries its
 // per-event records.
 func slowFireDetail(t *Tier1Summary, key string) []SlowFire {
@@ -404,6 +470,13 @@ func slowFireDetail(t *Tier1Summary, key string) []SlowFire {
 	return nil
 }
 
+// IsFailedSlowFire reports whether a slow fire is a failure the gate
+// counts -- an h2c hang (hang-*) or a WS handshake failure
+// (handshake-fail-*) -- rather than a slow success or a decline.
+func IsFailedSlowFire(f SlowFire) bool {
+	return strings.HasPrefix(f.Outcome, "hang-") || strings.HasPrefix(f.Outcome, "handshake-fail-")
+}
+
 // FirstFailedSlowFire renders the first failed record of a slow-fire ring
 // as a message suffix, e.g. " first: 2026-09-06T04:32:31Z read=20000ms
 // outcome=hang-timeout err=\"read tcp ...: i/o timeout\" local=127.0.0.1:41234".
@@ -412,7 +485,7 @@ func slowFireDetail(t *Tier1Summary, key string) []SlowFire {
 // still the total.
 func FirstFailedSlowFire(ring []SlowFire) string {
 	for _, f := range ring {
-		if !strings.HasPrefix(f.Outcome, "hang-") && !strings.HasPrefix(f.Outcome, "handshake-fail-") {
+		if !IsFailedSlowFire(f) {
 			continue
 		}
 		s := fmt.Sprintf(" first: %s read=%dms outcome=%s", f.TS, f.ReadMs, f.Outcome)
@@ -575,7 +648,22 @@ func Gate(cells []ValidationCellResult, soaks map[string]*SoakSummary, opts Gate
 				}
 				if v := m[g.key]; v > 0 {
 					add(c, "tier_1."+g.slice+"."+g.key, v,
-						g.why+causeSuffix(m, g.key)+FirstFailedSlowFire(slowFireDetail(t, g.key)))
+						g.why+causeSuffix(m, g.key)+slowRefusedSuffix(m, g.key)+FirstFailedSlowFire(slowFireDetail(t, g.key)))
+				}
+			}
+			// The race tier's recorded latency (not in gatedTier1Keys: it is
+			// judged here, against the tier it ran in).
+			if v := t.WSEcho[WSEchoSlowKey]; v > 0 {
+				switch {
+				case !opts.ToleratesWSEchoSlow:
+					add(c, "tier_1.ws_echo."+WSEchoSlowKey, v, fmt.Sprintf(
+						"%d timed-out 64 KiB WebSocket echo fire(s) classified SLOW_CLASS, in a tier that does not tolerate them: only the race tier records these (VALIDATE_GATE_TOLERATE_WS_ECHO_SLOW) and every other tier's timing budget is real", v))
+				case !ranPropertyLoop(c) || slices.Contains(c.PropertiesNotInstrumented, "I-RACE"):
+					add(c, "tier_1.ws_echo."+WSEchoSlowKey, v,
+						"SLOW_CLASS ws_echo timeouts are tolerated only in a cell that shows a -race build (I-RACE declared by a property loop that ran); this cell does not")
+				case v > WSEchoSlowTolerance:
+					add(c, "tier_1.ws_echo."+WSEchoSlowKey, v, fmt.Sprintf(
+						"more than %d SLOW_CLASS 64 KiB WebSocket echo timeouts in one cell: the server is not just late now and then", WSEchoSlowTolerance))
 				}
 			}
 		}
@@ -622,7 +710,22 @@ func Gate(cells []ValidationCellResult, soaks map[string]*SoakSummary, opts Gate
 			}
 			add(c, "tier_1.adaptive_switches", 0,
 				fmt.Sprintf("this tier expects every adaptive cell to promote at least once (VALIDATE_GATE_EXPECT_ADAPTIVE_SWITCH) and the engine never left its start engine; the cell validated epoll, not the adaptive path. Offered load, as the property loop measured it: peak %.1f conns/worker, mean %.0f bytes/req -- the controller's own two signals, so a peak below its conns/worker threshold is a sizing bug here and a bytes/req above its large-payload threshold is a deliberate suppression, not a defect",
-					c.Tier1.PeakConnsPerWorker, c.Tier1.MeanBytesPerReq))
+					c.Tier1.PeakConnsPerWorker, c.Tier1.MeanBytesPerReq)+loadShapingSuffix(c.Tier1.LoadShaping))
+		}
+	}
+	// A paced cell is the race tier's (probatorium#481): the pause exists for
+	// the detector's slowdown, and a cell that was paced without one is a
+	// nightly validated at a fraction of its load. Same test as the SLOW
+	// tolerance: I-RACE declared by a property loop that ran.
+	for _, c := range cells {
+		if c.Tier1 == nil || c.Tier1.LoadShaping == nil {
+			continue
+		}
+		switch {
+		case !ranPropertyLoop(c):
+			add(c, "tier_1.load_shaping", c.Tier1.LoadShaping.MarkovMinPeriodUs, loadShapingNoLoopWhy)
+		case slices.Contains(c.PropertiesNotInstrumented, "I-RACE"):
+			add(c, "tier_1.load_shaping", c.Tier1.LoadShaping.MarkovMinPeriodUs, loadShapingNoRaceWhy)
 		}
 	}
 	// Must-stay-zero engine witnesses. No option guards these: each counts
@@ -663,7 +766,7 @@ func Gate(cells []ValidationCellResult, soaks map[string]*SoakSummary, opts Gate
 		}
 		if c.Tier1.EngineRequestsTotal*engineRequestCoverageFactor < c.Tier1.RequestsSent {
 			add(c, "tier_1.engine_requests_total", c.Tier1.EngineRequestsTotal,
-				fmt.Sprintf("the engine counted %d requests while the walker sent %d on the other side of the socket, a factor of %.0f. An engine that stops counting its own requests takes Throughput and the adaptive controller's bytes-per-request with it (celeris#626)",
+				fmt.Sprintf("the engine counted %d requests while the walker sent %d on the other side of the socket, a factor of %.0f. An engine that stops counting its own requests takes every request rate derived from it (the delta of engine_requests_total between series rows) and the adaptive controller's bytes-per-request with it (celeris#626)",
 					c.Tier1.EngineRequestsTotal, c.Tier1.RequestsSent,
 					float64(c.Tier1.RequestsSent)/float64(c.Tier1.EngineRequestsTotal)))
 		}
@@ -724,4 +827,24 @@ func Gate(cells []ValidationCellResult, soaks map[string]*SoakSummary, opts Gate
 		return a.Field < b.Field
 	})
 	return out
+}
+
+// The two reasons a paced cell fails the race-build rule, kept apart because
+// they have different causes: a property loop that never ran (the refapp died or
+// /debug/vars was unreachable, which the cell fails for anyway) is not a refapp
+// without the detector.
+const (
+	loadShapingNoLoopWhy = "this cell's Markov walkers were paced (load shaping, a race-tier measure for the detector's slowdown) but its property loop did not run, so I-RACE could not be declared and the cell cannot be shown to be a -race build"
+	loadShapingNoRaceWhy = "this cell's Markov walkers were paced (load shaping, a race-tier measure for the detector's slowdown) but the cell does not show a -race build (I-RACE not declared by its property loop): it was validated at a fraction of the load it is gated for"
+)
+
+// loadShapingSuffix is what a missed promotion of a paced cell adds to the
+// ExpectAdaptiveSwitch row: empty for an unpaced cell, so every other row reads
+// exactly as it did.
+func loadShapingSuffix(l *LoadShaping) string {
+	if l == nil {
+		return ""
+	}
+	return fmt.Sprintf(". This cell's load was shaped (load shaping, tier_1.load_shaping): %d of its %d walkers started a request at most once every %s ms while the walker, worker and connection counts were unchanged, so look at that pacing first -- the controller also refuses to promote when a tick's bytes/req is large, and a fleet paced below the echo's bytes gives it that",
+		l.MarkovWalkers, l.Walkers, strconv.FormatFloat(float64(l.MarkovMinPeriodUs)/1000, 'f', -1, 64))
 }

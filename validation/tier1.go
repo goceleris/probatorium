@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/goceleris/probatorium/report"
 	"github.com/goceleris/probatorium/validation/checker"
 	"github.com/goceleris/probatorium/validation/markov"
 	"github.com/goceleris/probatorium/validation/remote"
@@ -112,6 +113,23 @@ type tier1Config struct {
 	// need to be safe for concurrent invocation.
 	TallyCallback func(tier1TallySnapshot)
 
+	// OnWalkerStall, when non-nil, is called (from a timer goroutine) when
+	// an h2c-churn preamble read or a WS-torture handshake read has been in
+	// flight past its stall threshold with no byte back -- kind is "h2c" or
+	// "ws" -- so the orchestrator can take a dossier INSIDE the stall
+	// (celeris#588). See wsStallThreshold / h2cStallThreshold.
+	OnWalkerStall func(kind string)
+
+	// WSEchoDiag, when non-nil, is the two-instant capture a timed-out
+	// ws_echo fire takes before the timeout is counted (ws_echo_diag.go,
+	// probatorium#481). Set in a stall-capture run only.
+	WSEchoDiag *wsEchoDiag
+
+	// MarkovMinPeriod is the least time between the starts of two requests of
+	// one Markov walker; zero is the closed loop every cell has always run. See
+	// Config.MarkovMinPeriod.
+	MarkovMinPeriod time.Duration
+
 	// TallyCallbackInterval is how often TallyCallback fires. Zero
 	// defaults to 2 seconds; only used when TallyCallback is non-nil.
 	TallyCallbackInterval time.Duration
@@ -133,6 +151,14 @@ type tier1Config struct {
 	// scan's race-report count, read by the property loop on every tick
 	// (I-RACE). See propertyLoopConfig.RaceReports.
 	OnRaceReports func(reports func() int64)
+	// OnDossierInputs, when non-nil, receives two LIVE accessors for the
+	// incident dossier (celeris#588): the refapp's debug side-listener
+	// address from its "debug addr=" banner ("" when none), and its
+	// stdout+stderr tail as of the call. The tally tick's copy of the tail
+	// is up to one tick old and a tick waits behind a synchronous capture,
+	// so a dossier taken inside a stall read a tail that predated the
+	// stall's own log line (the #588 control at probatorium 5f6b6e6).
+	OnDossierInputs func(debugAddr func() string, stderrTail func() []string)
 
 	// IdleWindows runs the cell as burst, idle, load, idle instead of one
 	// uninterrupted fleet: idleBurstDuration of load, idleWindowDuration
@@ -253,6 +279,10 @@ type tier1Tally struct {
 	// address: the origin of the walkers' since_ready_ms (celeris#588).
 	readyAt atomic.Int64
 
+	// loadShaping is the pacing the Markov walkers run under, set once before
+	// the fleet starts and nil when they run closed-loop.
+	loadShaping atomic.Pointer[report.LoadShaping]
+
 	// wsEcho is the WebSocket large-echo slice (ws_echo.go, celeris#587):
 	// one off-budget walker, like rfc, gated on the /ws route like ws.
 	wsEcho *wsEchoTally
@@ -299,6 +329,9 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 	}
 	if cfg.OnRaceReports != nil {
 		cfg.OnRaceReports(tally.liveness.raceReports.Load)
+	}
+	if cfg.OnDossierInputs != nil {
+		cfg.OnDossierInputs(tally.liveness.debugAddrLoad, tally.liveness.tailSnapshot)
 	}
 
 	// Start the refapp. Driver.Start is non-blocking; the binary is
@@ -486,9 +519,12 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 	rfcTallyPtr := &rfcTally{}
 	tally.rfc = rfcTallyPtr
 	// Per-fire capture for the h2c / WS walkers (walker_capture.go).
-	armWalkerCapture(runCtx, tally.readyAt.Load(), h2cTallyPtr, wsTallyPtr)
+	armWalkerCapture(runCtx, tally.readyAt.Load(), h2cTallyPtr, wsTallyPtr, cfg.OnWalkerStall)
 	wsEchoTallyPtr := &wsEchoTally{}
 	tally.wsEcho = wsEchoTallyPtr
+	if cfg.WSEchoDiag != nil {
+		wsEchoTallyPtr.diag.Store(cfg.WSEchoDiag)
+	}
 	if cfg.OnResponseCounters != nil {
 		cfg.OnResponseCounters(rfcTallyPtr.counters)
 	}
@@ -558,10 +594,28 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 	if markovCount < 1 {
 		markovCount = 1
 	}
-	// launch starts one full walker fleet against ctx and returns its
-	// WaitGroup. salt is XORed into every seed: 0 is the walk every cell
-	// has always run, idleBurstSeedSalt the prelude's.
-	launch := func(ctx context.Context, salt uint64) *sync.WaitGroup {
+	// A paced fleet says so in its cell document, with the counts it kept.
+	// Nothing is recorded for a closed-loop one, so every other cell's
+	// document is what it was.
+	if cfg.MarkovMinPeriod > 0 {
+		tally.loadShaping.Store(&report.LoadShaping{
+			Reason:            loadShapingReason,
+			Walkers:           cfg.Concurrency,
+			MarkovWalkers:     markovCount,
+			MarkovMinPeriodUs: cfg.MarkovMinPeriod.Microseconds(),
+		})
+	}
+	// launch starts one full walker fleet and returns its WaitGroup. salt
+	// is XORed into every seed: 0 is the walk every cell has always run,
+	// idleBurstSeedSalt the prelude's.
+	//
+	// stop ends the fleet. Every slice but the Markov walkers runs on it,
+	// as all of them always have. The Markov walkers check it BETWEEN
+	// requests and send each request on reqCtx, so the request a walker
+	// has in flight when stop fires is answered instead of abandoned
+	// (runPhase). A caller with nothing to drain passes one context as
+	// both.
+	launch := func(reqCtx, stop context.Context, salt uint64) *sync.WaitGroup {
 		var wg sync.WaitGroup
 		seedBase := cfg.Seed ^ salt
 		for i := 0; i < markovCount; i++ {
@@ -569,7 +623,7 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 			go func(walkerID int) {
 				defer wg.Done()
 				seed := seedBase ^ uint64(walkerID)*0x9e3779b97f4a7c15
-				runMarkovWalker(ctx, httpc, baseURL, cfg.Matrix, seed, tally)
+				runMarkovWalker(reqCtx, stop, httpc, baseURL, cfg.Matrix, seed, cfg.MarkovMinPeriod, tally)
 			}(i)
 		}
 		for i := 0; i < advCount; i++ {
@@ -579,7 +633,7 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 				seed := seedBase ^ uint64(0xdead0000+walkerID)*0x9e3779b97f4a7c15
 				// Adversarial fires slower than Markov so it stays inside
 				// its budget share (~1/5 of the total request volume).
-				runAdversarialWalker(ctx, hostPort, seed, 50*time.Millisecond, advTally)
+				runAdversarialWalker(stop, hostPort, seed, 50*time.Millisecond, advTally)
 			}(i)
 		}
 		for i := 0; i < h2cCount; i++ {
@@ -593,7 +647,7 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 				// rate below the engine's own listener turnover so we're
 				// racing the engine's state machine, not just creating
 				// backlog.
-				runH2CChurnWalker(ctx, hostPort, seed, 100*time.Millisecond, h2cTallyPtr)
+				runH2CChurnWalker(stop, hostPort, seed, 100*time.Millisecond, h2cTallyPtr)
 			}(i)
 		}
 		for i := 0; i < wsCount; i++ {
@@ -605,7 +659,7 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 				// upgrade + read 101 + send torture frame + classify. At
 				// 150ms tick and 2s per-fire timeout the worst-case rate
 				// is ~6 fires/sec per walker.
-				runWSTortureWalker(ctx, hostPort, wsTorturePath, seed, 150*time.Millisecond, wsTallyPtr)
+				runWSTortureWalker(stop, hostPort, wsTorturePath, seed, 150*time.Millisecond, wsTallyPtr)
 			}(i)
 		}
 		for i := 0; i < sseCount; i++ {
@@ -618,7 +672,7 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 				// stream-kill per few hundred ms. The point is to keep
 				// fresh disconnect events flowing to the I-CONN-2 oracle,
 				// not to maximise throughput.
-				runSSEKillWalker(ctx, hostPort, sseKillPath, seed, 200*time.Millisecond, sseTallyPtr)
+				runSSEKillWalker(stop, hostPort, sseKillPath, seed, 200*time.Millisecond, sseTallyPtr)
 			}(i)
 		}
 		// Response-conformance slice (I-RFC-1, I-RFC-2). ONE connection at
@@ -640,7 +694,7 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 			go func() {
 				defer wg.Done()
 				seed := seedBase ^ 0x8fc0_1e50_0000_0001
-				runRFCConformanceWalker(ctx, hostPort, "/", seed, rfcConformanceInterval, rfcTallyPtr)
+				runRFCConformanceWalker(stop, hostPort, "/", seed, rfcConformanceInterval, rfcTallyPtr)
 			}()
 		}
 		// WebSocket large-echo slice (celeris#587). ONE walker, off-budget
@@ -657,10 +711,34 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 			go func() {
 				defer wg.Done()
 				seed := seedBase ^ 0xec40_0000_0000_0001
-				runWSLargeEchoWalker(ctx, hostPort, wsTorturePath, seed, wsEchoInterval, wsEchoTallyPtr)
+				runWSLargeEchoWalker(stop, hostPort, wsTorturePath, seed, wsEchoInterval, wsEchoTallyPtr)
 			}()
 		}
 		return &wg
+	}
+	// runPhase runs one fleet until stop is done, then ends it gracefully:
+	// no Markov walker starts another request, and the requests already in
+	// flight get up to cfg.RequestTimeout to be answered before their
+	// context is cancelled (drainFleet). That is about the most any of them
+	// has left before its own client timeout ends it: a walker that passed
+	// its stop check just before stop fired can still start one request
+	// after drainFleet's timer started, and the cancel can then come up to
+	// that scheduling delay before the request's own timeout would have.
+	//
+	// The phase used to end by cancelling the requests themselves, and on
+	// the observability refapp that broke I-PANIC (probatorium#465).
+	// celeris's recovery middleware counts a designed /api/error panic
+	// into panic_count before it looks at the request's context, while the
+	// walker counts requests_panic_expected only when the 500 arrives, so
+	// every walker inside /api/error at the burst cut or the load cut left
+	// the excess at +1 for the rest of the cell, and the idle windows that
+	// followed judged it (soak 36433207097: 3 arm64 cells).
+	runPhase := func(stop context.Context, salt uint64) {
+		reqCtx, cancelReq := context.WithCancel(runCtx)
+		defer cancelReq()
+		wg := launch(reqCtx, stop, salt)
+		<-stop.Done()
+		drainFleet(wg, cfg.RequestTimeout, cancelReq)
 	}
 
 	// Optional periodic tally-callback + snapshot-to-disk for reactive
@@ -713,26 +791,29 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 	}
 	idleWindow.set(0) // the cell starts under load, window or no window
 	if cfg.IdleWindows {
-		burstCtx, cancelBurst := context.WithTimeout(runCtx, idleBurstDuration)
-		launch(burstCtx, idleBurstSeedSalt).Wait()
+		burstStop, cancelBurst := context.WithTimeout(runCtx, idleBurstDuration)
+		runPhase(burstStop, idleBurstSeedSalt)
 		cancelBurst()
 		holdIdle(runCtx, idleWindow, 1, idleWindowDuration)
 		// The main fleet stops idleTailDuration before the cell's deadline
 		// so the second window fits; with no deadline it runs to cancel.
-		var loadCtx context.Context
+		var loadStop context.Context
 		var cancelLoad context.CancelFunc
 		if deadline, ok := ctx.Deadline(); ok {
-			loadCtx, cancelLoad = context.WithDeadline(runCtx, deadline.Add(-idleTailDuration))
+			loadStop, cancelLoad = context.WithDeadline(runCtx, deadline.Add(-idleTailDuration))
 		} else {
-			loadCtx, cancelLoad = context.WithCancel(runCtx)
+			loadStop, cancelLoad = context.WithCancel(runCtx)
 		}
 		if runCtx.Err() == nil {
-			launch(loadCtx, 0).Wait()
+			runPhase(loadStop, 0)
 		}
 		cancelLoad()
 		holdIdle(runCtx, idleWindow, 2, 0)
 	} else {
-		launch(runCtx, 0).Wait()
+		// One fleet to the end of the cell. The refapp (probatorium#455)
+		// and the property loop end with it, so no sample judges what this
+		// cut leaves behind and there is no phase end to drain.
+		launch(runCtx, runCtx, 0).Wait()
 	}
 	// Every path above ends with runCtx done, so the periodic writer is
 	// on its way out; wait for it so nothing of this tier writes after
@@ -742,13 +823,39 @@ func driveTier1(ctx context.Context, cfg tier1Config) (tier1TallySnapshot, error
 	snap := tally.snapshot()
 	// If the refapp crashed OR hung, the periodic ticker stopped at cancelRun
 	// and may not have ticked between the event and here. Fire the callback
-	// once more, synchronously, so the I-LIVENESS / I-HANG incident is
-	// guaranteed to reach the orchestrator (fire() is deduped, so a double tick
-	// is harmless).
+	// once more, synchronously, so the I-LIVENESS / I-HANG incident reaches
+	// the orchestrator: the property tier's callback delivers the record-only
+	// incidents still pending and then the terminal one, each waiting for a
+	// full slot (runner.go deliverWaiting, bounded by the run and by
+	// terminalIncidentWait), and then waits for the orchestrator to capture
+	// the terminal one's dossier (awaitTerminalCapture): only after that does
+	// this function return, SIGTERM the refapp and let its side listener go.
+	// Incidents are deduped per counter, so a double tick is harmless.
 	if (snap.Liveness.Crashed || snap.Liveness.Hung) && cfg.TallyCallback != nil {
 		cfg.TallyCallback(snap)
 	}
 	return snap, nil
+}
+
+// drainFleet waits up to bound for the walkers in wg to return on their
+// own, then cancels their requests and waits for the rest. A fleet whose
+// walkers are already past their last request drains in the time that
+// request takes to be answered; bound only matters when one is not.
+func drainFleet(wg *sync.WaitGroup, bound time.Duration, cancelRequests context.CancelFunc) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return
+	case <-timer.C:
+	}
+	cancelRequests()
+	<-done
 }
 
 // writeSnapshotAtomically marshals snap and lands it at path through a
@@ -832,6 +939,11 @@ func holdIdle(ctx context.Context, w *idleWindowPublisher, n int32, d time.Durat
 //     observes cancel even when blocked on a full lineCh
 //   - lineCh is closed when the goroutine exits so a concurrent
 //     reader doesn't deadlock either
+//   - the goroutine keeps reading (and discarding) the output to EOF
+//     after it stops reporting lines, so the driver's unbuffered output
+//     pipe always has a reader: the refapp's later output neither parks
+//     the driver's fan-in goroutines nor stalls the refapp in write(2)
+//     (probatorium#425)
 //
 // refappOutputCapMax bounds the buffered refapp output retained on
 // readiness failure. Big enough to capture a typical Go panic + stack
@@ -849,7 +961,8 @@ func waitForReady(ctx context.Context, proc remote.Process, timeout time.Duratio
 		defer timeoutCancel()
 	}
 
-	scanner := bufio.NewScanner(proc.Stderr())
+	stream := proc.Stderr()
+	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 
 	lineCh := make(chan string, 1)
@@ -858,6 +971,28 @@ func waitForReady(ctx context.Context, proc remote.Process, timeout time.Duratio
 		// Close lineCh on exit so any concurrent reader (none today,
 		// but defensive against future refactors) doesn't deadlock.
 		defer close(lineCh)
+		// Whatever ends the scan -- the ready line was found and readyCtx
+		// ended, a timeout, a line over the scanner's budget, EOF -- keep
+		// reading the process's output to EOF and throw it away. The
+		// driver's output pipe has no buffer: the fan-in goroutines write
+		// into it a line at a time and block until someone reads. Once
+		// this goroutine stopped reading, the next line the refapp wrote
+		// parked a fan-in goroutine (and its 256 KiB buffer, and the
+		// goroutine that closes the pipe) for good, even after the process
+		// was reaped, and a refapp that wrote enough more stalled in
+		// write(2) (probatorium#425). Reading to EOF ends with the process:
+		// the driver closes the pipe once both of its streams are done. If
+		// a descendant keeps them open after the exit, the local driver
+		// force-closes its read ends after pipeOrphanGrace, but only once
+		// something has called Wait (the grace starts at the reap), and the
+		// SSH driver has no grace at all: there it ends when the session
+		// does. Deferred after close(lineCh), so it runs first.
+		defer func() {
+			// The scan is over; do not hold its buffer (up to 1 MiB) for
+			// as long as the refapp lives.
+			scanner = nil
+			_, _ = io.Copy(io.Discard, stream)
+		}()
 		for scanner.Scan() {
 			select {
 			case lineCh <- scanner.Text():
@@ -913,14 +1048,49 @@ func waitForReady(ctx context.Context, proc remote.Process, timeout time.Duratio
 			}
 			captureLine(line)
 		case err := <-errCh:
-			return "", appendCaptured(fmt.Errorf("refapp exited before ready: %w", err))
+			// The scanner goroutine sends a line before it can send the
+			// end of the stream, and lineCh holds one. A refapp that wrote
+			// its ready line and closed its stderr at once leaves both
+			// channels ready here, and select picks one at random: half
+			// of the time that was this case and the ready line was
+			// thrown away as "exited before ready: EOF" (#546). The end
+			// of the stream cannot overtake a line, so take what lineCh
+			// still holds before giving up.
+			for {
+				select {
+				case line, ok := <-lineCh:
+					if !ok {
+						return "", appendCaptured(fmt.Errorf("refapp exited before ready: %w", err))
+					}
+					if strings.HasPrefix(line, "ready addr=") {
+						return strings.TrimSpace(strings.TrimPrefix(line, "ready addr=")), nil
+					}
+					captureLine(line)
+				default:
+					return "", appendCaptured(fmt.Errorf("refapp exited before ready: %w", err))
+				}
+			}
 		}
 	}
 }
 
-// runMarkovWalker walks the Markov chain until ctx is cancelled,
+// runMarkovWalker walks the Markov chain until stop or ctx is done,
 // sending one HTTP request per state visit. The endpoint URL for each
 // state comes from the matrix's data-driven Requests map.
+//
+// stop is checked only BETWEEN requests and the requests run on ctx, so
+// a request in flight when stop fires is still answered and counted;
+// only ctx cuts one short (runPhase in driveTier1, probatorium#465).
+// Pass the same context as both to end the walk with a cut.
+//
+// period is the least time between the STARTS of two requests (Config.MarkovMinPeriod):
+// zero is the closed loop, a positive value is the race tier's adaptive cell's
+// load shape. It is open loop: the next start is period after the last ACTUAL
+// start, so a slow response makes the walker start the next request at once but
+// never earlier than that, and nothing is caught up afterwards (no burst). The
+// first start is offset by a seed-derived share of period, so the fleet does not
+// start in lockstep. The wait ends with stop or ctx, so it never lengthens a
+// phase's drain. A re-login after a 401 is a request start like any other.
 //
 // Each walker gets its own [http.CookieJar] + [http.Client] so the
 // N concurrent walkers exercise N parallel session lifecycles
@@ -937,8 +1107,8 @@ func waitForReady(ctx context.Context, proc remote.Process, timeout time.Duratio
 // realism; refapps WITH login at a non-/login path (auth_session_ratelimit
 // serves /login but some others serve /api/login) had silent
 // path-mismatch bugs.
-func runMarkovWalker(ctx context.Context, parent *http.Client, base string,
-	m *markov.Matrix, seed uint64, tally *tier1Tally,
+func runMarkovWalker(ctx, stop context.Context, parent *http.Client, base string,
+	m *markov.Matrix, seed uint64, period time.Duration, tally *tier1Tally,
 ) {
 	// Per-walker cookie jar. nil error per cookiejar.New's contract
 	// when options is nil.
@@ -1000,9 +1170,12 @@ func runMarkovWalker(ctx context.Context, parent *http.Client, base string,
 
 	chain := markov.New(m, seed)
 	rng := rand.New(rand.NewPCG(seed, ^seed))
-	_ = rng // reserved for adversarial-slice follow-up
+	var pace startPacer
+	if period > 0 {
+		pace = newStartPacer(period, rng, time.Now())
+	}
 	for {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || stop.Err() != nil {
 			return
 		}
 		state := chain.Current()
@@ -1012,14 +1185,18 @@ func runMarkovWalker(ctx context.Context, parent *http.Client, base string,
 		// `request: METHOD path`; states without an entry are silent.
 		// See validation/markov/<refapp>.yaml.
 		if req, ok := m.Requests[state]; ok {
+			if !pace.wait(ctx, stop) {
+				return
+			}
 			// A matrix-declared logout destroys the session on purpose;
 			// the 401 it causes on the next request is expected, so count
-			// it to keep the re-login budget honest.
+			// it to keep the re-login budget honest. Counted once the
+			// request is going out, not while it waits for its start.
 			if m.Logout.Method != "" && req.Method == m.Logout.Method && req.Path == m.Logout.Path {
 				tally.walkerLogouts.Add(1)
 			}
 			status := doMarkovRequest(ctx, hc, req.Method, base+req.Path, req.Expect5xx, req.ExpectPanic, tally)
-			if status == 401 && hasLogin {
+			if status == 401 && hasLogin && stop.Err() == nil {
 				// Session likely expired — re-login and keep walking.
 				// The next request will pick up the fresh cookie.
 				//
@@ -1027,6 +1204,9 @@ func runMarkovWalker(ctx context.Context, parent *http.Client, base string,
 				// deliberate logout, so this climbing with request
 				// count means the server is not honouring the session
 				// at all (probatorium#292).
+				if !pace.wait(ctx, stop) {
+					return
+				}
 				tally.walkerRelogins.Add(1)
 				_ = walkerLogin(ctx, hc, base, m.Login, username, password)
 			}
@@ -1037,6 +1217,54 @@ func runMarkovWalker(ctx context.Context, parent *http.Client, base string,
 			chain.Reset()
 		}
 	}
+}
+
+// loadShapingReason is the sentence tier_1.load_shaping carries.
+const loadShapingReason = "the refapp is a -race build, which costs every request several times the CPU and saturated the adaptive cell's two engine loops (probatorium#481, celeris#871): the walker, worker and connection counts are unchanged and each Markov walker starts a request at most once per period"
+
+// startPacer spaces the starts of one walker's requests (open loop). The zero
+// value paces nothing, so an unshaped walker takes no timer and no select.
+type startPacer struct {
+	period time.Duration
+	next   time.Time
+	timer  *time.Timer // reused across waits; allocated on the first
+}
+
+// newStartPacer books the walker's first start a share of period after now,
+// drawn from the walker's own generator: walkers (each with its own seed) do not
+// start in lockstep, and none waits a whole period. period must be > 0.
+func newStartPacer(period time.Duration, rng *rand.Rand, now time.Time) startPacer {
+	return startPacer{period: period, next: now.Add(time.Duration(rng.Int64N(int64(period))))}
+}
+
+// wait blocks until a request may start, then books the next start period after
+// this one, measured from the moment it actually starts: a late start is not
+// made up for, and a response that is slow (or fast) does not move the booking.
+// It returns false when the request context or the phase ended first, in which
+// case no request may be sent (so the wait never lengthens a phase's drain,
+// runPhase).
+func (p *startPacer) wait(ctx, stop context.Context) bool {
+	if p.period <= 0 {
+		return true
+	}
+	if d := time.Until(p.next); d > 0 {
+		if p.timer == nil {
+			p.timer = time.NewTimer(d)
+		} else {
+			p.timer.Reset(d)
+		}
+		select {
+		case <-p.timer.C:
+		case <-ctx.Done():
+		case <-stop.Done():
+		}
+		p.timer.Stop()
+	}
+	if ctx.Err() != nil || stop.Err() != nil {
+		return false
+	}
+	p.next = time.Now().Add(p.period)
+	return true
 }
 
 // walkerLogin fires the matrix's configured login request with the
@@ -1162,6 +1390,7 @@ func (t *tier1Tally) snapshot() tier1TallySnapshot {
 		RequestsPanicExpected: t.requestsPanicExpected.Load(),
 		InvariantHits:         t.invariantHits.Load(),
 		RequestsCutAtDeadline: t.requestsCutAtDeadline.Load(),
+		LoadShaping:           t.loadShaping.Load(),
 	}
 	if t.adv != nil {
 		s.Adversarial = t.adv.snapshot()
@@ -1222,6 +1451,12 @@ type tier1TallySnapshot struct {
 	// (celeris#588).
 	ReadyAt          string   `json:"ready_at,omitempty"`
 	RefappStderrTail []string `json:"refapp_stderr_tail,omitempty"`
+	// RefappSched is the refapp's CPU view read from /proc at ready
+	// (refapp_sched_record.go), attached by the orchestrator like Properties.
+	RefappSched *report.RefappSched `json:"refapp_sched,omitempty"`
+	// LoadShaping is the pacing the cell's Markov walkers ran under; nil when
+	// they ran closed-loop (every cell but the race tier's adaptive one).
+	LoadShaping *report.LoadShaping `json:"load_shaping,omitempty"`
 	// Properties is the in-process property loop's tally
 	// (validation/propertyloop.go), attached by the orchestrator once
 	// driveTier1 returns -- the loop runs beside the walkers, not inside

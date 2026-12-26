@@ -109,6 +109,16 @@ func main() {
 		log.Fatalf("celeris: unknown -engine %q", *engineName)
 	}
 
+	// gc-option:begin
+	// Opt-in GC target (celeris#756): unset/0 leaves the library, and so the
+	// process, exactly as before; see gcpercent.go. Absent from
+	// servers/celeris_v1511 (v1.5.11 has no Config.GCPercent): the drift guard
+	// in servers/baseline_test.go strips these blocks and checks the fork has none.
+	gcPercent, err := gcPercentFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("celeris: %v", err)
+	}
+	// gc-option:end
 	srv := celeris.New(celeris.Config{
 		Addr:            *bind,
 		Engine:          spec.engineType,
@@ -118,8 +128,12 @@ func main() {
 		WriteTimeout:    30 * time.Second,
 		IdleTimeout:     120 * time.Second,
 		ShutdownTimeout: 10 * time.Second,
+		// gc-option:begin
+		GCPercent: gcPercent,
+		// gc-option:end
 	})
 	registerRoutes(srv)
+	registerStreamWriterRoutes(srv)
 
 	// lifetime bounds background goroutines owned by the chain middleware
 	// (ratelimit's eviction sweeper); cancelled on shutdown so repeat
@@ -135,11 +149,15 @@ func main() {
 	mountChainHandlers(srv, lifetime)
 	streaming := mountStreamingHandlers(srv, lifetime)
 
+	// The observer's /debug/vars, on a side listener (debugvars.go).
+	_, stopDebugVars := startDebugVars(srv)
+
 	go func() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 		<-sig
 		log.Printf("celeris: signal received, shutting down")
+		stopDebugVars()
 		cancelLifetime()
 		streaming.close()
 		clients.close()

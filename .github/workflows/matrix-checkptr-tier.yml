@@ -38,6 +38,19 @@ on:
         required: false
         type: string
         default: 1h
+      stall_capture:
+        description: >-
+          celeris#588 stall capture with no injected fault: every refapp
+          serves /debug/pprof on a side listener, and a walker read that
+          waits past its stall threshold (h2c 3 s, WS 1 s) takes a
+          record-only dossier inside the stall (ss snapshot and a
+          side-listener goroutine dump). Off (default) on routine and
+          scheduled runs; the release soak is dispatched with it on
+          (celeris#588's release criterion). The dossiers are not gated:
+          the gates judge the run as usual.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -50,7 +63,12 @@ jobs:
   setup:
     name: bootstrap cluster runners
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 25, not 15: the bootstrap fetches a 215 MiB actions-runner
+    # tarball per host on a cold cache, and a slow-network day took
+    # 13m05s of a 15-minute budget and cancelled the nightly
+    # (probatorium#387). The cache added there removes the fetch from
+    # every later run; this is the headroom for the first one.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,19 +96,28 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.0"
+          go-version: "1.27.4"
           cache: true
 
       - name: Install mage
         # mage isn't in the root go.mod; install it into GOPATH/bin
-        # ahead of every mage invocation. Cheap (~5s) and avoids
-        # `go run github.com/magefile/mage` which needs mage in
-        # go.mod.
+        # ahead of every mage invocation, at the version the CI tools
+        # module names and its go.sum hashes (.github/tools; Dependabot
+        # bumps it), so a mage release cannot change a tier run
+        # (probatorium#458). `tool` installs every tool that module
+        # lists (mage, actionlint).
         run: |
-          go install github.com/magefile/mage@latest
+          go install -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" tool
+          "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Record the Go version of every binary this run builds
+        shell: bash
+        run: |
+          : > "$RUNNER_TEMP/go-version.record"
+          echo "GO_VERSION_RECORD=$RUNNER_TEMP/go-version.record" >> "$GITHUB_ENV"
 
       - name: Use bootstrap-provisioned ansible
         # runner-setup.yml provisioned an ansible-core venv at
@@ -189,6 +216,9 @@ jobs:
           # driver_redis / driver_memcached cells produce 100% Tier 3
           # errored (refapp exits before ready).
           VALIDATE_DBSERVICES: "1"
+          # celeris#588 stall capture (dispatch input stall_capture); empty
+          # on a scheduled run and on a routine dispatch.
+          PROBATORIUM_STALL_CAPTURE: ${{ inputs.stall_capture && '1' || '' }}
         run: mage Validate
 
       - name: mage ValidateGate (absolute zero-signal gate)
@@ -239,9 +269,17 @@ jobs:
           VALIDATE_DIFF_STRICT: "1"
         run: mage ValidateDiff
 
+      - name: Put the Go version of the measured binaries into the results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p results
+          cp "$GO_VERSION_RECORD" results/go-version.txt || echo "::warning::no Go version record: this leg is re-run"
+          cat results/go-version.txt || true
+
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: matrix-checkptr-results-${{ github.run_id }}
           path: results/

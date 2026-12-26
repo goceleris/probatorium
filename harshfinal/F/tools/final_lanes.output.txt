@@ -1,0 +1,66 @@
+lane files written to lanes
+  laneA: 24 runs
+  laneB: 32 runs
+  laneC: 34 runs
+  laneD: 20 runs
+  laneDS: 24 runs
+  laneK1: 7 runs
+  laneK1R: 3 runs
+  laneK2: 18 runs
+  laneKA: 15 runs
+  laneKAH: 15 runs
+  laneKAR: 4 runs
+  laneKSTM: 6 runs
+  laneMC5M: 4 runs
+  laneSTM: 12 runs
+  laneDR: 12 runs
+  laneCTLKA: 5 runs
+  laneCTLD: 4 runs
+total runs 239 (controls and laneKAH included)
+changed 31 values:
+   ('mc-text-std-norace', 100, 840)
+   ('mc-text-std-race', 170, 720)
+   ('mc-text-unstarted-norace', 100, 180)
+   ('pg-native-unstarted-pb-race', 272, 2220)
+   ('redis-redis-bare-g1-norace', 161, 1320)
+   ('redis-redis-bare-g1-race', 257, 1800)
+   ('redis-redis-bare-g3-norace', 159, 780)
+   ('redis-redis-bare-g3-race', 350, 840)
+   ('redis-redis-std-g1-norace', 203, 840)
+   ('redis-redis-std-g1-race', 215, 1380)
+   ('redis-redis-std-g3-norace', 202, 480)
+   ('redis-redis-std-g3-race', 263, 600)
+   ('redis-redis-unstarted-g1-norace', 127, 1200)
+   ('redis-redis-unstarted-g1-race', 233, 1560)
+   ('redis-redis-unstarted-g3-norace', 279, 1740)
+   ('redis-redis-unstarted-g3-race', 750, 1500)
+   ('redis-valkey-bare-g1-norace', 114, 540)
+   ('redis-valkey-bare-g1-race', 250, 1140)
+   ('redis-valkey-bare-g3-norace', 490, 2520)
+   ('redis-valkey-bare-g3-race', 1200, 2220)
+   ('redis-valkey-std-g1-norace', 185, 540)
+   ('redis-valkey-std-g1-race', 312, 1320)
+   ('redis-valkey-std-g3-norace', 644, 1440)
+   ('redis-valkey-unstarted-g1-norace', 125, 960)
+   ('redis-valkey-unstarted-g1-race', 244, 1200)
+   ('redis-valkey-unstarted-g3-norace', 284, 1440)
+   ('redis-valkey-unstarted-g3-race', 704, 1260)
+   ('k-term-native-bare', 'ITERS 125', 'ITERS 400')
+   ('k-term-native-epoll', 'ITERS 125', 'ITERS 400')
+   ('k-term-sql-bare', 'ITERS 125', 'ITERS 400')
+   ('k-term-sqlreg-bare', 'ITERS 125', 'ITERS 400')
+source hashes (pre-final lane lists):
+   A 1bdd72ea7ddb0971b118cce9ef47e1391e2ed8b896cdbe7e1f499c785a06bed8
+   B f153a84cf635aeb56963ae8a5727cdd07f437edc3218ef74c10049c726cf9b9a
+   C 547e2d0a7ae0c7b1287831aace195a9e17a394e0295abb7d6422e33e86d17f5a
+   D ac2da92ba70a0344881480aab344bbd485d4d2335faac7ec56ec77f8150e62eb
+   DS a09b6a4c0841cb5c21acdf6c64157b149b34518eead575bc1dd7d02887dcc1be
+   K1 1fbb448f09f8b3d161a42df519f19cd61dd4f02415d24d82180c6f2d9a9d04c4
+   K1R 1799fd6bc560d9063fe3adf266a0cf9a9e822e5f939c01884f046eaab5998730
+   K2 0c0ce6c79a5eddad2bf7309eae3e3e1d01038440d376db229decfeca038c2ca8
+   KA d7db45145e88465fdfb7a6effdb46a6e145b2683c436dc28d2c335b6c21f7555
+   KAH 245e930ae2c944fc01952f4a2e0fbbbbe7f1888b0d298977d913a26fdcea5cc5
+   KAR c77d04d52107b820e57f0a14eeddc132ba74a5e562be5460250ed0760f2fca68
+   KSTM c864350ae0be2a846dcfc87dc73ac358fb5e5602f55a03fc531953e95144bd5a
+   MC5M 23f27e9bccb44a8d51c61c85360d5eb925130870f8430b711a6cb0e40649ea45
+   STM 2bb4f51084fffaf754127f7831a618f134663db76f024e12fe7e48579fe9c866

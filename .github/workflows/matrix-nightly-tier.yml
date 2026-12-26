@@ -48,6 +48,53 @@ on:
         required: false
         type: string
         default: 1h
+      refapps:
+        description: >-
+          Comma-separated refapps to run (VALIDATE_MATRIX_REFAPPS). Empty
+          (default) runs every refapp.
+        required: false
+        default: ""
+        type: string
+      engines:
+        description: >-
+          Comma-separated engines to run (VALIDATE_MATRIX_ENGINES). Empty
+          (default) runs the production set.
+        required: false
+        default: ""
+        type: string
+      refapp_fault:
+        description: >-
+          celeris#588 CAPTURE CONTROL (probatorium#351). A
+          PROBATORIUM_REFAPP_FAULT spec, e.g. "/ws:8s@30s,/:40s@60s": the
+          refapps that implement it hold a lock on each path at the given
+          offset after ready. A faulted run fails the absolute gate by
+          design, so this replaces ValidateGate and ValidateDiff with
+          ValidateFaultControl, which passes only if every injected stall
+          was counted, recorded and named from the artifact alone. Empty
+          (default) is the routine nightly.
+        required: false
+        default: ""
+        type: string
+      fault_expect_cells:
+        description: >-
+          With refapp_fault: the number of injected cells the run must
+          contain (refapps implementing the fault x engines x 2 arches).
+        required: false
+        default: "0"
+        type: string
+      stall_capture:
+        description: >-
+          celeris#588 stall capture with no injected fault: every refapp
+          serves /debug/pprof on a side listener, and a walker read that
+          waits past its stall threshold (h2c 3 s, WS 1 s) takes a
+          record-only dossier inside the stall (ss snapshot and a
+          side-listener goroutine dump). Off (default) on routine and
+          scheduled runs; the release soak is dispatched with it on
+          (celeris#588's release criterion). The dossiers are not gated:
+          the gates judge the run as usual.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -60,7 +107,12 @@ jobs:
   setup:
     name: bootstrap cluster runners
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 25, not 15: the bootstrap fetches a 215 MiB actions-runner
+    # tarball per host on a cold cache, and a slow-network day took
+    # 13m05s of a 15-minute budget and cancelled the nightly
+    # (probatorium#387). The cache added there removes the fetch from
+    # every later run; this is the headroom for the first one.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,19 +140,28 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.0"
+          go-version: "1.27.4"
           cache: true
 
       - name: Install mage
         # mage isn't in the root go.mod; install it into GOPATH/bin
-        # ahead of every mage invocation. Cheap (~5s) and avoids
-        # `go run github.com/magefile/mage` which needs mage in
-        # go.mod.
+        # ahead of every mage invocation, at the version the CI tools
+        # module names and its go.sum hashes (.github/tools; Dependabot
+        # bumps it), so a mage release cannot change a tier run
+        # (probatorium#458). `tool` installs every tool that module
+        # lists (mage, actionlint).
         run: |
-          go install github.com/magefile/mage@latest
+          go install -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" tool
+          "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Record the Go version of every binary this run builds
+        shell: bash
+        run: |
+          : > "$RUNNER_TEMP/go-version.record"
+          echo "GO_VERSION_RECORD=$RUNNER_TEMP/go-version.record" >> "$GITHUB_ENV"
 
       - name: Use bootstrap-provisioned ansible
         # runner-setup.yml provisioned an ansible-core venv at
@@ -189,6 +250,14 @@ jobs:
           # driver_redis / driver_memcached cells produce 100% Tier 3
           # errored (refapp exits before ready).
           VALIDATE_DBSERVICES: "1"
+          # Matrix scope and the celeris#588 capture-control fault; all
+          # empty on a routine nightly (see the dispatch inputs).
+          VALIDATE_MATRIX_REFAPPS: ${{ inputs.refapps || '' }}
+          VALIDATE_MATRIX_ENGINES: ${{ inputs.engines || '' }}
+          PROBATORIUM_REFAPP_FAULT: ${{ inputs.refapp_fault || '' }}
+          # celeris#588 stall capture (dispatch input stall_capture); empty
+          # on a scheduled run and on a routine dispatch.
+          PROBATORIUM_STALL_CAPTURE: ${{ inputs.stall_capture && '1' || '' }}
         run: mage Validate
 
       - name: mage ValidateGate (absolute zero-signal gate)
@@ -205,7 +274,9 @@ jobs:
         # adjudicated none of it (probatorium#359). A skipped step cannot
         # turn a red run green: the failed Validate step already fails the
         # job, and this gate fails it again on the cells themselves.
-        if: '!cancelled()'
+        # A refapp_fault run fails this gate by design and is judged by
+        # ValidateFaultControl below instead.
+        if: ${{ !cancelled() && (inputs.refapp_fault || '') == '' }}
         env:
           VALIDATE_GATE_EXPECT_CELLS: "64" # 8 refapps x 4 engines x 2 archs
           # Every adaptive cell must promote epoll -> io_uring at least once;
@@ -222,7 +293,9 @@ jobs:
         # adjudicated none of it (probatorium#359). A skipped step cannot
         # turn a red run green: the failed Validate step already fails the
         # job, and this gate fails it again on the cells themselves.
-        if: '!cancelled()'
+        # A refapp_fault run fails this gate by design and is judged by
+        # ValidateFaultControl below instead.
+        if: ${{ !cancelled() && (inputs.refapp_fault || '') == '' }}
         env:
           # MED divergences fail too. Without this the severity is permanently
           # advisory: 3 of the 7 invariant counters are MED and 1 is LOW, so
@@ -233,9 +306,28 @@ jobs:
           VALIDATE_DIFF_STRICT: "1"
         run: mage ValidateDiff
 
+      - name: mage ValidateFaultControl (celeris#588 capture control)
+        # Only on a refapp_fault dispatch: every injected stall must be
+        # counted, recorded (instant, leg, error, addresses) and named by a
+        # goroutine dump taken inside it, and every path not injected must
+        # stay clean. report.CheckFaultControlCell says what each check is.
+        if: ${{ !cancelled() && (inputs.refapp_fault || '') != '' }}
+        env:
+          VALIDATE_FAULT_CONTROL: ${{ inputs.refapp_fault }}
+          VALIDATE_FAULT_CONTROL_EXPECT_CELLS: ${{ inputs.fault_expect_cells || '0' }}
+        run: mage ValidateFaultControl
+
+      - name: Put the Go version of the measured binaries into the results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p results
+          cp "$GO_VERSION_RECORD" results/go-version.txt || echo "::warning::no Go version record: this leg is re-run"
+          cat results/go-version.txt || true
+
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: matrix-nightly-results-${{ github.run_id }}
           path: results/

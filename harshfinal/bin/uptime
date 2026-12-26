@@ -1,0 +1,24 @@
+#!/bin/bash
+# uptime for Linux, printing the macOS spelling the frozen scripts parse:
+#   12:00  up 1 day,  3:20, 1 user, load averages: 1.50 2.00 2.50
+# prefinal_run.py splits the output on "load averages:" and writes the rest into load.log; prefinal_watch.py takes the first
+# number after it. Linux's own uptime prints "load average:" (singular, with commas), which neither parser accepts.
+# The numbers come from /proc/loadavg (override for tests: HM_LOADAVG_FILE, HM_UPTIME_FILE). Put this directory first on PATH
+# in run.sh only; nothing else on the host sees it.
+la=${HM_LOADAVG_FILE:-/proc/loadavg}
+upf=${HM_UPTIME_FILE:-/proc/uptime}
+read -r l1 l5 l15 _ < "$la" || exit 1
+read -r up _ < "$upf" || exit 1
+secs=${up%%.*}
+days=$((secs / 86400)); hrs=$(((secs % 86400) / 3600)); mins=$(((secs % 3600) / 60))
+if [ "$days" -gt 0 ]; then
+  d="$days day"; [ "$days" -gt 1 ] && d="${d}s"
+  upstr=$(printf '%s, %2d:%02d' "$d" "$hrs" "$mins")
+elif [ "$hrs" -gt 0 ]; then
+  upstr=$(printf '%d:%02d' "$hrs" "$mins")
+else
+  upstr="$mins mins"
+fi
+users=$(who 2>/dev/null | wc -l | tr -d ' ')
+u="$users user"; [ "$users" -ne 1 ] && u="${u}s"
+printf '%s  up %s, %s, load averages: %s %s %s\n' "$(date +%H:%M)" "$upstr" "$u" "$l1" "$l5" "$l15"

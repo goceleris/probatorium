@@ -31,7 +31,11 @@ on:
   # (every tier shares the matrix-tier-cluster concurrency group, which
   # keeps only ONE pending run). workflow_dispatch is deliberately left
   # working so the release sequence can still drive each tier by hand.
-  # RESTORE by uncommenting the schedule block below.
+  # RESTORE by uncommenting the schedule block below. NOTE: a scheduled run has
+  # no inputs, so every fallback applies: BENCH_PROFILE falls back to `full`
+  # (not the `headline` the comment below describes), target=both, and the
+  # default arch policy `all`: restoring the schedule would start a ~102h full
+  # run every week. Set the profile for the schedule explicitly when restoring.
   #schedule:
   #  # Weekly RATED bench (the "headline" profile: full grid WITH the rated/SLO
   #  # sweep, 40s/12s → ~16.7h, fits the 24h cluster slot). Wednesday 04:00 UTC
@@ -49,12 +53,12 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: "full (DEFAULT, the weekly cadence): the whole grid at the exhaustive 90s/20s window — MEASURED ~69h, runs under a 90h budget. This is what PUBLISHES. | headline: same grid at a shorter 40s/12s window, MEASURED ~53h — only ~16h cheaper than full, which is why full is the weekly default. | fast: saturation-ONLY (rated OFF), 35s/10s — DEVELOPMENT / PR use only, NEVER publishes (forced BENCH_PUBLISH=0 regardless of the publish input)."
+        description: "headline (DEFAULT): the whole grid at a 40s/12s window plus the rated sweep on budget.RatedScenarios, projected ~30h on one arch (it measured ~53h before probatorium#418); on target=both under the default arch policy 'all' the arches take turns and it projects ~60h. | full: same grid at the exhaustive 90s/20s window, projected ~51h on one arch (it measured ~69h while every clean cell was rated, probatorium#418); on target=both under the default 'all' it projects ~102h. headline and full PUBLISH unless publish=false, but probatorium#441 and #442 gate any rated publish: until both land, dispatch them with publish=false. | fast: saturation-ONLY (rated OFF), 35s/10s — DEVELOPMENT / PR use only, NEVER publishes (forced BENCH_PUBLISH=0 regardless of the publish input)."
         required: false
         type: string
         default: headline
       target:
-        description: "Bench SUT (BENCH_TARGET): 'both' (DEFAULT — msa2-server amd64 AND msr1 arm64, driven IN PARALLEL by the oversized msa2-client loadgen) | 'msa2-server' | 'msr1'."
+        description: "Bench SUT (BENCH_TARGET): 'both' (DEFAULT — msa2-server amd64 AND msr1 arm64, driven IN PARALLEL by the one msa2-client loadgen, under the arch lock of probatorium#442: by default the two arches take turns on the client, see arch_exclusive) | 'msa2-server' | 'msr1'."
         required: false
         type: string
         default: both
@@ -70,10 +74,15 @@ on:
         type: string
         default: all
       publish:
-        description: "Push results to the docs repo (BENCH_PUBLISH). 'true' (DEFAULT) publishes; 'false' produces data only (no docs push, no integrity gate) — use for a subset re-run that you compose + publish manually. IGNORED when profile=fast: saturation-only data is never published."
+        description: "Push results to the docs repo (BENCH_PUBLISH). 'true' (DEFAULT) publishes; 'false' produces data only (no docs push, no integrity gate) — use for a subset re-run that you compose + publish manually. Until probatorium#441 (per-pass achieved rate) and #442 (arch overlap) land, set 'false': no rated number can yet tell a slow server from load that was never sent. IGNORED when profile=fast: saturation-only data is never published."
         required: false
         type: string
         default: "true"
+      baseline:
+        description: "Also BENCH the celeris v1.5.11 RELEASE as same-run baseline columns (BENCH_BASELINE). 'false' (DEFAULT): the grid, the budget and the published set are exactly what they were. 'true': adds 8 columns baseline-celeris-v1511-<engine> for the engines epoll-h1-sync, epoll-h1-async, epoll-auto+upg-async, iouring-h1-sync, iouring-h1-async, iouring-auto+upg-async, adaptive-h1-async, adaptive-auto+upg-async (servers/celeris_v1511, celeris pinned at v1.5.11, same engine variants and capabilities as the celeris-* twins; no std-h1): +222 saturation cells and +120 rated cells per arch, about +14.5 h projected (+8.5 h headline), and the BENCH_BUDGET gate is raised (one arch: headline 48h, full 80h; under the arch policies the job's budget table has its own entries, and full with the baseline on both arches under 'all' is refused: 130h55m). With competitors=all the columns join the sweep, each one run directly beside its celeris-* twin (one column block, about 1.8 h, apart; the pair order alternates) rather than in the sorted block of names; with a CSV competitors/deploy_competitors, name the columns and the module celeris_v1511. Published rows carry framework 'celeris-baseline' / framework_version 'v1.5.11'."
+        required: false
+        type: string
+        default: "false"
       sut_env:
         description: "SUT process environment overrides (BENCH_SUT_ENV): KEY=VALUE[,KEY=VALUE], e.g. 'CELERIS_IOURING_SEND_ZC=off' for a celeris#585 A/B arm. Merged OVER the harness's own PROBATORIUM_*/DOTNET_* vars on the bench target, echoed as the first line of every cell's server.log ('[sut-env] {...}') and recorded in results.json environment.sut_env. Keys [A-Za-z_][A-Za-z0-9_]*, values [A-Za-z0-9_./:@+=-]* (no quotes/whitespace); PATH and LD_* are refused. Default '' = no overrides."
         required: false
@@ -84,6 +93,31 @@ on:
         required: false
         type: string
         default: ""
+      rated_cells:
+        description: "Cells that get the rated sweep (BENCH_RATED_CELLS): a glob over '<scenario>/<competitor>', comma-separated, '!' prefix excludes — e.g. 'ws-large-echo/*,post-4k/*'. Default '' = the budget model's rated cells (budget.RatedScenarios). Only matters when the profile rates (headline, full). Lets a scoped run rate a row the model does not, such as ws-large-echo for the probatorium#442 validation, without a throwaway branch."
+        required: false
+        type: string
+        default: ""
+      arch_exclusive:
+        description: "Arch exclusion on target=both (BENCH_ARCH_EXCLUSIVE, probatorium#442): 'all' (DEFAULT when empty) = the arches never overlap (about twice the wall-clock: profile=full projects 101h55m, headline 59h41m; the validation read of 2026-10-21 found the heavy exemption of the light rows did not hold on arm64, docs/ARCH-EXCLUSION-VALIDATION.md; full with baseline=true projects 130h55m, above the 7200 minute job limit, and is refused by the setup job: run it as two single-arch dispatches, target=msa2-server and then target=msr1) | 'heavy' = a heavy cell of one arch never overlaps a heavy cell of the other (about +14% wall-clock; the previous default, which failed P6 on arm64: its documents are refused for publication, so it needs publish=false) | 'off' = the pre-fix concurrency, a control arm only: the publish gate refuses its documents. Ignored for a single-arch target."
+        required: false
+        type: string
+        default: ""
+      sampler_interval:
+        description: "Cadence of the fine host sampler that runs beside the bench (SAMPLER_FINE_INTERVAL), in seconds: 1 (DEFAULT, also for a scheduled run) | 0.5 | 0.2 | 0.1 | 0.05 (20 Hz). A read-only python3 process on each host of the run (ops/host-sampler/celeris-host-sampler-fine) under SCHED_IDLE, which never preempts the SUT: one line of /proc counters per tick (per-CPU time split, NET_RX and ksoftirqd, CPU pressure, load), a per-minute record of the whole run, and a starvation / gap episode log: it sees the 1-3 s stalls of celeris#1036 that the 60 s sampler cannot. Load it adds: 0.05% of one CPU at 1 s and 0.7% at 0.05 s (20 Hz) measured on 8 CPUs, expect about 0.1-0.2% and 1.5-2% on a 32-CPU host (fine.stats self_cpu_pct has the real figure). The per-tick series is compressed (2-5x, depending on how much the counters vary) in 16 MiB generations on tmpfs and kept up to 256 MiB: a 65 h bench at 1 s is about 13-35 MB on msr1 (12 CPUs) and 33-87 MB on a 32-CPU host, so the whole run is kept (a 111 h run, the longest deadline, is up to about 150 MB on 32 CPUs, still kept); at 0.05 s only the last 9-23 h (32 CPUs) to 23-55 h (12 CPUs) are, with the per-minute record covering the rest, so use 0.05 for a scoped run (cells=...). The 60 s sampler (previously not run by this tier) is started by this tier at nice 19 under SCHED_IDLE. Results: results/host-sampler/<host>/ in the artifact."
+        required: false
+        type: string
+        default: "1"
+      sampler_nets:
+        description: "NIC counters of the bond members on the fine host sampler (SAMPLER_FINE_NETS): '' (DEFAULT, also for a scheduled run) = off: no NIC file is read and the sampler is what it was | bond = every bond of the host is read at the start and at the end (/proc/net/bonding, /sys/class/net/<bond>/bonding/slaves) and its members and master get one n:<interface> token a tick (per-second bytes, packets and drops of /proc/net/dev) in results/host-sampler/<host>/fine/. Only the arch-overlap re-validation queue lines ask for it (the link rule of docs/ARCH-EXCLUSION-VALIDATION.md); read only, one extra read of /proc/net/dev a tick under SCHED_IDLE."
+        required: false
+        type: string
+        default: ""
+      governor:
+        description: "CPU frequency governor of the run's hosts (the bench target plus the loadgen msa2-client; every cluster host on target=both). 'performance' (DEFAULT, also for a scheduled run): after mage Deploy and before anything is measured, every host's scaling driver / governor / EPP / limits / frequency / boost / idle states are RECORDED (results/cpu-power/orig/<host>.json), `performance` is written on every CPU that has a governor (a CPU already on it is not written; idle states are NEVER written, left as found) and READ BACK (a host that did not take fails the job before the bench), and after the run (also when it failed or was cancelled) every recorded value is written back, read back and COMPARED with the original: results/cpu-power/restore-status.txt = RESTORED-EQUAL, else the job is red. | keep: record only (orig and final, KEPT-EQUAL or KEPT-CHANGED), nothing is changed. results/cpu-power/summary.txt states the governor / driver / idle setting each host ran on (the methodology statement per published run). Not a measured-path input: no cell, load or timing parameter reads it."
+        required: false
+        type: string
+        default: performance
 
 permissions:
   contents: read
@@ -96,8 +130,77 @@ jobs:
   setup:
     name: bootstrap cluster runners
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 25, not 15: the bootstrap fetches a 215 MiB actions-runner
+    # tarball per host on a cold cache, and a slow-network day took
+    # 13m05s of a 15-minute budget and cancelled the nightly
+    # (probatorium#387). The cache added there removes the fetch from
+    # every later run; this is the headroom for the first one.
+    timeout-minutes: 25
     steps:
+      - name: Validate dispatch inputs (before any runner is provisioned)
+        # The budget and timeout tables below are indexed by these inputs; an
+        # unknown or padded value (' all', 'Full', target=amd64) indexes nothing,
+        # which GitHub renders as an empty timeout and BENCH_BUDGET, and would
+        # also step around the refusal that follows. mage trims whitespace, the
+        # tables do not, so a value must be exactly one of the allowed ones.
+        # A policy heavy or off document is refused at publish (heavy: the validation
+        # read of 2026-10-21, P6 failed on arm64; off: the arches overlap), so a
+        # dispatch that would publish one fails here, not after the run: they need
+        # publish=false (or a fast
+        # profile, which never publishes, or a single-arch target, which ignores
+        # the policy). workflow_arch_budget_test.go runs this script.
+        env:
+          IN_PROFILE: ${{ github.event.inputs.profile }}
+          IN_TARGET: ${{ github.event.inputs.target }}
+          IN_ARCH: ${{ github.event.inputs.arch_exclusive }}
+          IN_BASELINE: ${{ github.event.inputs.baseline }}
+          IN_PUBLISH: ${{ github.event.inputs.publish }}
+          IN_SAMPLER_INTERVAL: ${{ github.event.inputs.sampler_interval }}
+          IN_SAMPLER_NETS: ${{ github.event.inputs.sampler_nets }}
+          IN_GOVERNOR: ${{ github.event.inputs.governor }}
+        run: |
+          fail=0
+          check() {
+            name=$1; val=$2; shift 2
+            [ -z "$val" ] && return 0
+            for ok in "$@"; do [ "$val" = "$ok" ] && return 0; done
+            echo "::error::input $name=\"$val\" is not one of: $*"
+            fail=1
+          }
+          check profile "$IN_PROFILE" fast headline full
+          check target "$IN_TARGET" both msa2-server msr1
+          check arch_exclusive "$IN_ARCH" all heavy off
+          check baseline "$IN_BASELINE" true false
+          check sampler_interval "$IN_SAMPLER_INTERVAL" 1 0.5 0.2 0.1 0.05
+          check sampler_nets "$IN_SAMPLER_NETS" bond
+          check governor "$IN_GOVERNOR" performance keep
+          publishes=1
+          [ "${IN_PROFILE:-full}" = fast ] && publishes=0
+          [ "$IN_PUBLISH" = false ] && publishes=0
+          if { [ "$IN_ARCH" = heavy ] || [ "$IN_ARCH" = off ]; } && [ "${IN_TARGET:-both}" = both ] && [ "$publishes" = 1 ]; then
+            echo "::error::arch_exclusive=$IN_ARCH on target=both would publish documents the publish gate refuses (policy heavy failed P6 on arm64, policy off lets the arches overlap; docs/ARCH-EXCLUSION-VALIDATION.md). Dispatch with publish=false, or use the default policy."
+            fail=1
+          fi
+          [ "$fail" = 0 ] || exit 1
+
+      - name: Refuse a grid the job cannot hold (full + baseline + both arches + policy all)
+        # 130h55m projected (budget.FitWithin; the planner says 128.0h), above the
+        # 7200 minute (5 day) job limit before Deploy and Cleanup: no BENCH_BUDGET
+        # admits it and the job would be killed near the end of the run. FitWithin
+        # refuses it too, but only after mage Deploy has built the baseline module.
+        # This step is in the setup job, so it fails before any runner is
+        # provisioned (the run itself has already entered the workflow's
+        # matrix-tier-cluster concurrency group, so it may have queued behind a
+        # running one). workflow_arch_budget_test.go keeps this condition equal
+        # to the set the table cannot hold. Run it as two single-arch dispatches
+        # (target=msa2-server, then target=msr1; 65h27m each). arch_exclusive=heavy
+        # (74h37m) is not an alternative for a published run: heavy documents are
+        # refused at publish.
+        if: ${{ (github.event.inputs.target || 'both') == 'both' && (github.event.inputs.arch_exclusive || 'all') == 'all' && github.event.inputs.baseline == 'true' && (github.event.inputs.profile || 'full') == 'full' }}
+        run: |
+          echo "::error::profile=full with baseline=true on target=both under arch_exclusive=all projects 130h55m, above the 7200 minute job limit. Dispatch it as two single-arch runs: target=msa2-server, then target=msr1 (65h27m each)."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -127,14 +230,18 @@ jobs:
     # (measured ~40%/core of 32 and ~1.2 of 14 Gbit/s driving a single arch, so
     # far from the bottleneck that would contaminate either measurement).
     runs-on: [self-hosted, celeris-cluster, msr1]
-    # 80h ceiling: the full rated profile on one arch runs ~69h single-pass
-    # (the v1.5.5 full run measured 813 cells in ~69h), plus Deploy + Cleanup.
-    # Raised from 72h to 80h so the run has comfortable headroom and reaching
-    # the ceiling is not a concern. Well under GitHub's 5-day self-hosted job
-    # hard limit. This is only a ceiling — the headline profile (same grid,
-    # shorter 40s/12s window) projects ~26h35m. BENCH_BUDGET (below) is the real
-    # fail-loud projection gate.
-    timeout-minutes: 6600
+    # Job ceiling, plus Deploy + Cleanup. Every full run up to v1.5.8 measured
+    # ~69h single-pass because the runner rated every clean cell (~770 of 813,
+    # probatorium#418); with the rated sweep scoped to the model's 401 cells the
+    # full profile projects ~51h and headline ~30h. Well under GitHub's 5-day
+    # self-hosted job hard limit. This is only a ceiling. BENCH_BUDGET (below)
+    # is the real fail-loud projection gate.
+    # The default arch policy is `all` (probatorium#442, the arches take turns):
+    # profile=full projects ~102h, which no 6600 min (110h) ceiling holds, so
+    # `all` gets 7080 min (118h), under the 7200 min (5 day) limit. Keyed by the
+    # policy like BENCH_BUDGET (below); a single-arch target takes no lock and
+    # indexes `single`, never a policy (workflow_arch_budget_test.go).
+    timeout-minutes: ${{ fromJSON('{"heavy":6600,"off":6600,"single":6600,"all":7080}')[(github.event.inputs.target || 'both') != 'both' && 'single' || github.event.inputs.arch_exclusive || 'all'] }}
     env:
       BENCH_PROFILE: ${{ github.event.inputs.profile || 'full' }}
       # Job-level so BOTH `mage Deploy` and `mage BenchTier` see it. Deploy uses
@@ -144,6 +251,10 @@ jobs:
       BENCH_TARGET: ${{ github.event.inputs.target || 'both' }}
       # Column subset to BENCH for a targeted re-run; 'all' on schedule/default.
       BENCH_COMPETITORS: ${{ github.event.inputs.competitors || 'all' }}
+      # Rated scope and arch exclusion (probatorium#442). Empty = the defaults
+      # (the model's rated cells; the default policy all). Job-level like BENCH_TARGET.
+      BENCH_RATED_CELLS: ${{ github.event.inputs.rated_cells || '' }}
+      BENCH_ARCH_EXCLUSIVE: ${{ github.event.inputs.arch_exclusive || '' }}
       # Binary/module set to BUILD+DEPLOY. MUST be job-level (not just the
       # Deploy step): BenchTier runs an internal auto-deploy when no manifest
       # is present (always true right after the prior run's Cleanup), and that
@@ -153,6 +264,11 @@ jobs:
       # use them. h2 columns reuse their h1 sibling's binary, so this set
       # differs from BENCH_COMPETITORS.
       DEPLOY_COMPETITORS: ${{ github.event.inputs.deploy_competitors || 'all' }}
+      # Opt-in same-run baseline: the celeris v1.5.11 release as extra columns
+      # (servers/baseline.go). Job-level so BOTH `mage Deploy` (builds the
+      # celeris_v1511 module only when on) and `mage BenchTier` (column set and
+      # budget projection) see it. Empty = off = the routine grid.
+      BENCH_BASELINE: ${{ github.event.inputs.baseline == 'true' && '1' || '' }}
       # SUT environment overrides for an A/B arm (celeris#585). Empty on
       # schedule and by default; mage Bench validates the format and forwards
       # it to ansible as bench_sut_env, run_bench_cell.yml merges it into the
@@ -183,18 +299,28 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.0"
+          go-version: "1.27.4"
           cache: true
 
       - name: Install mage
-        # mage isn't in the root go.mod; install it into GOPATH/bin ahead
-        # of every mage invocation. Cheap (~5s) and avoids `go run` which
-        # needs mage in go.mod.
+        # mage isn't in the root go.mod; install it into GOPATH/bin
+        # ahead of every mage invocation, at the version the CI tools
+        # module names and its go.sum hashes (.github/tools; Dependabot
+        # bumps it), so a mage release cannot change a tier run
+        # (probatorium#458). `tool` installs every tool that module
+        # lists (mage, actionlint).
         run: |
-          go install github.com/magefile/mage@latest
+          go install -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" tool
+          "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Record the Go version of every binary this run builds
+        shell: bash
+        run: |
+          : > "$RUNNER_TEMP/go-version.record"
+          echo "GO_VERSION_RECORD=$RUNNER_TEMP/go-version.record" >> "$GITHUB_ENV"
 
       - name: Use bootstrap-provisioned ansible
         # runner-setup.yml provisioned an ansible-core venv + collections
@@ -260,6 +386,54 @@ jobs:
           DEPLOY_NEEDS_DBSERVICES: "1"
         run: mage Deploy
 
+      # CPU governor (release runs): record every host of the run, write `performance`, read it
+      # back, BEFORE the sampler and the bench start (.github/scripts/cpu-governor.sh, ansible/
+      # cpu-power.yml, ansible/files/cpu_power.py). No continue-on-error: a governor that did not
+      # take fails the job before anything is measured. The measured step below is unchanged
+      # (one `run: mage BenchTier`); nothing in it reads the governor input. governor=keep only
+      # records. The matching always() restore step follows the bench.
+      - name: CPU governor (record, set performance, read back)
+        timeout-minutes: 15
+        env:
+          CPU_GOVERNOR: ${{ github.event.inputs.governor || 'performance' }}
+          CLUSTER_USE_LAN: "1"
+        run: bash .github/scripts/cpu-governor.sh set
+
+      # The host sampler (probatorium#354, #481) beside the bench: the race and
+      # weekend tiers had it, the bench tier did not, so a bench had no series of
+      # its own (the forensics artifact fetched the last weekend soak's files)
+      # and the 60 s cadence could not have seen the 1-3 s stalls of celeris#1036.
+      # Two processes per host, both read-only (ansible/host-sampler.yml): the 60 s
+      # shell sampler (kernel log, OOM / link-flap counters, boot id) and, at
+      # SAMPLER_FINE_INTERVAL (the sampler_interval input, 1 s by default, also on
+      # a schedule, which has no inputs), the lean python3 series under SCHED_IDLE with a
+      # starvation / gap event log and a per-minute record that covers the whole run.
+      # SAMPLER_LOW_PRIORITY launches the 60 s shell sampler at nice 19 under
+      # SCHED_IDLE (this tier only: the race and weekend starts are unchanged); the
+      # fine one puts itself under SCHED_IDLE. Hosts: BENCH_TARGET (job-level) limits the
+      # playbook to the target and the loadgen like Deploy does.
+      #
+      # SAMPLER_DURATION is the sampler's own hard deadline, keyed like this job's
+      # timeout-minutes: the largest BENCH_BUDGET the key admits plus 3 h, inside
+      # the ceiling (workflow_bench_sampler_test.go checks both). The stop step
+      # below ends it earlier on every path that reaches it; if the runner dies the
+      # fine sampler also ends when the Runner.Listener is gone, and the next tier
+      # that starts a sampler retires it. Best-effort, bounded to 5 minutes: it can
+      # fail neither the bench nor the job. Not in the BenchTier step: nothing here
+      # is in the measurement path (the sampler is a separate process, not a
+      # BenchTier variable, ansible task or SUT setting).
+      - name: Start the host sampler (read-only; 60 s full sample + fine series)
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          SAMPLER_DURATION: ${{ fromJSON('{"heavy":"5580m","off":"4980m","single":"4980m","all":"6660m"}')[(github.event.inputs.target || 'both') != 'both' && 'single' || github.event.inputs.arch_exclusive || 'all'] }}
+          SAMPLER_TAG: bench-${{ github.run_id }}-${{ github.run_attempt }}
+          SAMPLER_FINE_INTERVAL: ${{ github.event.inputs.sampler_interval || '1' }}
+          # empty unless the dispatch names sampler_nets=bond (the re-validation lane only): off in every other run
+          SAMPLER_FINE_NETS: ${{ github.event.inputs.sampler_nets }}
+          SAMPLER_LOW_PRIORITY: "1"
+        run: mage HostSamplerStart
+
       - name: mage BenchTier (curated matrix, amd64, single pass, publish run-1)
         env:
           CLUSTER_USE_LAN: "1"
@@ -271,25 +445,89 @@ jobs:
           # rated "full" deep-dive needs the raised ceiling (it runs the rated
           # sweep on the whole grid — many hours); both stay under the job
           # timeout-minutes above.
-          # headline PROJECTS 26h35m (813 cells x 1m9s saturation + 388 rated
-          # cells x 1m42s), so the old 24h ceiling aborted it before a single
-          # cell ran. 30h leaves ~3h25m headroom. NOTE: the run then spans into
-          # the next day and one Nightly Validation will queue behind it on the
-          # matrix-tier-cluster concurrency group — it runs late, it is not lost.
-          # MEASURED, not projected. The estimator counts only the measurement
-          # window and ignores per-cell fixed overhead (server start, warmup,
-          # teardown), so it under-counts — worse for shorter windows:
-          #   full     projected 44h31m -> ACTUAL 69h15m  (1.56x, 2026-07-16)
-          #   headline projected 26h35m -> ACTUAL ~53h    (2.01x, 2026-08-26)
-          # Budgets below are set from the ACTUALS with headroom, not the
-          # projection. Fixing the estimator itself is a separate follow-up.
-          BENCH_BUDGET: ${{ github.event.inputs.profile == 'fast' && '24h' || (github.event.inputs.profile == 'headline' && '60h' || '80h') }}
+          # PROJECTED by budget.FitWithin for 2 parallel arches (probatorium#418):
+          #   headline 29h50m = 813 x 1m9s saturation + 401 rated cells x 2m8s
+          #   full     50h58m = 813 x 2m7s saturation + 401 rated cells x 3m20s
+          # a target=both run adds the client lock of probatorium#442 on top
+          # (budget.ArchLockOverheadHeavy, 14%): headline ~34h, full ~58h; the
+          # budgets below are raised to keep the same 18-21% margin.
+          # BENCH_BUDGET is a table of profile x baseline x arch policy, because
+          # both move the projection (workflow_arch_budget_test.go checks every
+          # entry against FitWithin and the job timeout above). The policy key
+          # is `single` for a single-arch target (no lock), else the input
+          # (default `all`); the baseline key is BENCH_BASELINE's predicate.
+          # Projected for target=both without the baseline columns:
+          #   `all`: fast 28h, headline 59h41m, full 101h55m (twice one arch):
+          #   budgets 34h / 72h keep the 20% margin; full gets 108h (6% over the
+          #   model) because 122h would not fit under the 5 day job limit (7200
+          #   min). The model ran 7% HIGH against bench-full 38431303162, so
+          #   ~95h is the expectation, but that is one run: a default full
+          #   dispatch has the thinnest margin of any entry.
+          #   `heavy`: fast 15h58m, headline 34h01m, full 58h06m (24h / 40h / 69h).
+          # With baseline=true the grid gains 222 saturation + 120 rated cells
+          # (budget.BaselineRealizedCells, +14.5 h on full, +8.5 h on headline):
+          #   one arch / off: fast 17h50m, headline 38h22m (48h), full 65h27m (80h)
+          #   heavy:          fast 20h19m (24h), headline 43h44m (52h), full 74h37m (90h)
+          #   all:            fast 35h39m (43h), headline 76h43m (92h), full 130h55m
+          # full + baseline + all (130h55m, the planner says 128.0h) is above the
+          # 7200 min job limit even before Deploy: no budget admits it. Its entry is
+          # the most the job could hold (112h) and the step "Refuse a grid the job
+          # cannot hold" stops the dispatch in the setup job, before Deploy builds the
+          # baseline module. Run it as two single-arch dispatches (65h27m each).
+          # (a rated cell adds 4 passes x (saturation warmup + rated window)).
+          # The runs before #418 measured ~53h (headline) and ~69h (full)
+          # against projections of 26h35m and 44h31m. Per-cell overhead was
+          # not the gap: the runner rated every clean cell (~770, not the 388
+          # the model then planned) at 30s passes, and each pass re-ran the
+          # saturation warmup, which the projection did not count. The
+          # saturation part over-counts if anything (fast measures 11.34h
+          # against a 14.0h projection). The budgets leave ~18-21% over the
+          # projection, so a grid that grows past them fails before the run
+          # rather than overrunning it.
+          BENCH_BUDGET: ${{ fromJSON('{"fast":{"false":{"heavy":"24h","off":"24h","single":"24h","all":"34h"},"true":{"heavy":"24h","off":"24h","single":"24h","all":"43h"}},"headline":{"false":{"heavy":"40h","off":"36h","single":"36h","all":"72h"},"true":{"heavy":"52h","off":"48h","single":"48h","all":"92h"}},"full":{"false":{"heavy":"69h","off":"60h","single":"60h","all":"108h"},"true":{"heavy":"90h","off":"80h","single":"80h","all":"112h"}}}')[github.event.inputs.profile || 'full'][github.event.inputs.baseline == 'true' && 'true' || 'false'][(github.event.inputs.target || 'both') != 'both' && 'single' || github.event.inputs.arch_exclusive || 'all'] }}
           DOCS_TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN }}
         run: mage BenchTier
 
+      # Restore the governor: every recorded value written back, read back and COMPARED with the
+      # original (results/cpu-power/restore-status.txt: RESTORED-EQUAL, else this step and the job
+      # are red). `if: always()` (failed bench, cancel, timeout). Before the sampler stop, the
+      # upload (the records travel with the results as results/cpu-power/) and mage Cleanup. A
+      # no-op when the set step recorded nothing. With governor=keep it records the final state.
+      - name: CPU governor (restore, record, compare with the original)
+        if: always()
+        timeout-minutes: 20
+        env:
+          CPU_GOVERNOR: ${{ github.event.inputs.governor || 'performance' }}
+          CLUSTER_USE_LAN: "1"
+        run: bash .github/scripts/cpu-governor.sh restore
+
+      # Before the upload, so the series travels with the run's results
+      # (results/host-sampler/<host>/); `if: always()` so it runs when the bench
+      # failed. Never fails the run. 10 minutes, not 5: the fetch of the compressed
+      # series goes through ansible's slurp (in memory under become), about 15-90 MB
+      # a host for a 65 h bench. The run tag below makes the fetch this run's only: the
+      # fine series is taken only if its fine-run.txt carries bench-<run id>-<attempt> (a re-run keeps the run id), so a
+      # Deploy that failed before the start step cannot hand over the previous
+      # bench's series.
+      - name: Stop the host sampler and collect its series
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          SAMPLER_TAG: bench-${{ github.run_id }}-${{ github.run_attempt }}
+        run: mage HostSamplerStop
+
+      - name: Put the Go version of the measured binaries into the results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p results
+          cp "$GO_VERSION_RECORD" results/go-version.txt || echo "::warning::no Go version record: this leg is re-run"
+          cat results/go-version.txt || true
+
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-tier-results-${{ github.run_id }}
           path: results/

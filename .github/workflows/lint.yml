@@ -30,23 +30,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.0"
+          go-version: "1.27.5"
           cache: true
       - name: go vet
         run: go vet ./...
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.13
+          # v2.14 or newer: v2.13.x cannot read the export data of Go 1.27.2's
+          # standard library ("export data version 5 is greater than maximum
+          # supported version 4") and fails every package with a typecheck error.
+          version: v2.14
           args: --timeout=5m
       # gofmt -l prints offending files and emits no output on success.
       # Fail the job if anything appears on stdout — preserves the
       # "any drift breaks the build" invariant the SDD calls out.
+      # harshfinal/F holds the frozen harsh test suite files byte for byte (harshfinal/README.md); one of them is not gofmt-clean and none may be edited.
+      # harshfinal/supp/hmx/k_test.go is that file with the declared hunks of the supplementary run (harshfinal/supp/check.py proves they are the only
+      # difference), so it is not gofmt-clean for the same reason and is left as it is.
       - name: gofmt
         run: |
-          out=$(gofmt -l .)
+          out=$(gofmt -l . | grep -v -e '^harshfinal/F/' -e '^harshfinal/supp/hmx/k_test.go$' || true)
           if [ -n "$out" ]; then
             echo "::error::gofmt found unformatted files:"
             echo "$out"
@@ -59,12 +65,14 @@ jobs:
       # left behind by a dead-code removal). Compile them here instead.
       - name: Install mage
         run: |
-          go install github.com/magefile/mage@latest
+          go install -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" tool
+          "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: mage compiles
         run: mage -compile /tmp/mage-compile-check
 
+      # actionlint is a tool of the CI tools module too (probatorium#458).
       - name: actionlint
         run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@latest
-          actionlint -color
+          go tool -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" actionlint -version
+          go tool -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" actionlint -color

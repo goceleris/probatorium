@@ -49,20 +49,57 @@ type Snapshot struct {
 	HeapIdleBytes     int64
 	HeapReleasedBytes int64
 	StackInuseBytes   int64
-	GCPauseP99Ns      int64
-	NumGoroutineDiff  int64 // delta from process baseline
 
 	// Connection lifecycle (celeris.* counters)
 	AcceptedConnTotal int64
 	ClosedConnTotal   int64
 	ActiveConns       int64
 	PanicCount        int64
-	// EngineErrorCount is celeris EngineMetrics.ErrorCount: the engine's
-	// accept-side and protocol error paths (epoll conn-table cap and
-	// EMFILE drops, io_uring listener re-creation). Judged by no
+	// EngineErrorCount is celeris EngineMetrics.ErrorCount. Judged by no
 	// predicate; recorded in the per-cell series so a step in it can be
 	// joined against a walker's slow-read record (celeris#588).
+	//
+	// Since celeris#646 it is DERIVED: the exact sum of the eleven
+	// EngineError* buckets below, with no separate running total that
+	// could drift from its parts. Read it for how much, and the buckets
+	// for what.
 	EngineErrorCount int64
+	// The eleven cause buckets ErrorCount is the sum of (celeris#646).
+	// celeris#645 is why they exist: the adaptive engine recorded 421
+	// engine errors in a 112-second cell against io_uring's 63 and
+	// epoll's 0, and a single counter could bound the answer but never
+	// name it.
+	//
+	// Judged by NO predicate and gated by nothing. Unlike the
+	// must-stay-zero witnesses further down, every one of these counts
+	// something that legitimately happens — an abandoned response, an
+	// accept cancelled by the PauseAccept a promotion performs, a
+	// handler that returned an error — so a threshold before a run has
+	// said what normal looks like would be a number nobody measured.
+	// report.ErrorClasses carries what each one means and which of them
+	// the per-cell series samples at 1 Hz.
+	EngineErrorAcceptFDLimit    int64
+	EngineErrorAcceptCancelled  int64
+	EngineErrorAcceptOther      int64
+	EngineErrorConnTableCap     int64
+	EngineErrorConnRegister     int64
+	EngineErrorListenerRecreate int64
+	EngineErrorTransplantAdopt  int64
+	EngineErrorSendPeerGone     int64
+	EngineErrorSend             int64
+	EngineErrorRequestBody      int64
+	EngineErrorHandler          int64
+	// EngineStandbyErrorCount is the share of EngineErrorCount the
+	// adaptive engine's STANDBY sub-engine contributed — the same split
+	// EngineStandbyActiveConns and EngineStandbyCloseCount apply to the
+	// live gauge and the close count, and the other half of celeris#645's
+	// question. The buckets say WHAT went wrong; this says which
+	// sub-engine it went wrong on. Zero on every non-adaptive engine.
+	//
+	// Deliberately NOT a member of the eleven above: it cuts the same
+	// total along a different axis, so summing it with them would double
+	// count.
+	EngineStandbyErrorCount int64
 	// EngineWorkers, EngineRequestsTotal, EngineBytesRead and
 	// EngineBytesWritten are celeris EngineMetrics.Workers, RequestCount,
 	// BytesRead and BytesWritten: the four inputs the adaptive controller
@@ -105,6 +142,107 @@ type Snapshot struct {
 	EngineRecvCQEUnaccounted          int64
 	EngineRecvSQFull                  int64
 	EngineRecvStallEpisodes           int64
+	// The rest of engine.EngineMetrics (probatorium#391). probatorium#386
+	// published all fifty-two fields, and twenty of them stopped HERE: this
+	// struct did not have them, so ParseDebugVars had nowhere to put them
+	// and neither the series nor the tally could carry them. Judged by no
+	// predicate and gated by nothing; report.EngineCounters says what each
+	// counts, how its readings combine, and whether the per-cell series
+	// samples it. Named "Engine" + the EngineMetrics field, except
+	// EngineDetachedConns, which mirrors its debugvars key. Every published
+	// key has a field: the one that had none, celeris.engine_throughput,
+	// went with celeris's removal of EngineMetrics.Throughput (celeris#830,
+	// probatorium#480), and checker.EngineKeysNotParsed is empty.
+	//
+	// The four hand-off outcomes celeris#647 added so its celeris#624 fix is
+	// falsifiable. Stranded must stay zero; the other three are recoveries.
+	EngineTransplantHandoffRefused int64
+	EngineTransplantDrainStopped   int64
+	EngineTransplantStranded       int64
+	EngineTransplantAdoptRefused   int64
+	// The celeris#484 resume window -- the exposure witnesses for
+	// EngineRecvDoubleArmed -- and the #560 guard standing in it.
+	EngineRecvResumeWhileCancelPending int64
+	EngineRecvResumeWhileRecvInFlight  int64
+	EngineRecvArmDeclined              int64
+	// The duration half of the celeris#607 recv stall, and the linked-recv
+	// chain #607 was solved on. The two *MaxNanos are engine-side RUNNING
+	// MAXIMA: never sum them, never difference them into a rate. The
+	// nanosecond totals decode through a JSON float64, so they are exact
+	// only below 2^53 ns (about 104 days of summed stall), which no cell
+	// approaches.
+	EngineRecvStallNanos            int64
+	EngineRecvStallMaxNanos         int64
+	EngineRecvLinkedArms            int64
+	EngineRecvLinkedBlockedNanos    int64
+	EngineRecvLinkedBlockedMaxNanos int64
+	// Detach accounting (celeris#549, celeris#584). EngineDetachedConns is
+	// a GAUGE, the only one in this block.
+	EngineDetachedConns      int64
+	EngineDetachWindowCloses int64
+	// The io_uring egress split: zero-copy exposure, and the bytes that
+	// went out inline versus through the ring.
+	EngineZCSendsSubmitted int64
+	EngineZCNotifs         int64
+	EngineInlineBytes      int64
+	EngineRingBytes        int64
+	// EngineAsyncRoutes is static after Listen: the denominator for
+	// EngineAsyncPromotedConns.
+	EngineAsyncRoutes int64
+	// The celeris#657 hand-off counters (celeris#676, #681, #687), the
+	// eighteen fields celeris 9f4d89b added. Same rules as the block above:
+	// judged by no predicate, gated by nothing, and report.EngineCounters
+	// says what each counts, how its readings combine and whether the series
+	// samples it.
+	//
+	// The loss witnesses (celeris#676): recv completions that read bytes for
+	// an identity no longer owning the descriptor, split by what the engine
+	// still held for it, and the hand-offs made with an op in flight.
+	// Transplanted + Unattributed (W1) and HandoffInFlight (W2) are the
+	// quantities celeris#681's fix takes to zero.
+	EngineStaleRecvDataClosed       int64
+	EngineStaleRecvDataTransplanted int64
+	EngineStaleRecvDataUnattributed int64
+	EngineTransplantHandoffInFlight int64
+	// The fd-lifetime rule (celeris#681). HoldRescued, DoubleClaim and
+	// ReapFailed are documented must-stay-zero; the other five are rates.
+	EngineTransplantHeld            int64
+	EngineTransplantReaps           int64
+	EngineTransplantReapMisses      int64
+	EngineTransplantHoldRescued     int64
+	EngineTransplantDoubleClaim     int64
+	EngineTransplantClaimDeferred   int64
+	EngineTransplantReapFailed      int64
+	EngineTransplantReapUnsupported int64
+	// The same rule on the io_uring close paths (celeris#685, celeris
+	// 3e7abba): a closed connection's descriptor number is released only
+	// once no op that names it can still be issued. CloseFDDeferred is a
+	// rate; CloseFDForced, the release backstop closing a descriptor with
+	// an op still owed, is documented must-stay-zero.
+	EngineCloseFDDeferred int64
+	EngineCloseFDForced   int64
+	// The SEND_ZC send buffer of a closed io_uring connection (celeris#812,
+	// celeris e2508c7), held past the 5 s release backstop until the
+	// kernel's notification says nothing reads it any more. ZCNotifHeld is
+	// a rate; HeldNow and HeldBytes are GAUGES (the buffers held right now
+	// and their capacity); ZCNotifForced, a buffer given up while a SEND_ZC
+	// was still owed, is documented must-stay-zero; ShutdownZCBufRetained
+	// counts buffers a worker shutdown kept for the life of the process.
+	EngineCloseZCNotifHeld      int64
+	EngineCloseZCNotifHeldNow   int64
+	EngineCloseZCNotifHeldBytes int64
+	EngineCloseZCNotifForced    int64
+	EngineShutdownZCBufRetained int64
+	// The post-switch sweep (celeris#687). SweepPasses is a rate; the five
+	// Residual fields are GAUGES -- the connections a draining engine still
+	// holds, by the reason the hand-off refused them -- so they fall as well
+	// as rise, and a reading is one instant.
+	EngineTransplantSweepPasses       int64
+	EngineTransplantResidualDetached  int64
+	EngineTransplantResidualH2        int64
+	EngineTransplantResidualPinned    int64
+	EngineTransplantResidualUnstarted int64
+	EngineTransplantResidualBusy      int64
 	// ExpectedPanics is the number of panics the workload DESIGNED so far
 	// (corpus states marked `expect: panic`, counted by the Tier 1 walker
 	// when their 5xx arrives). Zero when no accounting is wired (e.g. the
@@ -115,10 +253,18 @@ type Snapshot struct {
 	// (only stub-populated until wave 7 adds the validation build tag).
 	OldestOpenConnLastByteAgeMs int64
 
-	// Process resources
-	FDCount     int64
-	RSSBytes    int64
-	SoftFDLimit int64
+	// Process resources. RSSBytes is the refapp's VmRSS, read from
+	// /proc/<pid>/status by checker.ReadRSS (validation/propertyloop.go and
+	// cmd/validator-checker) and judged by I-MEM-4. The fd and GC-pause series
+	// live on report.ObserverSample, filled by cmd/observer. FDCount,
+	// SoftFDLimit, GCPauseP99Ns and NumGoroutineDiff used to be declared here
+	// as well, and nothing wrote or read these copies; they only made a name
+	// search look as if a predicate could judge them (probatorium#395). A field
+	// belongs here once something feeds it:
+	// TestEveryFieldReadFromASnapshotHasAWriter, in the nested module
+	// validation/properties/fieldguard, fails on one that is read and never
+	// written.
+	RSSBytes int64
 
 	// Race + checkptr signal counters. Populated by the validator-checker
 	// itself when it observes the celeris stderr stream (-race / -checkptr
@@ -153,11 +299,16 @@ type Snapshot struct {
 	DriverReadHits     int64
 	DriverReadMisses   int64
 
-	// Engine-specific counters. Stubbed (zero) until wave 7's
-	// -tags=validation build exposes engine-internal queues / SQEs.
-	IOUringSQEsSubmitted int64
-	IOUringCQEsCompleted int64
-	AdaptiveSwitches     int64
+	// Engine-specific counters.
+	//
+	// IOUringSQEsSubmitted and IOUringCQEsCompleted used to sit here,
+	// declared "stubbed (zero) until wave 7's -tags=validation build
+	// exposes engine-internal queues / SQEs". That build shipped and never
+	// fed them, so I-ENG-IOURING's two accounting branches compared 0 with
+	// 0 on every evaluation and could not fail (probatorium#395). They are
+	// gone rather than left reading zero: celeris publishes no SQE/CQE totals
+	// today, and wiring them needs new celeris counters first (celeris#688).
+	AdaptiveSwitches int64
 
 	// HTTP wire-format counters. Populated by the validator's response
 	// scraper (it MITMs each adapter under test, parsing bytes).
@@ -338,6 +489,24 @@ type Spec struct {
 	// absolute zero-signal gate is not the same as zero signal
 	// (probatorium#299).
 	MinObservation time.Duration
+
+	// Shadow, when non-nil, is a second verdict on the same series that
+	// the evaluator records and never gates on: it runs through the same
+	// Persist streak, its violations are counted apart from the
+	// predicate's own, and the tally says when the shadow tripped on
+	// ticks the predicate did not (the predicate absolved them). It
+	// exists so a human reading a soak can see everything a rule change
+	// absolved, without that rule change being able to hide it.
+	Shadow *Shadow
+}
+
+// Shadow is the informational twin of a [Spec].
+type Shadow struct {
+	// Label names the shadow rule in the tally and the gate output.
+	Label string
+	// Predicate is the shadow evaluator. It must reach its verdict from
+	// the same inputs as [Spec.Predicate] and must not write through them.
+	Predicate Predicate
 }
 
 // Forever returns ctx.Now - ctx.RunStartedAt; convenience for predicates

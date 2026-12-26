@@ -61,6 +61,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -68,6 +69,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -148,6 +150,14 @@ type Config struct {
 	// offered load and converges faster.
 	RatedDuration time.Duration
 
+	// RatedCells scopes the rated sweep to the cells matching this glob over
+	// "<scenario>/<server>" (the -cells syntax, "!" exclusions included).
+	// Empty means every cell, which is what an ad-hoc -rated run always did.
+	// A rated BenchTier run passes budget.RatedGlob, so only the cells the
+	// budget model plans a rated sweep for get one (probatorium#418: with no
+	// scope the runner rated every clean cell, ~770 of 813 instead of 401).
+	RatedCells string
+
 	// RatedFractions are the offered loads for the rated sweep, expressed as
 	// fractions of the measured saturation RPS (adapter-relative so the
 	// targets stay comparable across servers of wildly different throughput).
@@ -186,6 +196,24 @@ type Config struct {
 	// match mirrors the per-cell ids the bench actually schedules. Empty =
 	// full local adapter registry.
 	Competitors string
+
+	// ClientLock is the path of the host-wide lock file that keeps the two
+	// arch runners of a BENCH_TARGET=both run from driving the shared loadgen
+	// host with heavy cells at the same time (probatorium#442,
+	// clientlock.go). Empty = no lock (single-arch runs). Remote-target mode
+	// only.
+	ClientLock string
+	// ClientLockPolicy is which cells take the lock: all (default when
+	// ClientLock is set), heavy, or off.
+	ClientLockPolicy string
+	// CellOrder is the order the runner walks its schedule: forward (the
+	// registry order, default) or reverse. A BENCH_TARGET=both run walks the
+	// arm64 column reversed so the two arches' heavy cells fall in different
+	// halves of a column and the lock rarely has to make one wait.
+	CellOrder string
+
+	// lock is built from ClientLock / ClientLockPolicy by run().
+	lock *clientLock
 }
 
 // defaultRatedFractions is the saturation-relative sweep used when none is
@@ -237,6 +265,8 @@ func (c *Config) Bind(fs *flag.FlagSet) {
 	fs.BoolVar(&c.RatedMode, "rated", c.RatedMode,
 		"run a Gil-Tene rated (closed-loop, CO-corrected) sweep after each saturation pass (opt-in; multiplies per-cell time)")
 	fs.DurationVar(&c.RatedDuration, "rated-duration", c.RatedDuration, "measurement window for each rated pass")
+	fs.StringVar(&c.RatedCells, "rated-cells", c.RatedCells,
+		`glob over "<scenario>/<server>" (the -cells syntax) scoping the rated sweep; empty = every cell`)
 	fs.StringVar(&c.TLSTerminator, "tls-terminator", c.TLSTerminator,
 		"https base URL of the shared TLS terminator fronting the adapters; empty disables all tls-* scenarios")
 	fs.StringVar(&c.SeedServices, "seed-services", c.SeedServices,
@@ -245,6 +275,12 @@ func (c *Config) Bind(fs *flag.FlagSet) {
 		"resolve -cells (scoped by -competitors) and print the docker service kinds the bench needs, one per line, then exit")
 	fs.StringVar(&c.Competitors, "competitors", c.Competitors,
 		"comma list of competitor column slugs scoping -print-required-services; empty = full adapter registry")
+	fs.StringVar(&c.ClientLock, "client-lock", c.ClientLock,
+		"path of the host-wide lock file shared by both arch runners of a BENCH_TARGET=both run; a heavy cell holds it so the arches never load the client together (probatorium#442); empty = no lock")
+	fs.StringVar(&c.ClientLockPolicy, "client-lock-policy", c.ClientLockPolicy,
+		"which cells take the -client-lock: all (default), heavy, or off")
+	fs.StringVar(&c.CellOrder, "cell-order", c.CellOrder,
+		"order the schedule is walked: forward (default) or reverse")
 	fs.Func("rated-fractions",
 		"comma-separated saturation fractions for the rated sweep (default 0.25,0.5,0.75,0.9)",
 		func(s string) error {
@@ -325,13 +361,42 @@ type cellResultFile struct {
 	// each carrying the target RPS and the CO-corrected P99 at that load.
 	// Empty unless rated mode ran.
 	RatedPasses []ratedPassFile `json:"rated_passes,omitempty"`
+
+	// RatedPassesNotKept is every pass of the sweep that is not in
+	// RatedPasses: skipped (loadgen ran and returned nothing usable) or never
+	// run, each with a status, a reason and the partial counts loadgen had
+	// (schema 5.24, probatorium#441). A separate array on purpose: a reader
+	// that predates it reads target_rps and p99 out of rated_passes, and a pass
+	// that sent nothing would read there as a perfect pass.
+	RatedPassesNotKept []ratedPassFile `json:"rated_passes_not_kept,omitempty"`
+
+	// LoadClass is the scenario's client-load class, heavy or light
+	// (scenarios.ClientLoadOf). Recorded on every cell that drove load.
+	LoadClass string `json:"load_class,omitempty"`
+	// ClientLockWaitS is how long the cell waited for the cross-arch client
+	// lock before it started (probatorium#442). started_at is stamped after
+	// the wait, so the per-scenario CPU window never includes it.
+	ClientLockWaitS float64 `json:"client_lock_wait_s,omitempty"`
+	// PassWindows is every interval the cell drove load: the saturation pass
+	// and each rated pass attempted, kept or skipped. The cross-arch overlap
+	// check reads them (report.CheckArchOverlap).
+	PassWindows []passWindowFile `json:"pass_windows,omitempty"`
 }
 
-// ratedPassFile is one rated pass recorded in the per-cell JSON.
-type ratedPassFile struct {
-	TargetRPS float64       `json:"target_rps"`
-	P99       time.Duration `json:"p99"`
+// passWindowFile is one load pass's interval on the loadgen host's clock: from
+// just before loadgen starts (its warmup is inside) to just after it returns.
+type passWindowFile struct {
+	Kind      string    `json:"kind"` // report.LoadKindSaturation | report.LoadKindRated
+	TargetRPS float64   `json:"target_rps,omitempty"`
+	Start     time.Time `json:"start"`
+	End       time.Time `json:"end"`
 }
+
+// ratedPassFile is one rated pass recorded in the per-cell JSON: its target
+// and CO-corrected p99 (the two keys every reader has used) and, since schema
+// 5.24, the rate loadgen achieved, its errors and a status. The mage merge
+// reads the same type (ratedPassWire), so the two cannot drift.
+type ratedPassFile = report.RatedPassRecord
 
 // runManifest is the top-level summary written next to per-cell files.
 type runManifest struct {
@@ -474,9 +539,16 @@ func run(cfg Config) error {
 	if v := os.Getenv("BENCH_RATED"); v == "1" || v == "true" {
 		cfg.RatedMode = true
 	}
+	if _, _, err := parseCellGlob(cfg.RatedCells); err != nil {
+		return fmt.Errorf("-rated-cells: %w", err)
+	}
 	if cfg.RatedMode {
-		fmt.Fprintf(os.Stderr, "probatorium-runner: rated mode ON (fractions=%v duration=%s)\n",
-			cfg.RatedFractions, cfg.RatedDuration)
+		scope := cfg.RatedCells
+		if scope == "" {
+			scope = "every cell"
+		}
+		fmt.Fprintf(os.Stderr, "probatorium-runner: rated mode ON (fractions=%v duration=%s cells=%s)\n",
+			cfg.RatedFractions, cfg.RatedDuration, scope)
 	}
 	fmt.Fprintf(os.Stderr, "probatorium-runner: seed=%d\n", cfg.Seed)
 
@@ -575,6 +647,19 @@ func run(cfg Config) error {
 	}
 
 	schedule := interleave.Schedule(cfg.Runs, effSc, srvs)
+	schedule, err = orderSchedule(schedule, cfg.CellOrder)
+	if err != nil {
+		return err
+	}
+	lock, err := newClientLock(cfg.ClientLock, cfg.ClientLockPolicy, os.Stderr)
+	if err != nil {
+		return err
+	}
+	if cfg.ClientLock != "" && cfg.Target == "" {
+		return errors.New("-client-lock applies to remote-target mode only (-target)")
+	}
+	lock.maxHold, lock.maxWait = cfg.clientLockLimits()
+	cfg.lock = lock
 
 	if cfg.ResumeFrom != "" {
 		full := len(schedule)
@@ -597,6 +682,20 @@ func run(cfg Config) error {
 		for _, cell := range schedule {
 			_, _ = fmt.Fprintf(os.Stdout, "run%d %s/%s\n",
 				cell.RunIdx, cell.Scenario.Name(), cell.Server.Name())
+		}
+		// The rated half goes to stderr: mage Bench parses stdout
+		// ("run<N> <scenario>/<server>") to size the hang guard, and its
+		// dry-run inherits BENCH_RATED=1 from a rated BenchTier.
+		if cfg.RatedMode {
+			rated := 0
+			for _, cell := range schedule {
+				if id := cell.Scenario.Name() + "/" + cell.Server.Name(); cfg.ratesCell(id) {
+					rated++
+					_, _ = fmt.Fprintf(os.Stderr, "rated run%d %s\n", cell.RunIdx, id)
+				}
+			}
+			_, _ = fmt.Fprintf(os.Stderr, "probatorium-runner: dry-run; the rated sweep runs on %d of the %d cells (-rated-cells %q) once each saturation pass is clean\n",
+				rated, len(schedule), cfg.RatedCells)
 		}
 		return nil
 	}
@@ -647,6 +746,17 @@ func run(cfg Config) error {
 		}
 		fmt.Fprintf(os.Stderr, "[%d/%d] run=%d scenario=%s server=%s\n",
 			i+1, len(schedule), cell.RunIdx, cell.Scenario.Name(), cell.Server.Name())
+
+		// Services this process started (-services local): the cell that
+		// writes bench_writes starts from an empty table. On the cluster
+		// (-services none) handles is nil and ansible does it per column.
+		if rerr := resetWritesBefore(rootCtx, handles, cell.Scenario.Name()); rerr != nil {
+			msg := "pg-tmpfs-guard: bench_writes was not emptied before this cell: " + rerr.Error()
+			fmt.Fprintf(os.Stderr, "  %s\n", msg)
+			writeSkippedCellFile(cfg, cell, msg)
+			sink.recordRun(cell, cellOutcome{Status: report.CellDNF, ErrorMsg: msg}, cfg.RatedMode)
+			continue
+		}
 
 		res, cerr := executeCell(rootCtx, cfg, cell)
 		// recordRun keeps per-run statuses (schema v5.4) so a later OK
@@ -708,6 +818,20 @@ func run(cfg Config) error {
 	return firstErr
 }
 
+// writeResetter is what resetWritesBefore needs of *services.Handles.
+type writeResetter interface {
+	ResetWrites(ctx context.Context) error
+}
+
+// resetWritesBefore empties the write table before a cell of a scenario that
+// writes it, and does nothing for any other scenario.
+func resetWritesBefore(ctx context.Context, w writeResetter, scenario string) error {
+	if scenario != scenarios.DriverPGWrite {
+		return nil
+	}
+	return w.ResetWrites(ctx)
+}
+
 // cellOutcome bundles the artefacts of one cell run for the orchestrator.
 type cellOutcome struct {
 	Result       *loadgen.Result
@@ -717,6 +841,11 @@ type cellOutcome struct {
 	// empty when rated mode was off. Threaded into report.CellResult so
 	// Aggregate can reduce it into LatencyAtSLO.
 	RatedSamples []report.RatedSample
+
+	// RatedPasses is every pass of the rated sweep, kept or not, in fraction
+	// order (schema 5.24, probatorium#441). Threaded into report.CellResult
+	// beside RatedSamples; it does not feed LatencyAtSLO.
+	RatedPasses []report.RatedPassRecord
 
 	// Status is the classified outcome of this cell (schema v5.3).
 	// ErrorMsg is the synthesised per-cell error string it was classified
@@ -810,6 +939,9 @@ func (s *resultsSink) recordRun(cell interleave.Cell, out cellOutcome, rated boo
 		cr.HistogramsB64 = append(cr.HistogramsB64, out.HistogramB64)
 		if rated {
 			cr.RatedSamples = append(cr.RatedSamples, out.RatedSamples)
+			if len(out.RatedPasses) > 0 {
+				cr.RatedPassRecords = append(cr.RatedPassRecords, out.RatedPasses)
+			}
 		}
 	}
 	cr.Status = reduceCellStatus(cr.RunStatuses, len(cr.Samples) > 0, s.demoted[key])
@@ -1176,6 +1308,40 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		probeAddr = bindAddr
 	}
 
+	// The cross-arch client lock (probatorium#442): a heavy cell holds it from
+	// here to the end of its rated sweep, so no heavy cell of the other arch
+	// loads the shared loadgen host meanwhile. The wait is not part of the
+	// cell: started_at is stamped after it, which keeps the idle wait out of
+	// the per-scenario CPU window (started_at + warmup .. completed_at).
+	cellRes.LoadClass = string(scenarios.ClientLoadOf(cell.Scenario.Name()))
+	releaseLock, waited, lerr := cfg.lock.acquire(parent, cell.Scenario.Name())
+	if lerr != nil {
+		// Only a cancelled wait is a harness-side interruption; any other lock
+		// error (open, flock) is a failure of this cell and must not be
+		// merged as one.
+		prefix := "client-lock: "
+		if errors.Is(lerr, context.Canceled) || errors.Is(lerr, context.DeadlineExceeded) {
+			prefix = "interrupted: "
+		}
+		cellRes.Error = prefix + lerr.Error()
+		cellRes.ClientLockWaitS = waited.Seconds() // what a refused or cancelled wait cost
+		return cellOutcome{}, lerr
+	}
+	defer releaseLock()
+	if waited > 0 {
+		cellRes.ClientLockWaitS = waited.Seconds()
+		cellRes.StartedAt = time.Now().UTC()
+		// The SUT was probed before the wait. After minutes of idle it may
+		// have died, and the cell would burn its window against a dead port
+		// while holding the lock, the failure the probe exists to prevent.
+		if waited >= reprobeAfterLockWait && probeAddr != "" {
+			if perr := probeSUT(parent, probeAddr); perr != nil {
+				cellRes.Error = "server-down: probe after the client-lock wait: " + perr.Error()
+				return cellOutcome{}, errors.New(cellRes.Error)
+			}
+		}
+	}
+
 	lgCfg := buildCellConfig(cell, lgURL, cfg)
 
 	timeout := 5*cfg.Warmup + 2*cfg.Duration + 60*time.Second
@@ -1187,7 +1353,10 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		cellRes.Error = "loadgen.New: " + err.Error()
 		return cellOutcome{}, err
 	}
+	satStart := time.Now().UTC()
 	res, err := bm.Run(cellCtx)
+	cellRes.PassWindows = append(cellRes.PassWindows, passWindowFile{
+		Kind: report.LoadKindSaturation, Start: satStart, End: time.Now().UTC()})
 	if err != nil {
 		cellRes.Error = loadgenRunCellError(parent, err, probeAddr)
 		return cellOutcome{}, errors.New(cellRes.Error)
@@ -1245,8 +1414,13 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		// Suspect: keep the measurement — surfacing the number next to
 		// the flag is the point of the status — but skip the rated sweep
 		// below, whose targets would anchor on a saturation figure we
-		// just flagged.
+		// just flagged. A cell in the rated scope records each pass it did
+		// not run (probatorium#441): the skip is never silent.
 		fmt.Fprintf(os.Stderr, "  cell flagged: %s\n", v.ErrMsg)
+		if cfg.ratesCell(cell.Scenario.Name() + "/" + cell.Server.Name()) {
+			oc.RatedPasses = notRunRatedPasses(cfg, report.RatedReasonCellFlagged, v.ErrMsg)
+			cellRes.RatedPassesNotKept = oc.RatedPasses
+		}
 		return oc, nil
 	}
 
@@ -1256,13 +1430,33 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 	// correction is applied by loadgen itself — never hand-roll a pacer here,
 	// which would defeat the correction. The saturation pass is reused as the
 	// scale anchor, so the targets stay adapter-relative.
-	if cfg.RatedMode && res != nil && res.RequestsPerSec > 0 {
+	if cfg.ratesCell(cell.Scenario.Name()+"/"+cell.Server.Name()) && res != nil && res.RequestsPerSec > 0 {
 		cellRes.SaturationModeRPS = res.RequestsPerSec
-		samples, passes := runRatedSweep(parent, cfg, lgCfg, res.RequestsPerSec)
-		oc.RatedSamples = samples
-		cellRes.RatedPasses = passes
+		sw := runRatedSweep(parent, cfg, lgCfg, res.RequestsPerSec)
+		oc.RatedSamples = sw.samples
+		oc.RatedPasses = sw.all
+		cellRes.RatedPasses = sw.kept
+		cellRes.RatedPassesNotKept = sw.notKept
+		cellRes.PassWindows = append(cellRes.PassWindows, sw.windows...)
+	} else if cfg.ratesCell(cell.Scenario.Name() + "/" + cell.Server.Name()) {
+		// In the rated scope, but the saturation pass measured no rate to
+		// take fractions of.
+		oc.RatedPasses = notRunRatedPasses(cfg, report.RatedReasonNoSatRate, "the saturation pass measured no requests per second")
+		cellRes.RatedPassesNotKept = oc.RatedPasses
 	}
 	return oc, nil
+}
+
+// orderSchedule applies -cell-order to the schedule: forward (or empty) keeps
+// the registry order, reverse walks each run last to first (probatorium#442).
+func orderSchedule(schedule []interleave.Cell, order string) ([]interleave.Cell, error) {
+	switch order {
+	case "", "forward":
+		return schedule, nil
+	case "reverse":
+		return interleave.ReverseWithinRuns(schedule), nil
+	}
+	return nil, fmt.Errorf("-cell-order %q: want forward or reverse", order)
 }
 
 // completedCell carries the facts classifyCompletedCell folds into a
@@ -1494,17 +1688,73 @@ func hostPortFromURL(raw string) (string, bool) {
 	return net.JoinHostPort(u.Hostname(), port), true
 }
 
+// ratesCell reports whether the cell "<scenario>/<server>" gets the rated
+// sweep once its saturation pass comes back clean: rated mode is on and the
+// cell matches -rated-cells. run() rejects a malformed -rated-cells before
+// any cell runs, so a parse error here cannot happen and rates nothing.
+func (c Config) ratesCell(id string) bool {
+	if !c.RatedMode {
+		return false
+	}
+	include, exclude, err := parseCellGlob(c.RatedCells)
+	if err != nil {
+		return false
+	}
+	return matchCellGlob(include, exclude, id)
+}
+
+// ratedBench is the one method of *loadgen.Benchmarker a rated pass uses.
+type ratedBench interface {
+	Run(ctx context.Context) (*loadgen.Result, error)
+}
+
+// newRatedBench builds the loadgen for one rated pass. It is a variable so a
+// test can hand runRatedSweep a fake result (an under-delivered pass, an
+// errored one, a failed construction) without a server that misbehaves on cue.
+var newRatedBench = func(cfg loadgen.Config) (ratedBench, error) {
+	bm, err := loadgen.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return bm, nil
+}
+
+// ratedSweep is what one cell's rated sweep produced: the (target, p99) samples
+// of the kept passes that latency_at_slo is built from, the passes in the two
+// on-disk arrays, every pass in fraction order, and the pass windows.
+type ratedSweep struct {
+	samples []report.RatedSample
+	kept    []ratedPassFile
+	notKept []ratedPassFile
+	all     []ratedPassFile
+	windows []passWindowFile
+}
+
+func (sw *ratedSweep) add(rec ratedPassFile) {
+	sw.all = append(sw.all, rec)
+	if rec.Status == report.RatedPassOK {
+		sw.kept = append(sw.kept, rec)
+		sw.samples = append(sw.samples, report.RatedSample{TargetRPS: rec.TargetRPS, P99: rec.P99})
+		return
+	}
+	sw.notKept = append(sw.notKept, rec)
+}
+
 // runRatedSweep drives one rated (closed-loop, CO-corrected) pass per
-// configured fraction of saturationRPS, returning the (target, P99) samples
-// for aggregation plus the on-disk pass records. A pass that errors or returns
-// zero requests is skipped rather than failing the cell — a partial sweep is
-// still useful, and the saturation pass already succeeded.
-func runRatedSweep(parent context.Context, cfg Config, base loadgen.Config, saturationRPS float64) ([]report.RatedSample, []ratedPassFile) {
-	var samples []report.RatedSample
-	var passes []ratedPassFile
+// configured fraction of saturationRPS. A pass that errors or returns zero
+// requests does not fail the cell (a partial sweep is still useful, and the
+// saturation pass already succeeded) and is not kept for latency_at_slo, but it
+// is recorded with a status and a reason: every fraction leaves exactly one
+// record (probatorium#441). A pass that drove no load (loadgen would not
+// build) has no pass window.
+func runRatedSweep(parent context.Context, cfg Config, base loadgen.Config, saturationRPS float64) ratedSweep {
+	var sw ratedSweep
 	for _, frac := range cfg.RatedFractions {
 		target := saturationRPS * frac
 		if target <= 0 {
+			sw.add(ratedPassFile{Fraction: frac, TargetRPS: target, Status: report.RatedPassNotRun,
+				Reason: report.RatedReasonBadTarget, Detail: fmt.Sprintf("target %.0f", target),
+				Start: time.Now().UTC(), End: time.Now().UTC()})
 			continue
 		}
 		lgCfg := base
@@ -1513,22 +1763,126 @@ func runRatedSweep(parent context.Context, cfg Config, base loadgen.Config, satu
 
 		timeout := 5*cfg.Warmup + 2*cfg.RatedDuration + 60*time.Second
 		ctx, cancel := context.WithTimeout(parent, timeout)
-		bm, err := loadgen.New(lgCfg)
+		bm, err := newRatedBench(lgCfg)
 		if err != nil {
 			cancel()
 			fmt.Fprintf(os.Stderr, "  rated pass target=%.0f: loadgen.New: %v\n", target, err)
+			now := time.Now().UTC()
+			sw.add(ratedPassFile{Fraction: frac, TargetRPS: target, Status: report.RatedPassNotRun,
+				Reason: report.RatedReasonLoadgenNew, Detail: err.Error(), Start: now, End: now})
 			continue
 		}
+		passStart := time.Now().UTC()
 		rres, err := bm.Run(ctx)
 		cancel()
-		if err != nil || rres == nil || rres.Requests == 0 {
-			fmt.Fprintf(os.Stderr, "  rated pass target=%.0f: skipped (err=%v)\n", target, err)
-			continue
+		passEnd := time.Now().UTC()
+		sw.windows = append(sw.windows, passWindowFile{
+			Kind: report.LoadKindRated, TargetRPS: target, Start: passStart, End: passEnd})
+		rec := newRatedPassRecord(frac, target, cfg.RatedDuration, rres, err, parent.Err() != nil, passStart, passEnd)
+		if rec.Status != report.RatedPassOK {
+			// The text up to the closing parenthesis is the line the census
+			// scripts match ("rated pass target=N: skipped (err=...)"); the
+			// reason class goes after it so they keep matching.
+			fmt.Fprintf(os.Stderr, "  rated pass target=%.0f: skipped (err=%v) reason=%s\n", target, err, rec.Reason)
 		}
-		samples = append(samples, report.RatedSample{TargetRPS: target, P99: rres.Latency.P99})
-		passes = append(passes, ratedPassFile{TargetRPS: target, P99: rres.Latency.P99})
+		sw.add(rec)
 	}
-	return samples, passes
+	return sw
+}
+
+// loadgenSchedulerWait reads loadgen's Result.SchedulerWait and
+// SchedulerWaitReason (scheduler_wait, scheduler_wait_reason: the rated wait
+// between ticks and why, loadgen v1.4.16 and later) by field name, so the
+// runner still builds against a loadgen that has neither (v1.4.15: both read
+// empty). Once go.mod pins v1.4.16 or later this can be a plain field copy.
+func loadgenSchedulerWait(res any) (wait, reason string) {
+	v := reflect.ValueOf(res)
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return "", ""
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return "", ""
+	}
+	field := func(name string) string {
+		if f := v.FieldByName(name); f.IsValid() && f.Kind() == reflect.String {
+			return f.String()
+		}
+		return ""
+	}
+	return field("SchedulerWait"), field("SchedulerWaitReason")
+}
+
+// newRatedPassRecord turns what loadgen returned for one rated pass into its
+// record. A pass is kept (status ok) exactly when loadgen returned no error and
+// a result with requests: the condition under which the runner has always kept
+// one. Anything else is skipped, with the reason and whatever counts loadgen
+// had. interrupted says the run's own context was cancelled, which makes an
+// error an interruption rather than a failure of the pass.
+func newRatedPassRecord(frac, target float64, window time.Duration, res *loadgen.Result, runErr error, interrupted bool, start, end time.Time) ratedPassFile {
+	rec := ratedPassFile{Fraction: frac, TargetRPS: target, Start: start, End: end}
+	if res != nil {
+		rec.AchievedRPS = res.RequestsPerSec
+		if target > 0 {
+			rec.AchievedRatio = res.RequestsPerSec / target
+		}
+		rec.Requests, rec.Errors = res.Requests, res.Errors
+		rec.ConnectErrors, rec.DialRetries, rec.CloseAborts = res.ConnectErrors, res.DialRetries, res.CloseAborts
+		d := res.Duration
+		if d <= 0 {
+			d = window
+		}
+		rec.Duration = res.Duration
+		rec.ShortfallRequests = int64(math.Round(target*d.Seconds())) - res.Requests - res.Errors
+		rec.P50, rec.P999, rec.Max = res.Latency.P50, res.Latency.P999, res.Latency.Max
+		rec.LoadgenVersion = res.LoadgenVersion
+		rec.SchedulerWait, rec.SchedulerWaitReason = loadgenSchedulerWait(res)
+	}
+	switch {
+	case runErr != nil:
+		rec.Status, rec.Reason, rec.Detail = report.RatedPassSkipped, report.RatedReasonRunError, runErr.Error()
+	case res == nil:
+		rec.Status, rec.Reason = report.RatedPassSkipped, report.RatedReasonNilResult
+	case res.Requests == 0:
+		rec.Status, rec.Reason = report.RatedPassSkipped, report.RatedReasonZeroRequests
+	default:
+		rec.Status = report.RatedPassOK
+		rec.P99 = res.Latency.P99
+	}
+	// A cancelled run (SIGTERM reaches the runner) is not a failure of the
+	// pass. Real loadgen returns a short, error-free result when its context
+	// is cancelled mid-window and nothing at all for the passes that follow, so
+	// the error is not what shows it; the parent context is. A pass that is not
+	// ok is an interruption whatever it returned. A pass that is ok keeps its
+	// status (the keep rule is main's: error-free and with requests), and says
+	// it was cut short when its measured window is shorter than the planned one.
+	if interrupted {
+		switch {
+		case rec.Status != report.RatedPassOK:
+			// Keep what the pass was before the cancel took its name.
+			was := rec.Reason
+			if rec.Detail != "" {
+				was += ": " + rec.Detail
+			}
+			rec.Reason, rec.Detail = report.RatedReasonInterrupted, "was "+was
+		case rec.Status == report.RatedPassOK && res.Duration < window*95/100:
+			rec.Reason = report.RatedReasonInterrupted
+			rec.Detail = fmt.Sprintf("the run was cancelled mid-pass: measured %s of %s; kept, as the keep rule has always done", res.Duration.Round(time.Millisecond), window)
+		}
+	}
+	return rec
+}
+
+// notRunRatedPasses is the record of a sweep that did not start: one not_run
+// pass per configured fraction, with the reason the sweep was skipped.
+func notRunRatedPasses(cfg Config, reason, detail string) []ratedPassFile {
+	out := make([]ratedPassFile, 0, len(cfg.RatedFractions))
+	for _, frac := range cfg.RatedFractions {
+		out = append(out, ratedPassFile{Fraction: frac, Status: report.RatedPassNotRun, Reason: reason, Detail: detail})
+	}
+	return out
 }
 
 // adapterServer adapts an [servers.Adapter] to the in-process
@@ -1609,6 +1963,7 @@ func featureSetFor(a servers.Adapter, tlsReady bool) servers.FeatureSet {
 	fs.Middleware = a.Capabilities.Middleware
 	fs.WS = a.Capabilities.WS
 	fs.SSE = a.Capabilities.SSE
+	fs.StreamWriter = a.Capabilities.StreamWriter
 	// TLS is only advertised when a shared terminator is actually wired
 	// (-tls-terminator). Adapters declare Capabilities.TLS=true for "could
 	// be fronted by a terminator", but without one the cleartext loopback
@@ -1663,6 +2018,7 @@ func remoteFeatureSet() servers.FeatureSet {
 		SSE:           true,
 		TLS:           true,
 		AsyncHandlers: true,
+		StreamWriter:  true,
 	}
 }
 
@@ -1670,49 +2026,28 @@ func remoteFeatureSet() servers.FeatureSet {
 // negations) against the "<scenario>/<server>" cell ids. Behaviour
 // mirrors perfmatrix's runner so muscle-memory carries over.
 func filterCells(scs []scenarios.Scenario, advs []servers.Adapter, glob string) ([]scenarios.Scenario, []servers.Adapter, error) {
+	// No glob is "every cell", which leaves the named-only scenarios out
+	// (scenarios.SelectablePatterns).
 	if glob == "" || glob == "*" {
-		return scs, advs, nil
-	}
-	var include, exclude []string
-	for _, part := range strings.Split(glob, ",") {
-		p := strings.TrimSpace(part)
-		if p == "" {
-			continue
-		}
-		if strings.HasPrefix(p, "!") {
-			exclude = append(exclude, p[1:])
-		} else {
-			include = append(include, p)
-		}
-	}
-	if len(include) == 0 {
-		include = []string{"*"}
-	}
-	for _, g := range append(include, exclude...) {
-		if _, err := path.Match(g, "probe/probe"); err != nil {
-			return nil, nil, fmt.Errorf("invalid glob %q: %w", g, err)
-		}
-	}
-	matchAny := func(patterns []string, id string) bool {
-		for _, g := range patterns {
-			if g == "*" {
-				return true
-			}
-			if ok, _ := path.Match(g, id); ok {
-				return true
+		every := make([]scenarios.Scenario, 0, len(scs))
+		for _, s := range scs {
+			if !scenarios.IsNamedOnly(s) {
+				every = append(every, s)
 			}
 		}
-		return false
+		return every, advs, nil
+	}
+	include, exclude, err := parseCellGlob(glob)
+	if err != nil {
+		return nil, nil, err
 	}
 	scKeep := map[string]bool{}
 	advKeep := map[string]bool{}
 	for _, s := range scs {
+		patterns := scenarios.SelectablePatterns(s, include)
 		for _, a := range advs {
 			id := s.Name() + "/" + a.Name
-			if !matchAny(include, id) {
-				continue
-			}
-			if matchAny(exclude, id) {
+			if !matchCellGlob(patterns, exclude, id) {
 				continue
 			}
 			scKeep[s.Name()] = true
@@ -1732,6 +2067,50 @@ func filterCells(scs []scenarios.Scenario, advs []servers.Adapter, glob string) 
 		}
 	}
 	return outS, outA, nil
+}
+
+// parseCellGlob splits a comma-separated cell glob into its include and
+// "!"-prefixed exclude patterns over "<scenario>/<server>", and rejects a
+// malformed pattern. No include pattern (a blank glob, or only exclusions)
+// includes every cell.
+func parseCellGlob(glob string) (include, exclude []string, err error) {
+	for _, part := range strings.Split(glob, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "!") {
+			exclude = append(exclude, p[1:])
+		} else {
+			include = append(include, p)
+		}
+	}
+	if len(include) == 0 {
+		include = []string{"*"}
+	}
+	for _, g := range append(include, exclude...) {
+		if _, err := path.Match(g, "probe/probe"); err != nil {
+			return nil, nil, fmt.Errorf("invalid glob %q: %w", g, err)
+		}
+	}
+	return include, exclude, nil
+}
+
+// matchCellGlob reports whether the cell id matches an include pattern and
+// no exclude pattern of a parsed cell glob.
+func matchCellGlob(include, exclude []string, id string) bool {
+	matchAny := func(patterns []string) bool {
+		for _, g := range patterns {
+			if g == "*" {
+				return true
+			}
+			if ok, _ := path.Match(g, id); ok {
+				return true
+			}
+		}
+		return false
+	}
+	return matchAny(include) && !matchAny(exclude)
 }
 
 // requiredServiceKinds inspects the effective scenario set and returns

@@ -33,8 +33,14 @@ name: PR Validation
 # This workflow ONLY runs when a maintainer explicitly adds the
 # `cluster-ok` label to the PR (or kicks it via workflow_dispatch),
 # AND the head branch lives in this repository — the label gates who
-# approves, the head-repo check gates whose code runs. A fork PR never
-# reaches the cluster, labelled or not.
+# approves, the head-repo check gates whose code runs. That check keeps
+# a fork PR off the cluster only while the PR leaves this file alone:
+# on pull_request the workflow files come from the PR's merge ref, so a
+# fork PR can drop the check, or add a workflow of its own that names
+# the cluster's labels. What holds such a PR is the fork-PR approval
+# policy (all_external_contributors), so a maintainer must never
+# "Approve and run" a fork PR that touches .github/. That policy does
+# not hold an organization member's fork PR (goceleris/celeris#864).
 #
 # It also re-validates on `synchronize` while the label is still
 # present (probatorium#360). Requiring the label to be re-applied by
@@ -46,11 +52,13 @@ name: PR Validation
 # alone, while the checks list implied a cluster safety net that did
 # not exist.
 #
-# This grants no new capability. The head-repo check already confines
-# every cluster-touching run to a branch in this repository, which
-# requires write access; anyone who can push such a branch can already
-# add the label. What changes is only how often a maintainer has to
-# re-apply it, which was the whole reason the gate went unused.
+# This grants no new capability. As this file is written, the head-repo
+# check confines its cluster runs to a branch in this repository, which
+# requires write access, and anyone who can push such a branch can
+# already add the label. (A fork PR that edits this file is held only by
+# the approval policy; see the security gate above.) What changes is
+# only how often a maintainer has to re-apply it, which was the whole
+# reason the gate went unused.
 
 on:
   pull_request:
@@ -108,7 +116,9 @@ jobs:
     # The pull_request path additionally requires the head branch to
     # live in THIS repository: a fork PR must never reach the
     # self-hosted cluster, even if the label is applied — the label
-    # gates who approves, this gates whose code runs.
+    # gates who approves, this gates whose code runs. It holds only for
+    # a fork PR that leaves this file alone; the header says what holds
+    # one that edits it.
     #
     # `labeled` fires for EVERY label, so it is matched on the label
     # that was actually added; `synchronize` has no such field and is
@@ -139,7 +149,12 @@ jobs:
     name: bootstrap cluster runners
     needs: guard
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 25, not 15: the bootstrap fetches a 215 MiB actions-runner
+    # tarball per host on a cold cache, and a slow-network day took
+    # 13m05s of a 15-minute budget and cancelled the nightly
+    # (probatorium#387). The cache added there removes the fetch from
+    # every later run; this is the headroom for the first one.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,18 +182,21 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.0"
+          go-version: "1.27.4"
           cache: true
 
       - name: Install mage
         # mage isn't in the root go.mod; install it into GOPATH/bin
-        # ahead of every mage invocation. Cheap (~5s) and avoids
-        # `go run github.com/magefile/mage` which needs mage in
-        # go.mod.
+        # ahead of every mage invocation, at the version the CI tools
+        # module names and its go.sum hashes (.github/tools; Dependabot
+        # bumps it), so a mage release cannot change a tier run
+        # (probatorium#458). `tool` installs every tool that module
+        # lists (mage, actionlint).
         run: |
-          go install github.com/magefile/mage@latest
+          go install -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" tool
+          "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Use bootstrap-provisioned ansible
@@ -275,7 +293,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: matrix-pr-results-${{ github.run_id }}
           path: results/

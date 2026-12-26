@@ -1,0 +1,22 @@
+diff --git a/internal/engine/epoll/loop.go b/internal/engine/epoll/loop.go
+index 9e6c37d..ed3ade2 100644
+--- a/internal/engine/epoll/loop.go
++++ b/internal/engine/epoll/loop.go
+@@ -779,7 +779,7 @@ func (l *Loop) run(ctx context.Context) {
+ 				// walk: checkTimeouts runs when something is due (sweepDue,
+ 				// celeris#1430). The wake-up and the read of the timerfd are the
+ 				// same as before.
+-				if l.sweepDue(mono.Now()) {
++				if mono.Now()-l.lastSweep >= 1_000_000_000 { // ISOLATION BUILD main-skip (never pushed): main's code, one walk a second
+ 					l.checkTimeouts()
+ 				}
+ 				timerOnly = n == 1
+@@ -1002,7 +1002,7 @@ func (l *Loop) run(ctx context.Context) {
+ 		if l.tickCounter&gate == 0 {
+ 			// The clock is read at a gate hit only, one iteration in 32.
+ 			gateNow := mono.Now()
+-			if d := gateNow - l.lastSweep; d < 0 || (d >= int64(sweepFloor) && l.sweepDue(gateNow)) {
++			if d := gateNow - l.lastSweep; d < 0 || d >= 1_000_000_000 { // ISOLATION BUILD main-skip: one walk a second
+ 				l.checkTimeouts()
+ 			}
+ 		}

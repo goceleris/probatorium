@@ -1,0 +1,2 @@
+nested-par4-stream0 norace TestNested HM_DRIVER=nested HM_ADDR=postgres://postgres@hm-pg:5432/postgres?sslmode=disable HM_PAR=4 HM_RUNS=30 HM_STREAMING=0 HM_CALLS=1 HM_SECS=1
+nested-par4-stream1 norace TestNested HM_DRIVER=nested HM_ADDR=postgres://postgres@hm-pg:5432/postgres?sslmode=disable HM_PAR=4 HM_RUNS=30 HM_STREAMING=1 HM_CALLS=1 HM_SECS=1

@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -102,14 +103,20 @@ var (
 )
 
 // sutEnvForbiddenKeys are the variables that change WHICH binary or
-// loader runs rather than how it behaves; a passthrough into a
-// root-launched SUT must not be able to set them.
+// loader runs rather than how it behaves, and the harness's own endpoints;
+// a passthrough into a root-launched SUT must not be able to set them.
+// PROBATORIUM_DEBUG_ADDR is where the bench server serves /debug/vars
+// (servers/celeris/debugvars.go): run_bench_cell.yml sets it from
+// bench_debug_port and points the observer at the same port, so an override
+// would move the listener away from the observer and leave the cell's
+// engine counters silently absent (CodeRabbit on probatorium#411).
 var sutEnvForbiddenKeys = map[string]bool{
-	"PATH":            true,
-	"LD_PRELOAD":      true,
-	"LD_LIBRARY_PATH": true,
-	"LD_AUDIT":        true,
-	"HOME":            true,
+	"PATH":                   true,
+	"LD_PRELOAD":             true,
+	"LD_LIBRARY_PATH":        true,
+	"LD_AUDIT":               true,
+	"HOME":                   true,
+	"PROBATORIUM_DEBUG_ADDR": true,
 }
 
 // parseSUTEnv parses the BENCH_SUT_ENV format "KEY=VALUE[,KEY=VALUE]".
@@ -149,6 +156,30 @@ func parseSUTEnv(s string) (map[string]string, error) {
 	return out, nil
 }
 
+// validateSUTEnvMap applies parseSUTEnv's per-entry rules to an env given
+// as a map (a registry column's SUTEnv, celeris#585): the same key and
+// value charsets and the same forbidden keys, because the map reaches the
+// same root-launched process through the same playbook.
+func validateSUTEnvMap(env map[string]string) error {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !sutEnvKeyRE.MatchString(k) {
+			return fmt.Errorf("key %q must match %s", k, sutEnvKeyRE)
+		}
+		if sutEnvForbiddenKeys[k] {
+			return fmt.Errorf("key %q is not allowed through the SUT env passthrough", k)
+		}
+		if v := env[k]; !sutEnvValueRE.MatchString(v) {
+			return fmt.Errorf("value of %s (%q) must match %s (no whitespace, quotes or shell metacharacters)", k, v, sutEnvValueRE)
+		}
+	}
+	return nil
+}
+
 // sutEnvExtraVars renders the override set as the JSON `--extra-vars`
 // payload ({"bench_sut_env": {KEY: VALUE}}) so the playbook receives a
 // real dict for `combine()`.
@@ -175,4 +206,44 @@ func sutEnvString(env map[string]string) string {
 		parts = append(parts, k+"="+env[k])
 	}
 	return strings.Join(parts, " ")
+}
+
+// nicIRQPlacementFile is the record ansible/tasks/nic_irq_placement.yml
+// writes into the bench run directory on a host that applies the standing
+// NIC interrupt placement (goceleris/celeris#1036).
+const nicIRQPlacementFile = "nic-irq-placement.json"
+
+// readNICIRQPlacement returns the NIC interrupt placement the bench ran
+// under on host, or nil when the host applied none (no file: every amd64 run,
+// msr1 with the placement variable emptied). The run directory is
+// resultsDir/<TS>-bench-<host>; the timestamp is taken per host by the
+// controller, so the directory is found by glob. Bench makes a fresh resultsDir per
+// invocation, so a host has one run dir in it; more than one would fold cells that ran
+// under different placements into one document, so that is an error. A file that exists but does
+// not parse, or that records an unverified pin, is an error: the artifact must
+// not silently claim a placement the run did not have.
+func readNICIRQPlacement(resultsDir, host string) (*report.NICIRQPlacement, error) {
+	// Glob fails only on a malformed pattern, which a host name cannot make; no match means no placement.
+	matches, _ := filepath.Glob(filepath.Join(resultsDir, "*-bench-"+host, nicIRQPlacementFile))
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	if len(matches) > 1 {
+		return nil, fmt.Errorf("%d NIC IRQ placement records for %s in %s (%s): cells of different runs cannot share one placement",
+			len(matches), host, resultsDir, strings.Join(matches, ", "))
+	}
+	path := matches[0]
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	var p report.NICIRQPlacement
+	if err := json.Unmarshal(data, &p); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if !p.Verified || len(p.IRQs) == 0 {
+		return nil, fmt.Errorf("%s records a NIC IRQ placement that was not verified (verified=%t, %d irqs)",
+			path, p.Verified, len(p.IRQs))
+	}
+	return &p, nil
 }
