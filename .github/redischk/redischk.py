@@ -59,9 +59,17 @@ def counters():
 
 
 fails, all_bodies = [], set()
-for arm, binary in (("v1.5.11", "celeris_swv1511"), ("main 4772004e", "celeris_satwm")):
+def proc(pid):
+    """server threads now, and CPU seconds used so far"""
+    th = [l.split()[1] for l in open("/proc/%d/status" % pid) if l.startswith("Threads:")][0]
+    f = open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()
+    return int(th), (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+
+
+for arm, binary, extra in (("v1.5.11", "celeris_swv1511", {}), ("main 4772004e", "celeris_satwm", {}),
+                           ("main 4772004e, DIRECT_WAIT=netpoll", "celeris_satwm", {"CELERIS_REDIS_DIRECT_WAIT": "netpoll"})):
     log = open("/tmp/%s.log" % binary, "wb")
-    p = subprocess.Popen(["./bin/" + binary, "-bind", "127.0.0.1:%d" % PORT, "-engine", "adaptive-auto+upg-async"], stdout=log, stderr=log)
+    p = subprocess.Popen(["./bin/" + binary, "-bind", "127.0.0.1:%d" % PORT, "-engine", "adaptive-auto+upg-async"], stdout=log, stderr=log, env=dict(os.environ, **extra))
     for _ in range(100):
         try:
             socket.create_connection(("127.0.0.1", PORT), timeout=1).close()
@@ -80,7 +88,9 @@ for arm, binary in (("v1.5.11", "celeris_swv1511"), ("main 4772004e", "celeris_s
     for label, conns, each in (("1 connection", 1, 500), ("128 connections", 128, 200)):
         time.sleep(0.5)
         redis_cmd("CONFIG RESETSTAT")
+        cpu0 = proc(p.pid)[1]
         bodies, codes, secs = load(conns, each)
+        threads, cpu1 = proc(p.pid)
         time.sleep(0.5)
         c = counters()
         n = conns * each
@@ -89,11 +99,12 @@ for arm, binary in (("v1.5.11", "celeris_swv1511"), ("main 4772004e", "celeris_s
         print("   per request: GET calls %.4f (failed %d, rejected %d), bytes into Redis %.1f, bytes out of Redis %.1f, Redis reads %.3f, writes %.3f; new connections %d; command kinds %s" % (
             c["get_calls"] / n, c["get_failed"], c["get_rejected"], c["total_net_input_bytes"] / n, c["total_net_output_bytes"] / n, c["total_reads_processed"] / n,
             c["total_writes_processed"] / n, c["total_connections_received"], c["commands_seen"]))
+        print("   server: %d threads after the load, %.2f CPU s, %.0f req/s (hosted: indicative only)" % (threads, cpu1 - cpu0, n / secs))
         if codes != {200: n} or len(bodies) != 1 or c["get_calls"] != 10 * n or c["get_failed"] or c["get_rejected"]:
             fails.append("%s, %s" % (arm, label))
     p.kill()
     p.wait()
 if len(all_bodies) != 1:
     fails.append("bodies differ between arms: %s" % sorted(all_bodies))
-print("REDISCHK: %s" % ("SAME WORK: 10 GETs and one same body per request on both arms" if not fails else "DIFFERENT or FAILED: %s" % fails))
+print("REDISCHK: %s" % ("SAME WORK: 10 GETs and one same body per request on every arm" if not fails else "DIFFERENT or FAILED: %s" % fails))
 sys.exit(1 if fails else 0)
