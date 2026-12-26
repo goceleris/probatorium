@@ -1,0 +1,38 @@
+# Throwaway check of the driver-redis-pipeline cell's work. Lives only on ab/redischk-20261226; never merged. GitHub-hosted runners only.
+name: redischk
+on:
+  push:
+    branches: ["ab/redischk-20261226"]
+permissions:
+  contents: read
+jobs:
+  redischk:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:8.2-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: build both servers and the runner, seed Redis
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          for m in celeris_swv1511 celeris_satwm; do (cd "servers/$m" && CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/bin/$m" .); done
+          CGO_ENABLED=0 go build -trimpath -o bin/runner ./cmd/runner
+          ./bin/runner -seed-services "redis=127.0.0.1:6379"
+      - name: count Redis's work per request
+        run: |
+          sudo prlimit --pid "$$" --memlock=unlimited:unlimited
+          python3 -I .github/redischk/redischk.py
