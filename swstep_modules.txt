@@ -7,6 +7,10 @@ celeris_satwm5
 celeris_satwm6
 celeris_satwm7
 celeris_satwm8
+celeris_swkm1
+celeris_swkm2
+celeris_swkm3
+celeris_swkm4
 celeris_swkv1
 celeris_swkv2
 celeris_swkv3
