@@ -143,7 +143,7 @@ jobs:
         run: bash probatorium/tools/stresstally/checkout-cases.sh
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: celeris-${{ matrix.first_case }}/go.mod
+          go-version: "1.27.5"
           cache: false
       - name: go test on the bare-metal host
         shell: bash
