@@ -20,6 +20,10 @@ jobs:
         run: |
           python3 -I .github/satwide/WIDE/pair-read-wide-synth-test.py "$RUNNER_TEMP/synth" | tee "$RUNNER_TEMP/synth.out"
           grep -q '^SYNTH failed=0$' "$RUNNER_TEMP/synth.out"
+      - name: reader synthetic test, the copy for SATXamd64-rep-ad2 (seeds given as SEEDS@RUNDIR)
+        run: |
+          python3 -I .github/satwide/WIDE/pair-read-wide-ad2-synth-test.py "$RUNNER_TEMP/synth2" | tee "$RUNNER_TEMP/synth2.out"
+          grep -q '^SYNTH failed=0$' "$RUNNER_TEMP/synth2.out"
       - name: column tests, the deploy step's own build of every module (both arches), vet, gofmt (report only)
         run: |
           set -euo pipefail
