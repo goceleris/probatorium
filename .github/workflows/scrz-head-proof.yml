@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 5
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: "1.27.5"
@@ -22,10 +22,10 @@ jobs:
       - name: the tree is the head's tree plus this workflow only
         run: |
           set -euo pipefail
-          git log --oneline -3
-          git diff --name-only HEAD~1 HEAD
-          test "$(git diff --name-only HEAD~1 HEAD)" = ".github/workflows/scrz-head-proof.yml"
-          test "$(git rev-parse HEAD~1)" = "07cd758a3fa3a35b5d93e823727100a7b878b809"
+          git log --oneline -4
+          git merge-base --is-ancestor 07cd758a3fa3a35b5d93e823727100a7b878b809 HEAD
+          git diff --name-only 07cd758a3fa3a35b5d93e823727100a7b878b809 HEAD
+          test "$(git diff --name-only 07cd758a3fa3a35b5d93e823727100a7b878b809 HEAD)" = ".github/workflows/scrz-head-proof.yml"
       - name: build and vet the changed packages
         run: |
           set -euo pipefail
