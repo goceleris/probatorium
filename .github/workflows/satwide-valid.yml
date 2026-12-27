@@ -24,6 +24,10 @@ jobs:
         run: |
           python3 -I .github/satwide/WIDE/pair-read-wide-ad2-synth-test.py "$RUNNER_TEMP/synth2" | tee "$RUNNER_TEMP/synth2.out"
           grep -q '^SYNTH failed=0$' "$RUNNER_TEMP/synth2.out"
+      - name: reader synthetic test, the copy for the loop-count split (--tri)
+        run: |
+          python3 -I .github/satwide/WIDE/pair-read-wide-x-synth-test.py "$RUNNER_TEMP/synth3" | tee "$RUNNER_TEMP/synth3.out"
+          grep -q '^SYNTH failed=0$' "$RUNNER_TEMP/synth3.out"
       - name: column tests, the deploy step's own build of every module (both arches), vet, gofmt (report only)
         run: |
           set -euo pipefail
@@ -35,6 +39,35 @@ jobs:
           for m in $(cat swstep_modules.txt); do
             for a in amd64 arm64; do (cd "servers/$m" && GOOS=linux GOARCH=$a CGO_ENABLED=0 go vet . && echo "vet $m $a ok"); done
           done
+  loops:
+    name: the x arm starts main with 12 loops (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: start the main binary with the engine name of arm m and of arm x, read the loops it says
+        run: |
+          set -uo pipefail
+          echo "HOST arch=$(uname -m) cpus=$(nproc)"
+          (cd servers/celeris_satwm1 && CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/m1" .)
+          for e in epoll-auto+upg-async epoll-auto+upg-async-w12; do
+            "$RUNNER_TEMP/m1" -bind 127.0.0.1:8098 -engine "$e" > "$RUNNER_TEMP/$e.log" 2>&1 &
+            pid=$!
+            sleep 5
+            kill -0 "$pid" && echo "$e: running" || echo "$e: NOT running"
+            kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+            echo "== $e"; grep -i "loops=\|workers=" "$RUNNER_TEMP/$e.log" | head -3
+          done
+          grep -q 'loops=12' "$RUNNER_TEMP/epoll-auto+upg-async-w12.log" || { echo "FAIL: arm x does not say loops=12"; exit 1; }
+          echo "LOOPS ok"
   cells:
     name: cells ${{ matrix.engine }} ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}

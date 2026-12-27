@@ -302,6 +302,86 @@ var swWideColumns = []struct{ name, engine, module, pin string }{
 	{"satr-amd64-024-ad-w3-m6", "adaptive-auto+upg-async", "servers/celeris_satwm6", "v1.5.12-0.20261226181206-96196bb0ef47"},
 }
 
+// swWideTriColumns: the loop-count split on msr1 epoll (SATXarm64-rep-epx*,
+// coordinator msg_18e1a7e9c9e7): per seed v1.5.11 (v), main as it starts (m)
+// and main with Workers = 12 (x: the same binary as m, started with engineArg
+// as its -engine value, which the module's engine table maps to Workers 12).
+// engineArg is empty for v and m. Written by mk-wide-tri-x.py.
+var swWideTriColumns = []struct{ name, engine, engineArg, module, pin string }{
+	{"satr-arm64-145-ep-w1-x1", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm1", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-146-ep-w1-v1", "epoll-auto+upg-async", "", "servers/celeris_swkv1", "v1.5.11"},
+	{"satr-arm64-147-ep-w1-m1", "epoll-auto+upg-async", "", "servers/celeris_satwm1", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-148-ep-w1-v2", "epoll-auto+upg-async", "", "servers/celeris_swkv2", "v1.5.11"},
+	{"satr-arm64-149-ep-w1-m2", "epoll-auto+upg-async", "", "servers/celeris_satwm2", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-150-ep-w1-x2", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm2", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-151-ep-w1-m3", "epoll-auto+upg-async", "", "servers/celeris_satwm3", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-152-ep-w1-x3", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm3", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-153-ep-w1-v3", "epoll-auto+upg-async", "", "servers/celeris_swkv3", "v1.5.11"},
+	{"satr-arm64-154-ep-w1-x4", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm4", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-155-ep-w1-v4", "epoll-auto+upg-async", "", "servers/celeris_swkv4", "v1.5.11"},
+	{"satr-arm64-156-ep-w1-m4", "epoll-auto+upg-async", "", "servers/celeris_satwm4", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-157-ep-w1-v5", "epoll-auto+upg-async", "", "servers/celeris_swkv5", "v1.5.11"},
+	{"satr-arm64-158-ep-w1-m5", "epoll-auto+upg-async", "", "servers/celeris_satwm5", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-159-ep-w1-x5", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm5", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-160-ep-w1-m6", "epoll-auto+upg-async", "", "servers/celeris_satwm6", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-161-ep-w1-x6", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm6", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-162-ep-w1-v6", "epoll-auto+upg-async", "", "servers/celeris_swkv6", "v1.5.11"},
+	{"satr-arm64-163-ep-w1-x7", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm7", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-164-ep-w1-v7", "epoll-auto+upg-async", "", "servers/celeris_swkv7", "v1.5.11"},
+	{"satr-arm64-165-ep-w1-m7", "epoll-auto+upg-async", "", "servers/celeris_satwm7", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-166-ep-w1-v8", "epoll-auto+upg-async", "", "servers/celeris_swkv8", "v1.5.11"},
+	{"satr-arm64-167-ep-w1-m8", "epoll-auto+upg-async", "", "servers/celeris_satwm8", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-168-ep-w1-x8", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm8", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-169-ep-w2-x3", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm3", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-170-ep-w2-v3", "epoll-auto+upg-async", "", "servers/celeris_swkv3", "v1.5.11"},
+	{"satr-arm64-171-ep-w2-m3", "epoll-auto+upg-async", "", "servers/celeris_satwm3", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-172-ep-w2-v4", "epoll-auto+upg-async", "", "servers/celeris_swkv4", "v1.5.11"},
+	{"satr-arm64-173-ep-w2-m4", "epoll-auto+upg-async", "", "servers/celeris_satwm4", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-174-ep-w2-x4", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm4", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-175-ep-w2-m5", "epoll-auto+upg-async", "", "servers/celeris_satwm5", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-176-ep-w2-x5", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm5", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-177-ep-w2-v5", "epoll-auto+upg-async", "", "servers/celeris_swkv5", "v1.5.11"},
+	{"satr-arm64-178-ep-w2-x6", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm6", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-179-ep-w2-v6", "epoll-auto+upg-async", "", "servers/celeris_swkv6", "v1.5.11"},
+	{"satr-arm64-180-ep-w2-m6", "epoll-auto+upg-async", "", "servers/celeris_satwm6", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-181-ep-w2-v7", "epoll-auto+upg-async", "", "servers/celeris_swkv7", "v1.5.11"},
+	{"satr-arm64-182-ep-w2-m7", "epoll-auto+upg-async", "", "servers/celeris_satwm7", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-183-ep-w2-x7", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm7", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-184-ep-w2-m8", "epoll-auto+upg-async", "", "servers/celeris_satwm8", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-185-ep-w2-x8", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm8", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-186-ep-w2-v8", "epoll-auto+upg-async", "", "servers/celeris_swkv8", "v1.5.11"},
+	{"satr-arm64-187-ep-w2-v1", "epoll-auto+upg-async", "", "servers/celeris_swkv1", "v1.5.11"},
+	{"satr-arm64-188-ep-w2-m1", "epoll-auto+upg-async", "", "servers/celeris_satwm1", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-189-ep-w2-x1", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm1", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-190-ep-w2-m2", "epoll-auto+upg-async", "", "servers/celeris_satwm2", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-191-ep-w2-x2", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm2", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-192-ep-w2-v2", "epoll-auto+upg-async", "", "servers/celeris_swkv2", "v1.5.11"},
+	{"satr-arm64-193-ep-w3-v6", "epoll-auto+upg-async", "", "servers/celeris_swkv6", "v1.5.11"},
+	{"satr-arm64-194-ep-w3-m6", "epoll-auto+upg-async", "", "servers/celeris_satwm6", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-195-ep-w3-x6", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm6", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-196-ep-w3-m7", "epoll-auto+upg-async", "", "servers/celeris_satwm7", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-197-ep-w3-x7", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm7", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-198-ep-w3-v7", "epoll-auto+upg-async", "", "servers/celeris_swkv7", "v1.5.11"},
+	{"satr-arm64-199-ep-w3-x8", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm8", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-200-ep-w3-v8", "epoll-auto+upg-async", "", "servers/celeris_swkv8", "v1.5.11"},
+	{"satr-arm64-201-ep-w3-m8", "epoll-auto+upg-async", "", "servers/celeris_satwm8", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-202-ep-w3-m1", "epoll-auto+upg-async", "", "servers/celeris_satwm1", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-203-ep-w3-x1", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm1", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-204-ep-w3-v1", "epoll-auto+upg-async", "", "servers/celeris_swkv1", "v1.5.11"},
+	{"satr-arm64-205-ep-w3-x2", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm2", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-206-ep-w3-v2", "epoll-auto+upg-async", "", "servers/celeris_swkv2", "v1.5.11"},
+	{"satr-arm64-207-ep-w3-m2", "epoll-auto+upg-async", "", "servers/celeris_satwm2", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-208-ep-w3-v3", "epoll-auto+upg-async", "", "servers/celeris_swkv3", "v1.5.11"},
+	{"satr-arm64-209-ep-w3-m3", "epoll-auto+upg-async", "", "servers/celeris_satwm3", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-210-ep-w3-x3", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm3", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-211-ep-w3-m4", "epoll-auto+upg-async", "", "servers/celeris_satwm4", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-212-ep-w3-x4", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm4", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-213-ep-w3-v4", "epoll-auto+upg-async", "", "servers/celeris_swkv4", "v1.5.11"},
+	{"satr-arm64-214-ep-w3-x5", "epoll-auto+upg-async", "epoll-auto+upg-async-w12", "servers/celeris_satwm5", "v1.5.12-0.20261226181206-96196bb0ef47"},
+	{"satr-arm64-215-ep-w3-v5", "epoll-auto+upg-async", "", "servers/celeris_swkv5", "v1.5.11"},
+	{"satr-arm64-216-ep-w3-m5", "epoll-auto+upg-async", "", "servers/celeris_satwm5", "v1.5.12-0.20261226181206-96196bb0ef47"},
+}
+
 func init() {
 	for _, c := range swWideColumns {
 		base, ok := Registry["celeris-"+c.engine]
@@ -313,6 +393,24 @@ func init() {
 		col.Framework = "celeris-satwide"
 		col.FrameworkVersion = c.pin
 		col.Bin = GoBinary{ModuleDir: c.module}
+		if _, dup := Registry[col.Name]; dup {
+			panic("satwide arms: duplicate column " + col.Name)
+		}
+		Registry[col.Name] = col
+	}
+	for _, c := range swWideTriColumns {
+		base, ok := Registry["celeris-"+c.engine]
+		if !ok || base.Category != "celeris" || base.Framework != "celeris" || base.Baseline {
+			panic("satwide arms: celeris-" + c.engine + " is not a registered main celeris column")
+		}
+		col := base
+		col.Name = c.name
+		col.Framework = "celeris-satwide"
+		col.FrameworkVersion = c.pin
+		col.Bin = GoBinary{ModuleDir: c.module}
+		if c.engineArg != "" {
+			col.Engine = c.engineArg
+		}
 		if _, dup := Registry[col.Name]; dup {
 			panic("satwide arms: duplicate column " + col.Name)
 		}
