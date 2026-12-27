@@ -132,6 +132,7 @@ func main() {
 		ShutdownTimeout: 10 * time.Second,
 	})
 	registerRoutes(srv)
+	registerStreamWriterRoutes(srv)
 
 	// lifetime bounds background goroutines owned by the chain middleware
 	// (ratelimit's eviction sweeper); cancelled on shutdown so repeat

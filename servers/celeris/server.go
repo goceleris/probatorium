@@ -133,6 +133,7 @@ func main() {
 		// gc-option:end
 	})
 	registerRoutes(srv)
+	registerStreamWriterRoutes(srv)
 
 	// lifetime bounds background goroutines owned by the chain middleware
 	// (ratelimit's eviction sweeper); cancelled on shutdown so repeat

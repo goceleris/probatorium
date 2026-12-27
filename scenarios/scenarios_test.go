@@ -20,6 +20,10 @@ var expectedRegistry = []string{
 	"get-simple",
 	"post-4k",
 
+	// StreamWriter rows (2), named-only (streamwriter.go)
+	"sw-mw4-echo",
+	"sw-short",
+
 	// static H2-prior-knowledge (2) — exercise h2c-noupg and other
 	// HTTP2C-capable cells that the H1 variants skip. v1.5.4 cut the
 	// saturated 64k h2 rows.

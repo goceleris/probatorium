@@ -58,6 +58,8 @@ type FeatureSet struct {
 	SSE           bool
 	TLS           bool
 	AsyncHandlers bool
+	// StreamWriter: the /sw-* routes are served ([Capabilities.StreamWriter]).
+	StreamWriter bool
 }
 
 // BuildSpec is the build recipe for one adapter. Every concrete value
@@ -190,6 +192,9 @@ type Capabilities struct {
 	WS         bool
 	SSE        bool
 	TLS        bool
+	// StreamWriter: the adapter serves the /sw-* routes of the StreamWriter
+	// rows (scenarios/streamwriter.go).
+	StreamWriter bool
 }
 
 // Registry is the set of every adapter known to probatorium, keyed by
@@ -600,19 +605,19 @@ var Registry = map[string]Adapter{
 		Name: "celeris-iouring-h1-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "iouring-h1-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-iouring-auto+upg-async": {
 		Name: "celeris-iouring-auto+upg-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "iouring-auto+upg-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-epoll-h1-sync": {
 		Name: "celeris-epoll-h1-sync", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "epoll-h1-sync",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-std-h1": {
 		Name: "celeris-std-h1", Category: "celeris", Language: "go", Framework: "celeris",
@@ -626,13 +631,13 @@ var Registry = map[string]Adapter{
 		Name: "celeris-adaptive-h1-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "adaptive-h1-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-adaptive-auto+upg-async": {
 		Name: "celeris-adaptive-auto+upg-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "adaptive-auto+upg-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	// engine × sync/async grid completers — epoll-async (h1 + h2c) and
 	// iouring-h1-sync — so the matrix can isolate the sync-vs-async axis on
@@ -641,19 +646,19 @@ var Registry = map[string]Adapter{
 		Name: "celeris-epoll-h1-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "epoll-h1-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-epoll-auto+upg-async": {
 		Name: "celeris-epoll-auto+upg-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "epoll-auto+upg-async",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 	"celeris-iouring-h1-sync": {
 		Name: "celeris-iouring-h1-sync", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "iouring-h1-sync",
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
-		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
 
 	// hono / elysia — wave 4b. TypeScript adapters running natively

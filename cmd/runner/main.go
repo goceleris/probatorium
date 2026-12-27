@@ -1963,6 +1963,7 @@ func featureSetFor(a servers.Adapter, tlsReady bool) servers.FeatureSet {
 	fs.Middleware = a.Capabilities.Middleware
 	fs.WS = a.Capabilities.WS
 	fs.SSE = a.Capabilities.SSE
+	fs.StreamWriter = a.Capabilities.StreamWriter
 	// TLS is only advertised when a shared terminator is actually wired
 	// (-tls-terminator). Adapters declare Capabilities.TLS=true for "could
 	// be fronted by a terminator", but without one the cleartext loopback
@@ -2017,6 +2018,7 @@ func remoteFeatureSet() servers.FeatureSet {
 		SSE:           true,
 		TLS:           true,
 		AsyncHandlers: true,
+		StreamWriter:  true,
 	}
 }
 
@@ -2024,8 +2026,16 @@ func remoteFeatureSet() servers.FeatureSet {
 // negations) against the "<scenario>/<server>" cell ids. Behaviour
 // mirrors perfmatrix's runner so muscle-memory carries over.
 func filterCells(scs []scenarios.Scenario, advs []servers.Adapter, glob string) ([]scenarios.Scenario, []servers.Adapter, error) {
+	// No glob is "every cell", which leaves the named-only scenarios out
+	// (scenarios.SelectablePatterns).
 	if glob == "" || glob == "*" {
-		return scs, advs, nil
+		every := make([]scenarios.Scenario, 0, len(scs))
+		for _, s := range scs {
+			if !scenarios.IsNamedOnly(s) {
+				every = append(every, s)
+			}
+		}
+		return every, advs, nil
 	}
 	include, exclude, err := parseCellGlob(glob)
 	if err != nil {
@@ -2034,9 +2044,10 @@ func filterCells(scs []scenarios.Scenario, advs []servers.Adapter, glob string) 
 	scKeep := map[string]bool{}
 	advKeep := map[string]bool{}
 	for _, s := range scs {
+		patterns := scenarios.SelectablePatterns(s, include)
 		for _, a := range advs {
 			id := s.Name() + "/" + a.Name
-			if !matchCellGlob(include, exclude, id) {
+			if !matchCellGlob(patterns, exclude, id) {
 				continue
 			}
 			scKeep[s.Name()] = true
