@@ -300,6 +300,15 @@ jobs:
           name: race-refapps-${{ github.run_id }}
           path: race-refapps
 
+      - name: Assert that every -race refapp is go1.27.5
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=$(go version race-refapps/refapp-*-race-*)
+          echo "$v"
+          if echo "$v" | grep -vE ': go1\.27\.5( |$)'; then echo "::error::a -race refapp was not built with go1.27.5: nothing is measured"; exit 1; fi
+          for a in amd64 arm64; do echo "$v" | grep -qE "^race-refapps/refapp-[a-z0-9_]+-race-$a: " || { echo "::error::no $a -race refapp: nothing is measured"; exit 1; }; done
+
       # probatorium#481. Only the weekend soak used to start the host
       # sampler (probatorium#354), so a race run's hosts carried the last
       # weekend's series and current-run.txt: race run 39560945814's forensics
@@ -347,6 +356,16 @@ jobs:
           CPU_GOVERNOR: ${{ inputs.governor || 'performance' }}
           CLUSTER_USE_LAN: "1"
         run: bash .github/scripts/cpu-governor.sh set
+
+      - name: Assert that every binary this run built is go1.27.5
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -s "$GO_VERSION_RECORD" ] || { echo "::error::no Go version record: nothing is measured"; exit 1; }
+          cat "$GO_VERSION_RECORD"
+          if grep -vE '^[^:]+: go1\.27\.5( |$)' "$GO_VERSION_RECORD"; then echo "::error::a binary was not built with go1.27.5: nothing is measured"; exit 1; fi
+          need() { grep -qE "^$1: go1\.27\.5( |\$)" "$GO_VERSION_RECORD" || { echo "::error::$2 is not in the Go version record: nothing is measured"; exit 1; }; }
+          for a in amd64 arm64; do need "refapp-[a-z0-9_]+-$a" "a $a refapp (the candidate)"; done
 
       - name: mage Validate (matrix mode, both archs)
         env:
