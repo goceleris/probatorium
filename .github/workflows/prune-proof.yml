@@ -1,0 +1,72 @@
+# Throwaway proof, on the MERGED tree (stress/stall1792 2142ca54 + probatorium main 9c9b06de, merge commit 18ff1c57), of tools/stresstally/prune-clean-stalldiag.sh (AMENDMENT-L05-F7Z line 6), coordinator msg_be1e9ddaa4ab item 4. Lives only on
+# ab/f7z-proof-20261227; never merged. GitHub-hosted runners only (the cluster is benchmarking). It runs the
+# package's tests, then the script on the REAL artifacts of the #633 calibration runs: the clean run 51965338000
+# (every trace must go, nothing else) and the injected-stop run 51967283253 (nothing may go).
+name: prune-proof
+on:
+  push:
+    branches: ["ab/f7z-proof-20261227"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: the package tests, with the race detector
+        run: |
+          set -euo pipefail
+          shellcheck -s bash tools/stresstally/prune-clean-stalldiag.sh
+          go vet ./tools/stresstally
+          go test -count=1 -race -run 'Prune' -v ./tools/stresstally | tail -20
+          go test -count=1 ./tools/stresstally
+      - name: download the calibration artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for a in x86 arm64; do
+            gh run download 51965338000 -R "$GITHUB_REPOSITORY" -n "stress-log-cluster-$a" -D "$RUNNER_TEMP/clean/$a"
+            gh run download 51967283253 -R "$GITHUB_REPOSITORY" -n "stress-log-cluster-$a" -D "$RUNNER_TEMP/stop/$a"
+          done
+          du -sh "$RUNNER_TEMP"/clean/* "$RUNNER_TEMP"/stop/*
+      - name: prune, and check what went and what stayed
+        run: |
+          set -uo pipefail
+          fail=0
+          T=$RUNNER_TEMP
+          sums() { (cd "$1" && find . -type f ! -name 'trace-*.out' -print0 | sort -z | xargs -0 sha256sum | sha256sum); }
+          traces() { find "$1" -type f -name 'trace-*.out' -exec wc -c {} + | tail -1 | awk '{print $1+0}'; }
+          for run in clean stop; do
+            for a in x86 arm64; do
+              d=$T/$run/$a
+              before_other=$(sums "$d"); before_tr=$(traces "$d"); before_n=$(find "$d" -name 'trace-*.out' | wc -l)
+              echo "== $run $a: $before_n trace files, $before_tr bytes before"
+              bash tools/stresstally/prune-clean-stalldiag.sh "$d" | tee "$T/$run-$a.prune.out"
+              after_other=$(sums "$d"); after_tr=$(traces "$d"); after_n=$(find "$d" -name 'trace-*.out' | wc -l)
+              echo "== $run $a: $after_n trace files, $after_tr bytes after"
+              [ "$before_other" = "$after_other" ] || { echo "FAIL: a file that is not a trace changed"; fail=1; }
+              if [ "$run" = clean ]; then
+                [ "$after_n" = 0 ] || { echo "FAIL: clean $a still holds traces"; fail=1; }
+                grep -q 'processes pruned=2 kept=0;' "$T/$run-$a.prune.out" || { echo "FAIL: clean $a summary"; fail=1; }
+              else
+                [ "$after_n" = "$before_n" ] && [ "$after_tr" = "$before_tr" ] || { echo "FAIL: stop $a lost traces"; fail=1; }
+                grep -q 'processes pruned=0 kept=2;' "$T/$run-$a.prune.out" || { echo "FAIL: stop $a summary"; fail=1; }
+              fi
+            done
+          done
+          du -sh "$T"/clean/* "$T"/stop/*
+          echo "PROOF failed=$fail"
+          exit $fail
+      - name: the pruned clean run, as the closing run would upload it
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pruned-clean
+          path: ${{ runner.temp }}/clean/
+          retention-days: 7
