@@ -434,6 +434,20 @@ jobs:
           SAMPLER_LOW_PRIORITY: "1"
         run: mage HostSamplerStart
 
+      - name: Assert that every binary this run built is go1.27.5
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -s "$GO_VERSION_RECORD" ] || { echo "::error::no Go version record: nothing is measured"; exit 1; }
+          cat "$GO_VERSION_RECORD"
+          if grep -vE '^[^:]+: go1\.27\.5( |$)' "$GO_VERSION_RECORD"; then echo "::error::a binary was not built with go1.27.5: nothing is measured"; exit 1; fi
+          need() { grep -qE "^$1: go1\.27\.5( |\$)" "$GO_VERSION_RECORD" || { echo "::error::$2 is not in the Go version record: nothing is measured"; exit 1; }; }
+          list=",$(printf '%s' "${DEPLOY_COMPETITORS:-all}" | tr -d ' '),"
+          want=""
+          case "$list" in *,all,*|*,go-only,*|*,celeris,*) want=celeris ;; esac
+          case "$list" in *,celeris_v1511,*) want="$want celeris_v1511" ;; *) case "${BENCH_BASELINE:-}" in 1|true) want="$want celeris_v1511" ;; esac ;; esac
+          for n in $want; do for a in amd64 arm64; do need "competitor-$n-$a" "competitor-$n-$a"; done; done
+
       - name: mage BenchTier (curated matrix, amd64, single pass, publish run-1)
         env:
           CLUSTER_USE_LAN: "1"

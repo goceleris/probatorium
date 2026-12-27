@@ -171,6 +171,16 @@ jobs:
           DEPLOY_NEEDS_DBSERVICES: "1"
         run: mage Deploy
 
+      - name: Assert that every binary this run built is go1.27.5
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -s "$GO_VERSION_RECORD" ] || { echo "::error::no Go version record: nothing is measured"; exit 1; }
+          cat "$GO_VERSION_RECORD"
+          if grep -vE '^[^:]+: go1\.27\.5( |$)' "$GO_VERSION_RECORD"; then echo "::error::a binary was not built with go1.27.5: nothing is measured"; exit 1; fi
+          need() { grep -qE "^$1: go1\.27\.5( |\$)" "$GO_VERSION_RECORD" || { echo "::error::$2 is not in the Go version record: nothing is measured"; exit 1; }; }
+          for a in amd64 arm64; do need "refapp-[a-z0-9_]+-checkptr-$a" "a $a checkptr refapp (the candidate)"; done
+
       - name: mage Validate (matrix mode, both archs)
         env:
           VALIDATE_DURATION: ${{ inputs.duration || '80m' }}
