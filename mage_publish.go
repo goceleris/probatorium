@@ -224,8 +224,14 @@ func checkDataCompleteness(doc *report.Document) error {
 		problems = append(problems, p)
 	}
 	// The policy heavy exemption of the light rows did not hold (P6, arm64): a
-	// heavy document is data only. BENCH_PUBLISH_FORCE=1 overrides.
-	if p := doc.Environment.ArchExclusion.PublishProblem(); p != "" {
+	// heavy document is data only until the re-validation's verdict is recorded
+	// as passed and covers this document (overlapVerdictProblem). The verdict
+	// file is read only for a heavy document. BENCH_PUBLISH_FORCE=1 overrides.
+	var verdictErr error
+	if ae := doc.Environment.ArchExclusion; ae != nil && ae.Policy == report.ExclusionHeavy {
+		verdictErr = overlapVerdictProblem(bc.StartedAt)
+	}
+	if p := doc.Environment.ArchExclusion.PublishProblem(verdictErr); p != "" {
 		problems = append(problems, p)
 	}
 

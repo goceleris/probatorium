@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/goceleris/probatorium/budget"
+	"github.com/goceleris/probatorium/report"
 	"github.com/goceleris/probatorium/servers"
 )
 
@@ -314,14 +315,26 @@ func tierProjection(p budget.Profile) (budget.Profile, error) {
 }
 
 // publishPolicyGate refuses, before the multi-hour bench, a run that would
-// publish documents the publish gate will refuse: policy heavy (the exemption of
-// the light rows failed P6 on arm64) and policy off (the arches overlapped).
+// publish documents the publish gate will refuse: policy off (the arches
+// overlapped) and policy heavy (the exemption of the light rows failed P6 on
+// arm64) unless the overlap re-validation's verdict is recorded as passed
+// (overlapVerdictDispatchProblem, docs/ARCH-EXCLUSION-VALIDATION.md; the
+// publish gate then still checks that it covers each document).
 // Run data-only with BENCH_PUBLISH=0, or override with BENCH_PUBLISH_FORCE=1 as
 // at the publish gate. A single-arch run has no policy ("") and is not affected.
-// The workflow's setup job refuses the same dispatches.
+// The workflow's setup job refuses the same dispatches (a test keeps the two
+// equal).
 func publishPolicyGate(policy string) error {
-	if (policy == "heavy" || policy == "off") && os.Getenv("BENCH_PUBLISH_FORCE") != "1" {
-		return fmt.Errorf("BENCH_ARCH_EXCLUSIVE=%s would publish documents the publish gate refuses (policy heavy failed P6 on arm64, policy off lets the arches overlap; docs/ARCH-EXCLUSION-VALIDATION.md): set BENCH_PUBLISH=0 for a data-only run, use the default policy (all), or BENCH_PUBLISH_FORCE=1 to override", policy)
+	if os.Getenv("BENCH_PUBLISH_FORCE") == "1" {
+		return nil
+	}
+	switch policy {
+	case report.ExclusionOff:
+		return fmt.Errorf("BENCH_ARCH_EXCLUSIVE=off would publish documents the publish gate refuses (policy off lets the arches overlap; docs/ARCH-EXCLUSION-VALIDATION.md): set BENCH_PUBLISH=0 for a data-only run, use the default policy (all), or BENCH_PUBLISH_FORCE=1 to override")
+	case report.ExclusionHeavy:
+		if err := overlapVerdictDispatchProblem(); err != nil {
+			return fmt.Errorf("BENCH_ARCH_EXCLUSIVE=heavy would publish documents the publish gate refuses (%v; policy heavy failed P6 on arm64 in the read of 2026-10-21; docs/ARCH-EXCLUSION-VALIDATION.md): set BENCH_PUBLISH=0 for a data-only run, use the default policy (all), or BENCH_PUBLISH_FORCE=1 to override", err)
+		}
 	}
 	return nil
 }

@@ -337,7 +337,9 @@ func validateStep(t *testing.T) string {
 // script: an unknown or padded value of an input the tables are indexed by
 // (' all' would skip the refusal and index nothing; target=amd64 is not a
 // target) fails, and so does a dispatch that would publish a policy heavy
-// document. Heavy with publish=false, on a fast profile or on a single-arch
+// document while no passed overlap verdict is recorded (the script runs with no
+// verdict file here; mage_overlap_verdict_test.go runs it against every verdict
+// file and holds it to the Go gates). Heavy with publish=false, on a fast profile or on a single-arch
 // target stays allowed.
 func TestWorkflowValidatesItsInputsBeforeProvisioning(t *testing.T) {
 	script := validateStep(t)
