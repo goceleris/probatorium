@@ -1,2 +1,12 @@
-# PENDING celeris 528964e6c9554b4450a7ce05fe633cc1c659197c arch amd64
-# Replace this file with the BINARIES.sha256 of the smoke of this commit before any mode=final.
+# celeris 528964e6c9554b4450a7ce05fe633cc1c659197c tree 5d542b2dcf67af966eb39e61b3de3bc7bf534390 arch amd64
+# golang-image golang@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
+# controls ctl-ca 12985d6372f9fadb1c12940f30f5a21970855a36 tree 9ba637afdf9b1a98fd2fbe09d256c8b1d327a1aa ctl-d base a1154a6c998235d41d791be69731ab05e540e05c patch 2b60602847ed19ae5bc549206625f1f8c865244157ac83a59cfe0ce5989dd04d
+# built 2026-12-28T13:42:15Z on msa2-server
+91c4ff8a792f60969d1af99213757ff83b0780bd178d21cd6ce6477e64fd0e92  bin-final-ctl-ca/hm-race.test
+44ce72a73731f97f6960c37549a5c820cd9e1842e32a0d9b85f391fec42a1c6d  bin-final-ctl-ca/hm.test
+a952a1aff40c5586365feae77ce3cca187d1a675ff5c4f930d9a6bab6d04086e  bin-final-ctl-d/hm-race.test
+092988237ba60ae1d9b6a4a00f3f23b2f5bbce93c0ef4a1e2b912a6c1916d730  bin-final-ctl-d/hm.test
+31338b9fc9af32fbb56de3e0b66dee337a2fa6e221298855709b9e49fc634716  bin-final-d/hm-race.test
+4a45af59cbd6b821fe1873130d3603867f0024a65417e67e13abae62690f9de1  bin-final-d/hm.test
+55f9ac857a35826cfa9187a088832a911daaab9d5c19a55f375fa2c12b6ade94  bin-final/hm-race.test
+33996228b11ae36c8ce5ce426757e12d09b77892b2ba3cc422ddeb1108facd4f  bin-final/hm.test
