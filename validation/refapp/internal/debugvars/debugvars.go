@@ -591,6 +591,7 @@ func (v *Vars) document() map[string]any {
 			// at all is a different reading from the same number against
 			// one that has them.
 			doc["celeris.engine_async_routes"] = int64(info.Metrics.AsyncRoutes)
+			doc["celeris.engine_conn_limit_rejected"] = int64(info.Metrics.ConnLimitRejected)
 		}
 	}
 	return doc

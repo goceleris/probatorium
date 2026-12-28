@@ -74,7 +74,7 @@ if [ -n "$HM_DRY" ]; then
   mv "$O/.dryrun-$$" "$O/.dryrun-done-$$"
 else
   docker run --rm --network ${HM_NET:-hm-net} --name hmrun-${HM_RUNPFX}$name "${envs[@]}" -e HM_CELL=$name -e HM_OUT=/out \
-    -v "$B":/bin2:ro -v "$O":/out golang:1.27.4 bash -c \
+    -v "$B":/bin2:ro -v "$O":/out golang:1.27.5 bash -c \
     "cd /out && /bin2/$bin -test.run '^$run\$' -test.count=1 -test.timeout=${tmo}s -test.v > /out/$name.log 2>&1; echo rc=\$? >> /out/$name.log" &
   dpid=$!
   if [ -n "$slot" ]; then

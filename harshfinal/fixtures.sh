@@ -31,7 +31,7 @@ wait_for() {  # description, tries, command...
   hm_die "$what: not ready after $tries checks"
 }
 mc_version() {  # container: prints the first line of the version reply
-  docker run --rm --network "$NET" golang:1.27.4 bash -c "exec 3<>/dev/tcp/$1/11211; printf 'version\r\n' >&3; head -1 <&3" | tr -d '\r'
+  docker run --rm --network "$NET" golang:1.27.5 bash -c "exec 3<>/dev/tcp/$1/11211; printf 'version\r\n' >&3; head -1 <&3" | tr -d '\r'
 }
 mc_ready() { [ "$(mc_version "$1")" = "VERSION 1.6.41" ]; }
 redis_ready() { [ "$(docker exec "$1" "$2" ping)" = PONG ]; }

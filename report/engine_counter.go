@@ -100,7 +100,9 @@ type EngineCounter struct {
 // celeris 3e7abba added (engine_close_fd_deferred, engine_close_fd_forced) in
 // schema 5.18, and the five celeris#812 held-send-buffer counters celeris
 // e2508c7 added (engine_close_zc_notif_held, _held_now, _held_bytes, _forced
-// and engine_shutdown_zc_buf_retained) in schema 5.19.
+// and engine_shutdown_zc_buf_retained) in schema 5.19, and the MaxConns
+// rejection counter celeris 528964e6 added (engine_conn_limit_rejected) in
+// schema 5.27.
 //
 // Nothing here is gated. The counters celeris documents as must-stay-zero --
 // engine_transplant_stranded, six of the celeris#657 counters,
@@ -446,6 +448,14 @@ var EngineCounters = map[string]EngineCounter{
 		Counts: "payload bytes received across all connections",
 		Series: true,
 		Why:    "a column since 5.10 (the controller's bytes/request signal per interval). In the tally because mean_bytes_per_req keeps the ratio and discards both totals",
+	},
+	// --- The io_uring MaxConns limit (celeris 528964e6). Cumulative; io_uring
+	// only, summed over both sub-engines on the adaptive engine.
+	"engine_conn_limit_rejected": {
+		Kind:   CounterCumulative,
+		Counts: "connections the io_uring engine accepted and closed again at once because celeris.Config.MaxConns was reached. Non-zero only on io_uring with a limit set, and only from its multishot accept, where a burst larger than the margin can complete accepts before the loop reacts, or an idle loop has not yet learned that the other loops filled the limit. 0 on every other engine, on a server with no limit and on the path used within that margin",
+		Series: false,
+		Why:    "a total: a cell either set a limit and met it or did not, and the instant of each rejection is already engine_close_count's column. The benchmark and validation configs set no limit, so the expected total is 0; it is carried so that a nonzero value is not read as an absent counter",
 	},
 	"engine_bytes_written": {
 		Kind:   CounterCumulative,

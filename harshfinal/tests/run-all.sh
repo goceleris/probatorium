@@ -1,6 +1,6 @@
 #!/bin/bash
 # The one entry point of the harshfinal tests. Linux, a few minutes, no docker needed (the frozen runner runs in its dry mode), nothing written outside a mktemp -d.
-#   docker run --rm -v "$PWD":/repo:ro golang:1.27.4 bash /repo/harshfinal/tests/run-all.sh      (from the repository root; read-only on purpose: any write into harshfinal/F fails)
+#   docker run --rm -v "$PWD":/repo:ro golang:1.27.5 bash /repo/harshfinal/tests/run-all.sh      (from the repository root; read-only on purpose: any write into harshfinal/F fails)
 # Optional tools are named when they are skipped (shellcheck, actionlint, go).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)

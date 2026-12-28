@@ -2,7 +2,7 @@
 # usage: build.sh build | check          (host job; env: HM_S HM_OUT HM_SHA HM_MODE, HM_ARCH)
 #   build  clones celeris (full history: the control builds need 12985d6, e8b5a6f and a1154a6), checks that the commit and the control commits are reachable from a
 #          branch or tag, adds the worktrees the frozen scripts expect ($HM_S/final at the commit, $HM_S/w-t1old at 12985d6), and runs the frozen build_final.sh and
-#          build_controls.sh (golang:1.27.4 in docker, the hm-gomod and hm-gocache volumes) for THIS host's architecture. Writes $HM_OUT/BINARIES.sha256.
+#          build_controls.sh (golang:1.27.5 in docker, the hm-gomod and hm-gocache volumes) for THIS host's architecture. Writes $HM_OUT/BINARIES.sha256.
 #          mode final: the result must equal harshfinal/expected/BINARIES-<arch>.sha256 (the smoke's file, committed before the FINAL); a different hash, tree or
 #          toolchain image fails the job, and a missing file fails it too. Other modes record only.
 #          modes topup and ctlrerun: the same build as the FINAL (all eight binaries), and the comparison with the FINAL's recorded hashes is RECORDED in
@@ -70,7 +70,7 @@ else
 fi
 [ "${PIPESTATUS[0]}" -eq 0 ] || hm_die "the frozen build scripts failed (see build.log)"
 for b in "${BINS[@]}"; do [ -s "$HM_S/$b" ] || hm_die "binary missing after the build: $b"; done
-img=$(docker image inspect --format '{{index .RepoDigests 0}}' golang:1.27.4 2>/dev/null || echo unknown)
+img=$(docker image inspect --format '{{index .RepoDigests 0}}' golang:1.27.5 2>/dev/null || echo unknown)
 {
   echo "# celeris $HM_SHA tree $(git -C "$HM_S/final" rev-parse 'HEAD^{tree}') arch $HM_ARCH"
   echo "# golang-image $img"
@@ -84,6 +84,11 @@ img=$(docker image inspect --format '{{index .RepoDigests 0}}' golang:1.27.4 2>/
   (cd "$HM_S" && hm_sha256 "${BINS[@]}" | sort -k2)
 } >"$HM_OUT/BINARIES.sha256"
 cat "$HM_OUT/BINARIES.sha256"
+# the toolchain every binary was built with, into the artifact (release ruling of 11 Dec: every final-run leg prints go version)
+docker run --rm -v "$HM_S":/s:ro "${HM_IMAGES[0]}" sh -c 'cd /s && go version "$@"' sh "${BINS[@]}" >"$HM_OUT/go-version.txt" || hm_die "go version of the built binaries failed"
+cat "$HM_OUT/go-version.txt"
+if [ ! -s "$HM_OUT/go-version.txt" ] || grep -vE '^[^:]+: go1\.27\.5( |$)' "$HM_OUT/go-version.txt"; then hm_die "a test binary was not built with go1.27.5: nothing is run"; fi
+for b in "${BINS[@]}"; do grep -q "^$b: go1\.27\.5" "$HM_OUT/go-version.txt" || hm_die "$b is not in the Go version record: nothing is run"; done
 if [ "${HM_MODE:-}" = final ]; then
   exp=$HF/expected/BINARIES-$HM_ARCH.sha256
   [ -f "$exp" ] || hm_die "mode final needs $exp: the smoke's BINARIES.sha256 for $HM_ARCH, committed before the FINAL (the same sources and toolchain must give the same hashes)"

@@ -65,7 +65,8 @@ if git -C "$REPO" rev-parse HEAD >/dev/null 2>&1 && git clone -q --no-hardlinks 
 echo "docker $*" >>"$STUB_LOG"
 case "$1" in
   image) echo "golang@sha256:0000000000000000000000000000000000000000000000000000000000000001"; exit 0 ;;
-  run) out=""; hmx=""
+  run) case "$*" in *'go version'*) for a in "$@"; do case "$a" in *.test) echo "$a: go1.27.5" ;; esac; done; exit 0 ;; esac
+       out=""; hmx=""
        for a in "$@"; do case "$a" in *:/out) out=${a%:/out} ;; *:/hmx:ro) hmx=${a%:/hmx:ro} ;; esac; done
        echo "HMX $hmx" >>"$STUB_LOG"
        [ -n "$out" ] && { echo "bin" >"$out/hm.test"; echo "race" >"$out/hm-race.test"; }
