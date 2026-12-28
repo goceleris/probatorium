@@ -124,6 +124,12 @@ updates:
       - /servers/ntex
     schedule:
       interval: daily
+    # ntex stays on major 3 until src/main.rs is ported to the 4.x API in the same
+    # reviewed change as the Cargo.toml edit (probatorium#581). Without this line
+    # the grouped PR moved ntex to 4 again (#612) and the cluster build failed.
+    ignore:
+      - dependency-name: "ntex"
+        update-types: ["version-update:semver-major"]
     groups:
       all-cargo-deps:
         patterns:
