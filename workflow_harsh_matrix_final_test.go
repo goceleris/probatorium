@@ -179,7 +179,7 @@ func TestHarshMatrixFinalSecretsStayOffTheHosts(t *testing.T) {
 func TestHarshMatrixFinalHostJobStaysWithinItsLimitsAndAlwaysUploads(t *testing.T) {
 	caller, called := hmFinalSrc(t, hmFinalCaller), hmFinalSrc(t, hmFinalCluster)
 	plan := jobSection(t, caller, "plan")
-	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1500 run_timeout=1420", "rerun) host_timeout=600 run_timeout=540", "supplementary) host_timeout=120 run_timeout=100", "topup) host_timeout=440 run_timeout=360", "ctlrerun) host_timeout=120 run_timeout=75",
+	for _, want := range []string{"probe) host_timeout=90 run_timeout=60", "smoke) host_timeout=240 run_timeout=200", "final) host_timeout=1800 run_timeout=1720", "rerun) host_timeout=600 run_timeout=540", "supplementary) host_timeout=120 run_timeout=100", "topup) host_timeout=440 run_timeout=360", "ctlrerun) host_timeout=120 run_timeout=75",
 		`if [ "$IN_MODE" = topup ] && [ -n "$IN_TOPUP_LIST" ]; then host_timeout=830 run_timeout=750; fi`} {
 		if !strings.Contains(plan, want) {
 			t.Errorf("the plan lacks the limits %q", want)

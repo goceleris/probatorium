@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: images.sh [image ...]        (default: golang:1.27.4 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41)
+# usage: images.sh [image ...]        (default: golang:1.27.5 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41)
 # Pulls what the test suite needs and records the digests in $HM_FACTS/image-digests.txt. An image already on the host is kept (same bytes for the smoke and the FINAL).
 # A plain pull is tried first. Only when it fails, the dbservices role's workaround is used, line for line: the cluster's route to 172.64.66.1/.2 (the
 # Cloudflare R2 host of Docker Hub's blobs) is black-holed, so the R2 host is pinned to 172.64.66.3 in /etc/hosts for the pulls and the pin is removed again
@@ -38,10 +38,10 @@ pull_tries() {  # image tries
   return 1
 }
 # The toolchain image of a final, a rerun, a supplementary run, a top-up or a control re-run is pulled BY THE DIGEST the smoke recorded (the "# golang-image" line of harshfinal/expected/BINARIES-<arch>.sha256), and
-# tagged golang:1.27.4 for the frozen scripts. The teardown removes the images this run added, so the final pulls again; a tag that was pushed again in between would
+# tagged golang:1.27.5 for the frozen scripts. The teardown removes the images this run added, so the final pulls again; a tag that was pushed again in between would
 # change the binaries and void the hash comparison. The digest cannot move.
 pinned_ref() {  # image: prints the recorded repo@digest for the toolchain image, else nothing
-  [ "$1" = golang:1.27.4 ] || return 0
+  [ "$1" = golang:1.27.5 ] || return 0
   case "${HM_MODE:-}" in final | rerun | supplementary | topup | ctlrerun) ;; *) return 0 ;; esac
   local f=${HM_EXPECTED_DIR:-$HF/expected}/BINARIES-${HM_ARCH:-$(hm_arch)}.sha256
   [ -f "$f" ] || return 0

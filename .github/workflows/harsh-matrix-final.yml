@@ -156,7 +156,7 @@ jobs:
           case "$IN_MODE" in
             probe) host_timeout=90 run_timeout=60 ;;
             smoke) host_timeout=240 run_timeout=200 ;;
-            final) host_timeout=1500 run_timeout=1420 ;;
+            final) host_timeout=1800 run_timeout=1720 ;;
             rerun) host_timeout=600 run_timeout=540 ;;
             supplementary) host_timeout=120 run_timeout=100 ;;
             topup) host_timeout=440 run_timeout=360 ;;

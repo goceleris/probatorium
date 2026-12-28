@@ -51,4 +51,4 @@ hm_arch_checked() {
   export HM_ARCH
 }
 # the images the test suite uses
-HM_IMAGES=(golang:1.27.4 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41)
+HM_IMAGES=(golang:1.27.5 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41)

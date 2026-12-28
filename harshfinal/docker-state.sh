@@ -41,7 +41,7 @@ PIN="172.64.66.3 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudfla
 FIXTURES="hm-pg hm-mc hm-mc2 hm-redis hm-valkey hm-rcl"
 NETWORK=hm-net
 VOLUMES="hm-gomod hm-gocache"
-TAGS="golang:1.27.4 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41 busybox:latest"
+TAGS="golang:1.27.5 postgres:16 redis:7.4 valkey/valkey:8 memcached:1.6.41 busybox:latest"
 
 say() { printf '%s\n' "$*"; }
 priv() { $HM_SUDO "$@"; }
