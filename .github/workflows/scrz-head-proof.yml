@@ -1,0 +1,46 @@
+# Throwaway proof of the screen head (ab/scrz-diag-55478885 = main 55478885 + one arms commit, built by
+# CUT/SCREEN-HEAD-20261227/mk-head-1275.sh). Lives only on ab/scrz-proof-0959405b; never merged.
+# GitHub-hosted runners only: the cluster is not touched.
+name: scrz-head-proof
+on:
+  push:
+    branches: ["ab/scrz-proof-0959405b"]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 5
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: the tree is the head's tree plus this workflow only
+        run: |
+          set -euo pipefail
+          git log --oneline -4
+          git merge-base --is-ancestor 0959405b3afa4526d1dad785b127d555b49c2e46 HEAD
+          git diff --name-only 0959405b3afa4526d1dad785b127d555b49c2e46 HEAD
+          test "$(git diff --name-only 0959405b3afa4526d1dad785b127d555b49c2e46 HEAD)" = ".github/workflows/scrz-head-proof.yml"
+      - name: build and vet the changed packages
+        run: |
+          set -euo pipefail
+          go version
+          go vet ./servers/ ./scenarios/
+          go vet -tags=mage .
+          for m in servers/celeris servers/celeris_v1511; do (cd "$m" && go build ./... && go vet ./...); done
+      - name: the arms test and the baseline tests, with the race detector
+        run: |
+          set -euo pipefail
+          go test -count=1 -race -run 'TestScreenArms' -v ./servers/ | tail -20
+          go test -count=1 -tags=mage -run 'Bench' -v . | tail -30
+      - name: the ansible task files still load
+        run: |
+          set -euo pipefail
+          pipx install ansible-core
+          ansible-galaxy collection install ansible.posix
+          bash ansible/load-check.sh
