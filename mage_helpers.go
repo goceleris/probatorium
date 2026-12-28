@@ -142,7 +142,33 @@ func crossCompileGoBinary(moduleDir, pkgRel, outputPath, arch string, extraArgs 
 	)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	return recordGoVersion(absOut)
+}
+
+// recordGoVersion appends `go version <binary>` to the file named by
+// GO_VERSION_RECORD, as "<file name>: go1.x.y", so that a run's artifact says
+// which toolchain built each binary it measured. Unset: nothing is recorded.
+func recordGoVersion(binary string) error {
+	record := os.Getenv("GO_VERSION_RECORD")
+	if record == "" {
+		return nil
+	}
+	out, err := exec.Command("go", "version", binary).Output()
+	if err != nil {
+		return fmt.Errorf("go version %s: %w", binary, err)
+	}
+	f, err := os.OpenFile(record, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(filepath.Base(binary) + strings.TrimPrefix(string(out), binary)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // raceCompileGoBinary builds pkgRel for linux/arch with -race. The race

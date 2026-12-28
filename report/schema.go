@@ -384,7 +384,14 @@ import (
 //     it takes. The series, the column-wide resources, peak/steady RSS, FD,
 //     goroutine, GC and the egress deltas, rate and p99 are unchanged.
 //     No field is added or removed.
-const SchemaVersion = "5.26"
+//   - 5.27 — the MaxConns rejection counter (celeris 528964e6). celeris added
+//     one EngineMetrics field, ConnLimitRejected (connections the io_uring
+//     engine accepted and closed again at once because Config.MaxConns was
+//     reached; 0 on every other engine and with no limit set). Adds
+//     engine_conn_limit_rejected to Tier1Summary.EngineCounters as a total;
+//     no per-cell series column and nothing gated. Additive; older readers
+//     ignore the new key.
+const SchemaVersion = "5.27"
 
 // SchemaAtLeast reports whether version (a "major.minor" string as
 // emitted in SchemaVersion) is at least want. Malformed input is

@@ -121,7 +121,7 @@ export HM_OWNER=""
 
 # ---------- B: Docker present -> only our named objects are removed
 new_env B; install_docker_stub; touch "$S/pkg-docker.io"; : >"$HM_SOCK"; chmod 660 "$HM_SOCK"
-mkimg golang:1.27.4 sha256:aaa1; mkimg alpine:3 sha256:aaa2
+mkimg golang:1.27.5 sha256:aaa1; mkimg alpine:3 sha256:aaa2
 bash "$DS" record >/dev/null 2>&1; grep -q '^DOCKER_PKG=installed' "$HM_BASE/.start-state/t1/start.env" && ok "B: the start state says Docker was there (and which images)" || fail "B: record"
 bash "$DS" decide >/dev/null 2>&1 && ok "B: decide says nothing to install (exit 0)" || fail "B: decide"
 # the run's objects, and objects of someone else
@@ -136,7 +136,7 @@ gone=1; for c in hm-pg hm-mc hm-mc2 hm-redis hm-valkey hm-rcl hmrun-pf-pg-native
 [ "$gone" = 1 ] && [ ! -e "$S/networks/hm-net" ] && [ ! -e "$S/volumes/hm-gomod" ] && [ ! -e "$S/volumes/hm-gocache" ] && ok "B: every container, the network and both volumes of ours are gone" || fail "B: something of ours is left: $(cat "$T/B.rm")"
 [ -e "$S/containers/other-db" ] && [ -e "$S/networks/otherNet" ] && [ -e "$S/volumes/other-vol" ] && ok "B: another container, network and volume are untouched" || fail "B: someone else's object was removed"
 [ ! -e "$S/images/postgres_16" ] && [ ! -e "$S/images/redis_7.4" ] && [ ! -e "$S/images/busybox_latest" ] && ok "B: the images this run added (postgres:16, redis:7.4, busybox) are removed" || fail "B: added images left"
-[ -e "$S/images/golang_1.27.4" ] && [ -e "$S/images/alpine_3" ] && ok "B: golang:1.27.4 (there at the start) and alpine:3 (not ours) stay" || fail "B: a pre-existing image was removed"
+[ -e "$S/images/golang_1.27.5" ] && [ -e "$S/images/alpine_3" ] && ok "B: golang:1.27.5 (there at the start) and alpine:3 (not ours) stay" || fail "B: a pre-existing image was removed"
 grep -qE 'prune|system|rm -f$' "$STUB_LOG" && fail "B: a prune ran: $(grep -E 'prune' "$STUB_LOG")" || ok "B: no docker prune, and no system command, was called"
 grep -E '^docker (rm|rmi|network rm|volume rm)' "$STUB_LOG" | grep -vE 'hm-|hmrun-pf-|postgres:16|redis:7.4|busybox:latest' && fail "B: an object that is not ours was named" || ok "B: every removal named an object of ours by exact name"
 bash "$DS" check >"$T/B.chk" 2>&1 && ok "B: the pristine check after the removal is OK" || { fail "B: check after remove"; cat "$T/B.chk"; }
@@ -144,7 +144,7 @@ bash "$DS" remove >/dev/null 2>&1 && ok "B: remove is idempotent" || fail "B: se
 grep -q "stays by design: $HM_BASE" "$T/B.chk" && ok "B: the check says what stays by design (the results directory)" || fail "B: stays line"
 
 # an object that was on the host at the start is not ours, even with a name of ours
-new_env B2; install_docker_stub; touch "$S/pkg-docker.io"; echo x >"$S/containers/hm-pg"; echo x >"$S/volumes/hm-gomod"; mkimg golang:1.27.4 sha256:aaa1
+new_env B2; install_docker_stub; touch "$S/pkg-docker.io"; echo x >"$S/containers/hm-pg"; echo x >"$S/volumes/hm-gomod"; mkimg golang:1.27.5 sha256:aaa1
 bash "$DS" record >/dev/null 2>&1; echo x >"$S/containers/hm-mc"; : >"$STUB_LOG"
 bash "$DS" remove >"$T/B2.rm" 2>&1
 [ -e "$S/containers/hm-pg" ] && [ -e "$S/volumes/hm-gomod" ] && [ ! -e "$S/containers/hm-mc" ] && ok "B2: a container and a volume that were on the host at the start stay even with our names; the one this run added goes" || fail "B2: $(cat "$T/B2.rm")"
@@ -161,15 +161,15 @@ new_env B4; install_docker_stub; rm "$S/docker-up" "$S/daemon-active"; touch "$S
 bash "$DS" record >/dev/null 2>&1; grep -q '^RECORD=pending' "$HM_BASE/.start-state/t1/start.env" && ok "B4: Docker present but unusable at the start: the record is pending, not guessed (no image list)" || fail "B4: record state"
 bash "$DS" remove >"$T/B4.rm" 2>&1; r=$?; [ "$r" = 2 ] && ok "B4: remove on a pending record exits 2" || fail "B4: exit $r"
 bash "$DS" recorded >/dev/null 2>&1 && fail "B4: recorded passed on a pending record" || ok "B4: 'recorded' (the playbook's gate) fails on a pending record"
-mkimg golang:1.27.4 sha256:aaa1; mkimg alpine:3 sha256:aaa2; export HM_FAIL_ROWS=""
+mkimg golang:1.27.5 sha256:aaa1; mkimg alpine:3 sha256:aaa2; export HM_FAIL_ROWS=""
 bash "$DS" open >/dev/null 2>&1; bash "$DS" recorded >/dev/null 2>&1 && grep -qx 'sha256:aaa1' "$HM_BASE/.start-state/t1/images-before.txt" && ok "B4: open makes Docker usable and records the images that were there, before anything of ours is pulled" || fail "B4: open did not complete the record"
 mkimg postgres:16 sha256:bbb1; bash "$DS" remove >/dev/null 2>&1
-[ -e "$S/images/golang_1.27.4" ] && [ -e "$S/images/alpine_3" ] && [ ! -e "$S/images/postgres_16" ] && ok "B4: after that, an image added by the run goes and the earlier ones stay" || fail "B4: images"
+[ -e "$S/images/golang_1.27.5" ] && [ -e "$S/images/alpine_3" ] && [ ! -e "$S/images/postgres_16" ] && ok "B4: after that, an image added by the run goes and the earlier ones stay" || fail "B4: images"
 # a pull by digest leaves the image untagged once the tag is removed: the id goes too
 new_env B5; install_docker_stub; touch "$S/pkg-docker.io"; mkimg alpine:3 sha256:aaa2; bash "$DS" record >/dev/null 2>&1
-mkimg golang:1.27.4 sha256:ddd1; echo sha256:ddd1 >"$S/images/golang_at_sha256_ddd1"
+mkimg golang:1.27.5 sha256:ddd1; echo sha256:ddd1 >"$S/images/golang_at_sha256_ddd1"
 bash "$DS" remove >"$T/B5.rm" 2>&1
-[ ! -e "$S/images/golang_1.27.4" ] && [ ! -e "$S/images/golang_at_sha256_ddd1" ] && [ -e "$S/images/alpine_3" ] && ok "B5: the tag AND the untagged id of an image pulled by digest are removed; another image stays" || fail "B5: $(cat "$T/B5.rm"; ls "$S/images")"
+[ ! -e "$S/images/golang_1.27.5" ] && [ ! -e "$S/images/golang_at_sha256_ddd1" ] && [ -e "$S/images/alpine_3" ] && ok "B5: the tag AND the untagged id of an image pulled by digest are removed; another image stays" || fail "B5: $(cat "$T/B5.rm"; ls "$S/images")"
 
 # ---------- C: Docker present, daemon stopped
 new_env C; install_docker_stub; rm "$S/docker-up" "$S/daemon-active"; touch "$S/pkg-docker.io"; : >"$HM_SOCK"; chmod 660 "$HM_SOCK"
@@ -181,7 +181,7 @@ bash "$DS" remove >"$T/C.rm" 2>&1
 bash "$DS" check >/dev/null 2>&1 && ok "C: the pristine check is OK" || fail "C: check"
 
 # the daemon that `docker info` itself starts (socket activation) while recording is ours to stop again
-new_env C2; install_docker_stub; rm "$S/docker-up" "$S/daemon-active"; touch "$S/pkg-docker.io" "$S/socket-activation"; mkimg golang:1.27.4 sha256:aaa1
+new_env C2; install_docker_stub; rm "$S/docker-up" "$S/daemon-active"; touch "$S/pkg-docker.io" "$S/socket-activation"; mkimg golang:1.27.5 sha256:aaa1
 bash "$DS" record >/dev/null 2>&1
 grep -q '^DAEMON=inactive' "$HM_BASE/.start-state/t1/start.env" && grep -q '^DAEMON_STARTED=1' "$HM_BASE/.start-state/t1/start.env" && grep -q 'enabled=enabled' "$HM_BASE/.start-state/t1/start.env" && ok "C2: socket activation started the daemon during the record: noted as ours, the docker.socket unit state recorded" || fail "C2: $(cat "$HM_BASE/.start-state/t1/start.env")"
 bash "$DS" remove >/dev/null 2>&1; [ ! -e "$S/docker-up" ] && ok "C2: remove stopped that daemon" || fail "C2: daemon left"
@@ -217,7 +217,7 @@ bash "$DS" remove >/dev/null 2>&1; ! grep -q 172.64.66.3 "$HM_HOSTS_FILE" && gre
 new_env E2; install_docker_stub; touch "$S/pkg-docker.io"
 echo "172.64.66.3 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com" >>"$HM_HOSTS_FILE"; bash "$DS" record >/dev/null 2>&1; bash "$DS" remove >/dev/null 2>&1
 grep -q 172.64.66.3 "$HM_HOSTS_FILE" && ok "E: a pin that was there before the run is not ours and stays" || fail "E: removed a foreign pin"
-new_env E3; install_docker_stub; touch "$S/pkg-docker.io"; mkimg golang:1.27.4 sha256:aaa1
+new_env E3; install_docker_stub; touch "$S/pkg-docker.io"; mkimg golang:1.27.5 sha256:aaa1
 before=$(find "$W" -type f ! -name calls.log | sort | xargs md5sum | md5sum)
 bash "$DS" report >"$T/E.rep" 2>&1; r=$?
 after=$(find "$W" -type f ! -name calls.log | sort | xargs md5sum | md5sum)

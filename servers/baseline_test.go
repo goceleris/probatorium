@@ -310,7 +310,7 @@ func TestBaselineRoutesMatchTheMainModule(t *testing.T) {
 		}
 		return strings.Join(out, "\n")
 	}
-	for _, f := range []string{"server.go", "chain_handlers.go", "driver_handlers.go", "streaming_handlers.go", "debugvars.go"} {
+	for _, f := range []string{"server.go", "chain_handlers.go", "driver_handlers.go", "streaming_handlers.go", "debugvars.go", "streamwriter_routes.go"} {
 		// The exact number of blocks per file, so a future change cannot hide
 		// inside a gc-option block: server.go has two (the env parse, the Config
 		// field), debugvars.go one (the /debug/vars keys), the rest none.

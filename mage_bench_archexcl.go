@@ -97,13 +97,16 @@ func archExclusionExtraVars(policy, host string) []string {
 // the lock itself after one cell's longest run and a waiter gives up a little
 // later (cmd/runner clientLockLimits), so the peer costs at most that once, not
 // the holder's guard.
-func lockWaitAllowance(policy string, ratedPasses int, warmup, duration, ratedDuration time.Duration) time.Duration {
+//
+// cells is the run's cell glob: a named-only scenario is counted only when the
+// glob names it, so a run that cannot schedule it gets no budget for it.
+func lockWaitAllowance(policy, cells string, ratedPasses int, warmup, duration, ratedDuration time.Duration) time.Duration {
 	var n int
 	switch policy {
 	case report.ExclusionAll:
-		n = len(scenarios.Registry())
+		n = len(lockWaitRows(cells))
 	case report.ExclusionHeavy:
-		for _, s := range scenarios.Registry() {
+		for _, s := range lockWaitRows(cells) {
 			if scenarios.ClientLoadOf(s.Name()) == scenarios.LoadHeavy {
 				n++
 			}
@@ -112,6 +115,24 @@ func lockWaitAllowance(policy string, ratedPasses int, warmup, duration, ratedDu
 		return 0
 	}
 	return budget.ColumnWallClock(n, ratedPasses, warmup, duration, ratedDuration)
+}
+
+// lockWaitRows is the scenarios [lockWaitAllowance] counts: every registered
+// one, except a named-only one that no include pattern of cells names.
+func lockWaitRows(cells string) []scenarios.Scenario {
+	var include []string
+	for _, part := range strings.Split(cells, ",") {
+		if p := strings.TrimSpace(part); p != "" && !strings.HasPrefix(p, "!") {
+			include = append(include, p)
+		}
+	}
+	var rows []scenarios.Scenario
+	for _, s := range scenarios.Registry() {
+		if !scenarios.IsNamedOnly(s) || len(scenarios.SelectablePatterns(s, include)) > 0 {
+			rows = append(rows, s)
+		}
+	}
+	return rows
 }
 
 // loadWindowsFromRaw lifts one host's pass windows out of resultsDir/raw/<host>.json

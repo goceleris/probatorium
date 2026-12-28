@@ -53,7 +53,7 @@ gh workflow run harsh-matrix-final.yml --repo goceleris/probatorium --ref main \
 |---|---|---|
 | `probe` | facts only: kernel, CPUs, memory, boot id, runner user and sudo, whether `/tmp` and the home directory are tmpfs, disks, Docker (present? who installed it? the pristine check as it is now; would an install be refused?), one small image pulled, a Docker network created and removed, a tmpfs mount. No fixtures, no build, nothing installed. | 90 min |
 | `smoke` | the whole path on the smoke lists (32 real cells, about one hour on two workers): verify, Docker, images, databases, build, the four phases, one re-run round, the master table. Records the binary hashes. | 240 min |
-| `final` | the same on the frozen lane lists: phases 1 to 4 of `run_final.sh` (phase 2, the hang-class runs, on ONE worker), then up to 8 re-run rounds. Needs `expected/BINARIES-<arch>.sha256`. About 20 hours. | 1500 min |
+| `final` | the same on the frozen lane lists: phases 1 to 4 of `run_final.sh` (phase 2, the hang-class runs, on ONE worker), then up to 8 re-run rounds. Needs `expected/BINARIES-<arch>.sha256`. About 20 hours (arm64 took 22.7 h on 4 Dec). | 1800 min |
 | `rerun` | only the re-run rounds, on the results of the newest `final` run of that commit that is still on the host, with fresh databases and the binaries checked against the recorded hashes | 600 min |
 
 | `supplementary` | the twelve close-after cells that carry the incr kind, on the binary set `bin-amended`, with the amended next-call check (below). Fresh databases, its own build, two workers, one master table per host, the usual teardown. No re-run loop. About 15 minutes of cells. | 120 min |
@@ -138,9 +138,9 @@ runner, load watcher, ONE-WORKER rule, 20-minute cap and re-run loop. They read 
 1. `paths.sh` decides where everything lives and exports it (`HM_S`, `HM_OUT`, `HM_R`, ...). The directory is `$HOME/harsh-matrix-final/<mode>-<sha12>-<run id>-<attempt>` on the runner user's disk: **never under `/tmp`** (the cluster's `/tmp`, and the runner directory inside it, are tmpfs and are wiped), and never inside the runner directory.
 2. `verify.sh` checks the shipped files against both manifests, records the host, and refuses a results path on tmpfs or with less than 60 GiB free.
 3. `docker-ready.sh` checks that the runner user can use Docker, and installs or repairs nothing: Docker is prepared by the bootstrap (see "Docker on the hosts").
-4. `images.sh` pulls `golang:1.27.4`, `postgres:16`, `redis:7.4`, `valkey/valkey:8`, `memcached:1.6.41`. If a plain pull fails, it pins the Cloudflare R2 host in `/etc/hosts` exactly as the `dbservices` role does, and removes the pin on exit.
+4. `images.sh` pulls `golang:1.27.5`, `postgres:16`, `redis:7.4`, `valkey/valkey:8`, `memcached:1.6.41`. If a plain pull fails, it pins the Cloudflare R2 host in `/etc/hosts` exactly as the `dbservices` role does, and removes the pin on exit.
 5. `fixtures.sh` creates the network `hm-net`, the volumes `hm-gomod` and `hm-gocache`, and starts `hm-pg`, `hm-mc`, `hm-mc2`, `hm-redis`, `hm-valkey`, `hm-rcl` one at a time with the health checks of the freeze procedure. Every flag is that of `F/harsh-matrix/servers.sh`, with two declared differences: the Postgres data directory sits on a 16 GiB tmpfs (the cluster's own history says a durable Postgres on a docker volume wears the NVMe), and `hm-mc2` (`memcached -m 768`), which `servers.sh` never creates, is created here.
-6. `build.sh` clones celeris, adds the worktrees the frozen build scripts expect, and runs `build_final.sh` and `build_controls.sh` for the host's own architecture in `golang:1.27.4`. It writes `BINARIES.sha256`. In `final` mode the result must equal `expected/BINARIES-<arch>.sha256` (the smoke's file, committed in a small change before the final); any difference fails the job.
+6. `build.sh` clones celeris, adds the worktrees the frozen build scripts expect, and runs `build_final.sh` and `build_controls.sh` for the host's own architecture in `golang:1.27.5`. It writes `BINARIES.sha256`. In `final` mode the result must equal `expected/BINARIES-<arch>.sha256` (the smoke's file, committed in a small change before the final); any difference fails the job.
 7. `run.sh` runs the test suite, prints a status line and the head of the master table to the job log every 20 minutes, writes every new FAIL row of the master table, with the time, to `results/FAIL-ROWS.txt` (uploaded with the results; the summary job prints its tail), and ends with the re-run loop. The loop starts a round only if its estimated length (the boxes of the runs to repeat) plus 15 minutes fits before the run step's limit; otherwise it stops and names the open cells in `RERUN-STILL-OPEN.txt`. They stay INCONCLUSIVE; a later `mode=rerun` can take them up.
 8. `docker-state.sh remove` takes out what this run created, by exact name, whatever happened. Then the results area (`out/`: results, `FAIL-ROWS.txt`, re-run directories, master table, facts, binary hashes) is uploaded with `if: always()`, kept 30 days.
 
@@ -209,7 +209,7 @@ Found by reading every frozen script and by running the frozen runner on Linux i
 | `runlane.sh` | `set -f`, `read` loop | works |
 | `table.py`, `final_lanes.py`, `final_sizes.py` | pure Python | work (parsed with warnings as errors on Python 3.13; the hosts' Python was not available to test) |
 | `servers.sh` | not run; replaced by `fixtures.sh` | `hm-mc2` is not created by it; the hm-pg data directory is on tmpfs here |
-| `hmx/k_outq_linux_test.go`, `k_outq_other_test.go` | build-tagged by OS | the Linux file builds in `golang:1.27.4` (the frozen builds were made in the laptop's Linux VM) |
+| `hmx/k_outq_linux_test.go`, `k_outq_other_test.go` | build-tagged by OS | the Linux file builds in `golang:1.27.5` (the frozen builds were made in the laptop's Linux VM) |
 | `tools/laptop-lock.sh` | BSD `stat -f %m` | **not used on the cluster**: the concurrency group is the lock; not started |
 | freeze page, night procedure | `pmset`, `caffeinate`, the 10-minute idle gate | not part of any frozen script; replaced by the void rules (host reboot, boot id change, fixture restart or OOM, binary hash mismatch, disk below 40 GiB), which `run.sh` records |
 
@@ -222,7 +222,7 @@ The dated declaration of the final on the cluster (host, binaries and hashes, fi
 ## Tests
 
 ```
-docker run --rm -v "$PWD":/repo:ro golang:1.27.4 bash /repo/harshfinal/tests/run-all.sh
+docker run --rm -v "$PWD":/repo:ro golang:1.27.5 bash /repo/harshfinal/tests/run-all.sh
 ```
 
 Read-only on purpose: any write into `F/` fails. About three minutes. `go test` of the root package also runs the workflow tests

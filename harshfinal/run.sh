@@ -346,7 +346,7 @@ finish() {  # exit code
   fi
   [ ! -e "$HM_OUT/VOID-PENDING" ] || { cp "$HM_OUT/VOID-PENDING" "$HM_OUT/VOID-FIXTURE.txt"; rc=1; }
   # the cell containers write as root: make the results readable for the upload (chmod only, nothing is removed)
-  docker run --rm -v "$HM_OUT":/out golang:1.27.4 chmod -R a+rX /out >/dev/null 2>&1 || true
+  docker run --rm -v "$HM_OUT":/out golang:1.27.5 chmod -R a+rX /out >/dev/null 2>&1 || true
   hm_log "run.sh $mode finished, exit $rc"
   exit "$rc"
 }

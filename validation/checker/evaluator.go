@@ -690,6 +690,8 @@ func (e *Evaluator) recordEngineCounters(snap properties.Snapshot) {
 		// The celeris#685 close-path counters celeris 3e7abba added.
 		"engine_close_fd_deferred": snap.EngineCloseFDDeferred,
 		"engine_close_fd_forced":   snap.EngineCloseFDForced,
+		// The MaxConns rejections celeris 528964e6 added.
+		"engine_conn_limit_rejected": snap.EngineConnLimitRejected,
 		// The celeris#812 held SEND_ZC send buffers celeris e2508c7 added.
 		"engine_close_zc_notif_held":       snap.EngineCloseZCNotifHeld,
 		"engine_close_zc_notif_held_now":   snap.EngineCloseZCNotifHeldNow,

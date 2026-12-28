@@ -189,10 +189,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
-          cache: true
+          go-version: "1.27.5"
+          cache: false
       - name: Install the aarch64 cross C compiler and its libc headers
         # libc6-dev-arm64-cross is only a Recommends of the compiler package,
         # so --no-install-recommends left the cross gcc reading the HOST's
@@ -231,10 +231,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
-          cache: true
+          go-version: "1.27.5"
+          cache: false
 
       - name: Install mage
         # mage isn't in the root go.mod; install it into GOPATH/bin
@@ -247,6 +247,12 @@ jobs:
           go install -modfile="$GITHUB_WORKSPACE/.github/tools/go.mod" tool
           "$(go env GOPATH)/bin/mage" -version
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Record the Go version of every binary this run builds
+        shell: bash
+        run: |
+          : > "$RUNNER_TEMP/go-version.record"
+          echo "GO_VERSION_RECORD=$RUNNER_TEMP/go-version.record" >> "$GITHUB_ENV"
 
       - name: Use bootstrap-provisioned ansible
         # runner-setup.yml provisioned an ansible-core venv at
@@ -293,6 +299,15 @@ jobs:
         with:
           name: race-refapps-${{ github.run_id }}
           path: race-refapps
+
+      - name: Assert that every -race refapp is go1.27.5
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=$(go version race-refapps/refapp-*-race-*)
+          echo "$v"
+          if echo "$v" | grep -vE ': go1\.27\.5( |$)'; then echo "::error::a -race refapp was not built with go1.27.5: nothing is measured"; exit 1; fi
+          for a in amd64 arm64; do echo "$v" | grep -qE "^race-refapps/refapp-[a-z0-9_]+-race-$a: " || { echo "::error::no $a -race refapp: nothing is measured"; exit 1; }; done
 
       # probatorium#481. Only the weekend soak used to start the host
       # sampler (probatorium#354), so a race run's hosts carried the last
@@ -341,6 +356,16 @@ jobs:
           CPU_GOVERNOR: ${{ inputs.governor || 'performance' }}
           CLUSTER_USE_LAN: "1"
         run: bash .github/scripts/cpu-governor.sh set
+
+      - name: Assert that every binary this run built is go1.27.5
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -s "$GO_VERSION_RECORD" ] || { echo "::error::no Go version record: nothing is measured"; exit 1; }
+          cat "$GO_VERSION_RECORD"
+          if grep -vE '^[^:]+: go1\.27\.5( |$)' "$GO_VERSION_RECORD"; then echo "::error::a binary was not built with go1.27.5: nothing is measured"; exit 1; fi
+          need() { grep -qE "^$1: go1\.27\.5( |\$)" "$GO_VERSION_RECORD" || { echo "::error::$2 is not in the Go version record: nothing is measured"; exit 1; }; }
+          for a in amd64 arm64; do need "refapp-[a-z0-9_]+-$a" "a $a refapp (the candidate)"; done
 
       - name: mage Validate (matrix mode, both archs)
         env:
@@ -478,6 +503,15 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         run: mage HostSamplerStop
+
+      - name: Put the Go version of the measured binaries into the results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p results
+          cp "$GO_VERSION_RECORD" results/go-version.txt || echo "::warning::no Go version record: this leg is re-run"
+          go version race-refapps/refapp-*-race-* | sed 's#^race-refapps/##' >> results/go-version.txt || echo "::warning::no Go version of the -race refapps: this leg is re-run"
+          cat results/go-version.txt || true
 
       - name: Upload results
         if: always()

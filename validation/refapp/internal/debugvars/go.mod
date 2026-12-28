@@ -1,11 +1,11 @@
 module github.com/goceleris/probatorium/validation/refapp/internal/debugvars
 
-go 1.27.3
+go 1.27.4
 
-require github.com/goceleris/celeris v1.5.12-0.20261021042539-713b40dfdd0d
+require github.com/goceleris/celeris v1.5.12-0.20261227091115-528964e6c955
 
 require (
-	golang.org/x/net v0.64.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )

@@ -221,6 +221,10 @@ type Snapshot struct {
 	// an op still owed, is documented must-stay-zero.
 	EngineCloseFDDeferred int64
 	EngineCloseFDForced   int64
+	// Connections the io_uring engine accepted and closed again at once
+	// because Config.MaxConns was reached (celeris 528964e6). A rate, 0 on
+	// every other engine and on a server with no limit.
+	EngineConnLimitRejected int64
 	// The SEND_ZC send buffer of a closed io_uring connection (celeris#812,
 	// celeris e2508c7), held past the 5 s release backstop until the
 	// kernel's notification says nothing reads it any more. ZCNotifHeld is

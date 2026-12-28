@@ -257,7 +257,9 @@ cmpcase none "$T/does-not-exist"
 for a in amd64 arm64; do
   f=$TU/FINAL-BINARIES-$a.sha256
   [ "$(grep -c -E '^[0-9a-f]{64}  bin-final' "$f")" = 8 ] && grep -q "^# celeris 771ab5088cd9333056842431bd1bdee3c334bdea tree .* arch $a\$" "$f" && ok "FINAL-BINARIES-$a.sha256 holds the FINAL's eight hashes and its header (celeris 771ab508)" || fail "FINAL-BINARIES-$a"
+  if ! grep -q '^# celeris 771ab5088cd9333056842431bd1bdee3c334bdea ' "$HF/expected/BINARIES-$a.sha256"; then ok "$a: expected/ is not for the FINAL's commit 771ab508 (the pin moved): not compared"; else
   diff <(grep -v '^# built ' "$f") <(grep -v '^# built ' "$HF/expected/BINARIES-$a.sha256") >/dev/null && ok "$a: the FINAL's recorded hashes equal the smoke's expected/ file but for the build time (the FINAL reproduced the smoke's binaries)" || fail "$a: FINAL differs from expected/"
+  fi
 done
 grep -q 'build.sh build' "$REPO/.github/workflows/harsh-matrix-final-cluster.yml" && grep -q "inputs.mode == 'topup' || inputs.mode == 'ctlrerun'" "$REPO/.github/workflows/harsh-matrix-final-cluster.yml" && ok "the cluster half builds the binaries for topup and ctlrerun" || fail "cluster build step"
 awk '/^  host:/ { h = 1 } h && /name: Upload the results area/ { u = 1 } u && /if: \$\{\{ always\(\)/ { ok_ = 1 } END { exit !ok_ }' "$REPO/.github/workflows/harsh-matrix-final-cluster.yml" && ok "the upload of the results area runs if: always() for every mode" || fail "upload always"
