@@ -30,6 +30,13 @@ var expectedRegistry = []string{
 	"get-json-h2",
 	"post-4k-h2",
 
+	// idle-gap acceptance rows (5), idlegap.go
+	"a-burst-512c",
+	"b-idle-90s-1",
+	"b-idle-90s-2",
+	"b-probe-90s-1",
+	"b-probe-90s-2",
+
 	// concurrency (5)
 	"get-simple-1c",
 	"get-simple-128c",

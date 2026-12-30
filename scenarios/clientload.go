@@ -73,6 +73,7 @@ var clientLoadTable = map[string]ClientLoad{
 	"get-simple-256c":       LoadHeavy, // 1.15M | 423k rps
 	"get-simple-512c":       LoadHeavy, // 1.32M | 427k rps
 	"get-simple-1024c":      LoadHeavy, // 1.39M | 422k rps
+	"a-burst-512c":          LoadHeavy, // idle-gap acceptance: get-simple-512c under a name that sorts first
 	"sw-short":              LoadHeavy, // never measured
 	"sw-mw4-echo":           LoadHeavy, // never measured
 	"ws-echo":               LoadHeavy, // 796k | 224k rps
@@ -87,6 +88,10 @@ var clientLoadTable = map[string]ClientLoad{
 
 	// light rows: p90 <= 150k rps and <= 4 Gbit/s on both arches.
 	"get-simple-1c":         LoadLight, // 22k | 9k rps (one connection)
+	"b-idle-90s-1":          LoadLight, // idle-gap acceptance: one connection, 0.1 rps (1 rps in warmup)
+	"b-idle-90s-2":          LoadLight, // same
+	"b-probe-90s-1":         LoadLight, // idle-gap acceptance: one connection, 0.2 rps (1 rps in warmup)
+	"b-probe-90s-2":         LoadLight, // same
 	"churn-close":           LoadLight, // 140k | 24k rps
 	"ws-hub-broadcast-128":  LoadLight, // 127k | 123k frames/s read, server tick bound
 	"sse-fanout-128":        LoadLight, // 122k | 126k events/s read, server tick bound
