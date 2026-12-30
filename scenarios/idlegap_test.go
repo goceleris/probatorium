@@ -76,8 +76,8 @@ func TestBurstIsGetSimple512c(t *testing.T) {
 	if burst.Category() != ref.Category() {
 		t.Errorf("a-burst-512c category %q, get-simple-512c %q", burst.Category(), ref.Category())
 	}
-	if bs, ok := burst.(*ConcurrencyScenario); !ok || bs.Profile() != ProfileHi512 {
-		t.Errorf("a-burst-512c is %T, want *ConcurrencyScenario with profile %s", burst, ProfileHi512)
+	if bs, ok := burst.(*BurstScenario); !ok || bs.Profile() != ProfileHi512 {
+		t.Errorf("a-burst-512c is %T, want *BurstScenario with profile %s", burst, ProfileHi512)
 	}
 	if ClientLoadOf(BurstScenarioName) != LoadHeavy {
 		t.Error("a-burst-512c must take the heavy client lock like get-simple-512c")
@@ -137,8 +137,8 @@ func TestPacedRowsAreOneConnectionAtALowRate(t *testing.T) {
 			if ErrorBudgetFor(s) != DefaultErrorBudget {
 				t.Errorf("%s error budget = %v, want the default", n, ErrorBudgetFor(s))
 			}
-			if IsNamedOnly(s) {
-				t.Errorf("%s is named-only; it must run under a plain */* glob", n)
+			if !IsNamedOnly(s) {
+				t.Errorf("%s is not named-only; a wildcard would add it to every grid", n)
 			}
 		}
 	}

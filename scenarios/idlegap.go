@@ -84,7 +84,24 @@ func (s *PacedScenario) Workload(target string) loadgen.Config {
 // Applicable implements [Scenario]: plain H1, as every concurrency row.
 func (s *PacedScenario) Applicable(fs servers.FeatureSet) bool { return fs.HTTP1 }
 
-var _ Scenario = (*PacedScenario)(nil)
+// NamedOnly implements [NamedOnly]: no wildcard selects the acceptance rows, so
+// the "*/*" grid, its budget pins and the baseline-twin tests stay as they were;
+// a cell glob runs one by naming it ("b-idle-90s-1/celeris-*").
+func (s *PacedScenario) NamedOnly() bool { return true }
+
+// BurstScenario is the a-burst-512c row: get-simple-512c under a name that sorts
+// first, named-only like the paced rows.
+type BurstScenario struct{ ConcurrencyScenario }
+
+// NamedOnly implements [NamedOnly].
+func (s *BurstScenario) NamedOnly() bool { return true }
+
+var (
+	_ Scenario  = (*PacedScenario)(nil)
+	_ NamedOnly = (*PacedScenario)(nil)
+	_ Scenario  = (*BurstScenario)(nil)
+	_ NamedOnly = (*BurstScenario)(nil)
+)
 
 // IdleScenarioNames and ProbeScenarioNames are the paced rows in run order.
 var (
@@ -101,13 +118,13 @@ func pacedNames(prefix string, n int) []string {
 }
 
 func init() {
-	Register(&ConcurrencyScenario{
+	Register(&BurstScenario{ConcurrencyScenario{
 		name:        BurstScenarioName,
 		profile:     ProfileHi512,
 		Method:      "GET",
 		Path:        "/",
 		Connections: 512,
-	})
+	}})
 	for _, n := range IdleScenarioNames {
 		Register(&PacedScenario{name: n, Rate: IdleRate, Path: "/"})
 	}
