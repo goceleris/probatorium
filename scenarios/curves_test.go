@@ -262,7 +262,9 @@ func TestCurveRowsAreSelectedOnlyByCurvePatterns(t *testing.T) {
 		{[]string{"curve-*/celeris-epoll-h1-async"}, 1},
 		{[]string{"curve-sw-*/celeris-epoll-h1-async"}, 1},
 		{[]string{"curve-sw-short-64c/*"}, 1},
-		{[]string{"curve-get-simple-16c/*", "*/*"}, 1}, // passed on; the glob match then rejects it
+		{[]string{"curve-get-simple-16c/*", "*/*"}, 0}, // names another row
+		{[]string{"curve-post-4k-*/celeris-epoll-h1-async"}, 0},
+		{[]string{"curve-get-simple-16c/*", "curve-sw-short-6?c/*"}, 1},
 		{[]string{"*/*", "curve-*/celeris-*"}, 1},
 	} {
 		if got := SelectablePatterns(row, tc.include); len(got) != tc.want {
