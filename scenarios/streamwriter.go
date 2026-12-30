@@ -38,16 +38,27 @@ func IsNamedOnly(s Scenario) bool {
 	return ok && n.NamedOnly()
 }
 
+// NamedPrefixer is implemented by a named-only scenario of a family that a glob
+// may name by a common prefix: an include pattern that starts with NamePrefix()
+// may select it (the pattern still has to match the cell id), as well as a
+// pattern that starts with its own name and "/".
+type NamedPrefixer interface{ NamePrefix() string }
+
 // SelectablePatterns returns the include patterns of a cell glob (over
 // "<scenario>/<server>") that may select s: all of them, or, for a named-only
-// scenario, those that name it. Exclude patterns are not affected.
+// scenario, those that name it (or, for a [NamedPrefixer], start with its
+// family prefix). Exclude patterns are not affected.
 func SelectablePatterns(s Scenario, include []string) []string {
 	if !IsNamedOnly(s) {
 		return include
 	}
+	prefix := ""
+	if np, ok := s.(NamedPrefixer); ok {
+		prefix = np.NamePrefix()
+	}
 	var out []string
 	for _, p := range include {
-		if strings.HasPrefix(p, s.Name()+"/") {
+		if strings.HasPrefix(p, s.Name()+"/") || (prefix != "" && strings.HasPrefix(p, prefix)) {
 			out = append(out, p)
 		}
 	}
