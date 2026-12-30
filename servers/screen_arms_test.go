@@ -12,8 +12,17 @@ import (
 func TestScreenArms(t *testing.T) {
 	engines := []string{"epoll-h1-sync", "epoll-h1-async", "epoll-auto+upg-async", "iouring-h1-sync", "iouring-h1-async",
 		"iouring-auto+upg-async", "adaptive-h1-async", "adaptive-auto+upg-async"}
+	// The screen arms are counted by exact name: the acceptance columns (accept_columns.go) carry the same
+	// suffixes ("-gap-v1511-b1", "-gap-vmain") and are not screen arms.
+	accept := map[string]bool{}
+	for _, n := range AcceptColumnNames() {
+		accept[n] = true
+	}
 	var arms []string
 	for n := range Registry {
+		if accept[n] {
+			continue
+		}
 		if strings.HasSuffix(n, "-v1511-b1") || strings.HasSuffix(n, "-v1511-b2") || strings.HasSuffix(n, "-vmain") {
 			arms = append(arms, n)
 		}
@@ -49,8 +58,17 @@ func TestScreenArms(t *testing.T) {
 			} else if gb.ModuleDir != "servers/celeris" || a.Framework != "celeris" {
 				t.Errorf("%s: A arm must run servers/celeris as framework celeris, got %q %q", n, gb.ModuleDir, a.Framework)
 			}
-			if i > 0 && idx[n] != idx[order[0]]+i {
-				t.Errorf("%s: not contiguous after %s in Names() order (A1 B1 B2 A2)", n, order[0])
+			// A1 B1 B2 A2 in Names() order; only acceptance columns (accept_columns.go) may sit between two
+			// arms: "-frNN", "-frNN-v1511" and "-gap*" sort between "<E>" and "<E>-v1511-b1".
+			if i > 0 {
+				if idx[n] <= idx[order[i-1]] {
+					t.Errorf("%s: not after %s in Names() order (A1 B1 B2 A2)", n, order[i-1])
+				}
+				for _, between := range names[idx[order[i-1]]+1 : max(idx[n], idx[order[i-1]]+1)] {
+					if !accept[between] {
+						t.Errorf("%s: %s sits between %s and %s in Names() order", n, between, order[i-1], n)
+					}
+				}
 			}
 		}
 	}
