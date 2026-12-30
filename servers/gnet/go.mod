@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/goceleris/probatorium v0.0.0-00010101000000-000000000000
-	github.com/panjf2000/gnet/v2 v2.10.0
+	github.com/panjf2000/gnet/v2 v2.10.1
 )
 
 require (
@@ -13,7 +13,7 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 )
 
