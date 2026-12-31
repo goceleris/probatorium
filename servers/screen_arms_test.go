@@ -11,7 +11,7 @@ import (
 // sorted order A1 B1 B2 A2, and no std-h1 arms.
 func TestScreenArms(t *testing.T) {
 	engines := []string{"epoll-h1-sync", "epoll-h1-async", "epoll-auto+upg-async", "iouring-h1-sync", "iouring-h1-async",
-		"iouring-auto+upg-async", "adaptive-h1-async", "adaptive-auto+upg-async"}
+		"iouring-auto+upg-async", "adaptive-h1-async", "adaptive-h1-sync", "adaptive-auto+upg-async"}
 	// The screen arms are counted by exact name: the acceptance columns (accept_columns.go) carry the same
 	// suffixes ("-gap-v1511-b1", "-gap-vmain") and are not screen arms.
 	accept := map[string]bool{}
@@ -27,8 +27,8 @@ func TestScreenArms(t *testing.T) {
 			arms = append(arms, n)
 		}
 	}
-	if len(arms) != 24 {
-		t.Fatalf("screen arms: %d registered, want 24 (8 engines x 3)", len(arms))
+	if len(arms) != 27 {
+		t.Fatalf("screen arms: %d registered, want 27 (9 engines x 3)", len(arms))
 	}
 	names := Names()
 	idx := map[string]int{}
@@ -59,7 +59,7 @@ func TestScreenArms(t *testing.T) {
 				t.Errorf("%s: A arm must run servers/celeris as framework celeris, got %q %q", n, gb.ModuleDir, a.Framework)
 			}
 			// A1 B1 B2 A2 in Names() order; only acceptance columns (accept_columns.go) may sit between two
-			// arms: "-frNN", "-frNN-v1511" and "-gap*" sort between "<E>" and "<E>-v1511-b1".
+			// arms: "-frNN", "-frNN-v1511", "-fxNN", "-fxNN-v1511" and "-gap*" sort between "<E>" and "<E>-v1511-b1".
 			if i > 0 {
 				if idx[n] <= idx[order[i-1]] {
 					t.Errorf("%s: not after %s in Names() order (A1 B1 B2 A2)", n, order[i-1])

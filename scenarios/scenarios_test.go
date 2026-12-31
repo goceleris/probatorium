@@ -37,6 +37,9 @@ var expectedRegistry = append([]string{
 	"b-probe-90s-1",
 	"b-probe-90s-2",
 
+	// idle-gap acceptance row (1), accept_rows.go
+	"z-upload-64k",
+
 	// concurrency (5)
 	"get-simple-1c",
 	"get-simple-128c",

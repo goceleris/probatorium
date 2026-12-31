@@ -2,7 +2,7 @@ package servers
 
 // PRE-FREEZE SCREEN ARMS: throwaway branch ab/scrz-diag-20261122, not for merge
 // (evidence/lanes-20261122/SCRZ/PREREG-SCRZ.md.DRAFT). celeris main fe2b5be7 (servers/celeris) against
-// the celeris v1.5.11 release (servers/celeris_v1511), on the eight loop-engine columns. For each
+// the celeris v1.5.11 release (servers/celeris_v1511), on the nine loop-engine columns. For each
 // engine column <E> four columns of the SAME run, in this slot order:
 //
 //	<E>                A1  celeris main (servers/celeris)
@@ -25,6 +25,7 @@ func init() {
 		"iouring-h1-async",
 		"iouring-auto+upg-async",
 		"adaptive-h1-async",
+		"adaptive-h1-sync",
 		"adaptive-auto+upg-async",
 	}
 	for _, e := range engines {

@@ -11,7 +11,11 @@ import "sort"
 // change for a v1.5.11 twin (celeris-baseline, BaselineModule), with Engine and Capabilities main's.
 // None is a Baseline column, so all are visible with baseline=false.
 //
-// Engines: adaptive-h1-async and adaptive-auto+upg-async.
+// Engines: adaptive-h1-async, adaptive-h1-sync and adaptive-auto+upg-async. adaptive-h1-sync is the sync
+// handler mode of adaptive-h1-async (Config.AsyncHandlers false): registered in servers.go as
+// celeris-adaptive-h1-sync, with its screen arms (-vmain, -v1511-b1, -v1511-b2; screen_arms.go) and a
+// baseline column (baseline.go) as every loop engine has, and an -engine entry in BOTH servers/celeris and
+// servers/celeris_v1511, so its v1.5.11 twins run the v1.5.11 SYNC build (async: false in that module).
 //
 // GAP set, per engine, four columns of one run (Names() sorts them in this order):
 //
@@ -28,8 +32,20 @@ import "sort"
 //	celeris-adaptive-auto+upg-async-fr01        candidate, ONE column: its cell is get-json-h2 (only the
 //	celeris-adaptive-auto+upg-async-fr01-v1511  auto+upg columns serve it), NOT churn-close; and its twin
 //
+// FRESH-X set (second scheme, "fx"): extra fresh-start cells beyond the screen's 15, one column per cell, so
+// the screen's frNN columns and the AcceptFreshScenarios list stay exactly as they were. Column fxNN runs the
+// NN-th scenario of AcceptFreshExtraAsync (adaptive-h1-async) or AcceptFreshExtraSync (adaptive-h1-sync):
+//
+//	celeris-adaptive-h1-async-fx01 .. fx03 (+ -v1511 twin each)   curve-post-4k-32c, curve-post-4k-64c, z-upload-64k
+//	celeris-adaptive-h1-sync-fx01 .. fx02  (+ -v1511 twin each)   curve-post-4k-32c, curve-post-4k-64c
+//
+// "-fx" sorts after "-fr" and before "-gap", so a pair stays adjacent and the GAP block stays contiguous.
+// The planned z-sse-beside-gets cell (SSE fan-out together with a GET / load) is NOT built: loadgen runs one
+// client per Config (Mode excludes every other protocol), so a cell cannot carry two populations; no fx
+// column is registered for it.
+//
 // Names() order inside one engine: <E>, <E>-fr01, <E>-fr01-v1511, <E>-fr02, <E>-fr02-v1511, ... <E>-fr15,
-// <E>-fr15-v1511, <E>-gap, <E>-gap-v1511-b1, <E>-gap-v1511-b2, <E>-gap-vmain, <E>-v1511-b1, <E>-v1511-b2,
+// <E>-fr15-v1511, <E>-fx01, <E>-fx01-v1511, ..., <E>-gap, <E>-gap-v1511-b1, <E>-gap-v1511-b2, <E>-gap-vmain, <E>-v1511-b1, <E>-v1511-b2,
 // <E>-vmain. So a fresh cell and its twin run one after the other (adjacent in time), cell by cell.
 
 // AcceptFreshScenarios are the 15 screen scenarios in name order: column frNN of adaptive-h1-async (and of
@@ -53,6 +69,21 @@ var AcceptFreshScenarios = []string{
 	"ws-echo",
 }
 
+// AcceptFreshExtraAsync are the extra fresh-start cells of adaptive-h1-async in name order: column fxNN runs
+// element NN-1 (the same scenarios in the same order as the sync list's first two, then the 64 KiB upload).
+var AcceptFreshExtraAsync = []string{
+	"curve-post-4k-32c",
+	"curve-post-4k-64c",
+	"z-upload-64k",
+}
+
+// AcceptFreshExtraSync are the extra fresh-start cells of adaptive-h1-sync in name order: column fxNN runs
+// element NN-1.
+var AcceptFreshExtraSync = []string{
+	"curve-post-4k-32c",
+	"curve-post-4k-64c",
+}
+
 // acceptNames is every column init registers, in registration order (AcceptColumnNames sorts a copy).
 var acceptNames []string
 
@@ -64,7 +95,7 @@ func AcceptColumnNames() []string {
 }
 
 func init() {
-	for _, e := range []string{"adaptive-h1-async", "adaptive-auto+upg-async"} {
+	for _, e := range []string{"adaptive-h1-async", "adaptive-h1-sync", "adaptive-auto+upg-async"} {
 		n := "celeris-" + e
 		a, ok := Registry[n]
 		if !ok || a.Category != "celeris" || a.Framework != "celeris" || a.Baseline {
@@ -89,15 +120,33 @@ func init() {
 		add(n+"-gap-v1511-b1", true)
 		add(n+"-gap-v1511-b2", true)
 		add(n+"-gap-vmain", false)
-		// FRESH set: 15 columns for adaptive-h1-async, one for adaptive-auto+upg-async.
+		// FRESH set: 15 columns for adaptive-h1-async, one for adaptive-auto+upg-async, none for
+		// adaptive-h1-sync (its cells are the fx set below).
 		fresh := 1
-		if e == "adaptive-h1-async" {
+		switch e {
+		case "adaptive-h1-async":
 			fresh = len(AcceptFreshScenarios)
+		case "adaptive-h1-sync":
+			fresh = 0
+		}
+		pair := func(scheme string, i int) {
+			nn := string(rune('0'+i/10)) + string(rune('0'+i%10))
+			add(n+scheme+nn, false)
+			add(n+scheme+nn+"-v1511", true)
 		}
 		for i := 1; i <= fresh; i++ {
-			nn := string(rune('0'+i/10)) + string(rune('0'+i%10))
-			add(n+"-fr"+nn, false)
-			add(n+"-fr"+nn+"-v1511", true)
+			pair("-fr", i)
+		}
+		// FRESH-X set.
+		var extra []string
+		switch e {
+		case "adaptive-h1-async":
+			extra = AcceptFreshExtraAsync
+		case "adaptive-h1-sync":
+			extra = AcceptFreshExtraSync
+		}
+		for i := 1; i <= len(extra); i++ {
+			pair("-fx", i)
 		}
 	}
 }
