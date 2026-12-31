@@ -132,6 +132,8 @@ func main() {
 	// The mode the process runs in, for server.log: the acceptance run reads
 	// "async_handlers=false" there for a -sync column.
 	log.Printf("celeris: engine=%s type=%s protocol=%v async_handlers=%v", *engineName, spec.engineType, spec.protocol, spec.async)
+	// The celeris version this binary was built against, from the build info.
+	log.Print(celerisModuleLine())
 
 	srv := celeris.New(celeris.Config{
 		Addr:            *bind,

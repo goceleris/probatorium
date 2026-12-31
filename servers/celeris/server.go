@@ -120,6 +120,8 @@ func main() {
 	// The mode the process runs in, for server.log: the acceptance run reads
 	// "async_handlers=false" there for a -sync column.
 	log.Printf("celeris: engine=%s type=%s protocol=%v async_handlers=%v", *engineName, spec.engineType, spec.protocol, spec.async)
+	// The celeris version this binary was built against, from the build info.
+	log.Print(celerisModuleLine())
 
 	// gc-option:begin
 	// Opt-in GC target (celeris#756): unset/0 leaves the library, and so the
