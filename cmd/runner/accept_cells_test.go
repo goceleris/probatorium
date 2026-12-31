@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goceleris/probatorium/interleave"
 	"github.com/goceleris/probatorium/scenarios"
 	"github.com/goceleris/probatorium/servers"
 )
@@ -119,6 +120,44 @@ func TestCycleColumnsScheduleTheCycleRows(t *testing.T) {
 		}
 		if got := scheduledCells(t, "c-cyq-01-a-burst/"+col); !slices.Equal(got, []string{"c-cyq-01-a-burst/" + col}) {
 			t.Errorf("c-cyq-01-a-burst/%s: %v", col, got)
+		}
+	}
+}
+
+// The order a column RUNS the cycle rows in: interleave.Schedule (unsorted, as run() walks it, with the default
+// forward -cell-order) gives, for the glob of one column, the 36 cells one after the other in name order
+// (burst, idle1, idle2, next cycle's burst, ...), with no regrouping by client-load class. One runner
+// invocation selects one column (the ansible runs the runner once per column); with several columns in one
+// glob Schedule is scenario-major (each row on every selected column before the next row), and
+// -cell-order reverse walks a run last to first, so neither fits the cycle.
+func TestCycleColumnRunsTheRowsInCycleOrder(t *testing.T) {
+	t.Setenv(servers.BaselineEnvVar, "")
+	for _, col := range []string{
+		"celeris-adaptive-h1-async-cy", "celeris-adaptive-h1-async-cy-v1511-b1",
+		"celeris-adaptive-h1-async-cy-v1511-b2", "celeris-adaptive-h1-async-cy-vmain",
+	} {
+		scs, advs, err := filterCells(scenarios.Registry(), servers.AdaptersSorted(), "c-cy*/"+col)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srvs := make([]servers.Server, 0, len(advs))
+		for _, a := range advs {
+			srvs = append(srvs, &adapterServer{adapter: a, features: featureSetFor(a, false)})
+		}
+		sched, err := orderSchedule(interleave.Schedule(1, scs, srvs), "forward")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, c := range sched {
+			if c.Server.Name() != col {
+				t.Errorf("cell %s on column %s, want %s", c.Scenario.Name(), c.Server.Name(), col)
+			}
+			got = append(got, c.Scenario.Name())
+		}
+		if !slices.Equal(got, scenarios.CycleScenarioNames) || got[0] != "c-cyc-01-a-burst" || got[1] != "c-cyc-01-b-idle1" ||
+			got[2] != "c-cyc-01-b-idle2" || got[3] != "c-cyc-02-a-burst" || got[35] != "c-cyq-04-b-idle2" {
+			t.Errorf("%s runs %v, want the 36 cycle rows in cycle order", col, got)
 		}
 	}
 }

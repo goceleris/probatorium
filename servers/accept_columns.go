@@ -58,7 +58,7 @@ import "sort"
 // fx04 runs z-sse-beside-gets (SSE fan-out together with a GET / load): the runner starts a second loadgen
 // beside the scenario's own (scenarios/companion.go, cmd/runner/companion.go).
 //
-// Names() order inside one engine: <E>, <E>-fr01, <E>-fr01-v1511, <E>-fr02, <E>-fr02-v1511, ... <E>-fr15,
+// Names() order inside one engine: <E>, (adaptive-h1-async only: <E>-cy, <E>-cy-v1511-b1, <E>-cy-v1511-b2, <E>-cy-vmain,) <E>-fr01, <E>-fr01-v1511, <E>-fr02, <E>-fr02-v1511, ... <E>-fr15,
 // <E>-fr15-v1511, <E>-fx01, <E>-fx01-v1511, ..., <E>-gap, <E>-gap-v1511-b1, <E>-gap-v1511-b2, <E>-gap-vmain, <E>-v1511-b1, <E>-v1511-b2,
 // <E>-vmain. So a fresh cell and its twin run one after the other (adjacent in time), cell by cell.
 
