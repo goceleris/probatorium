@@ -90,6 +90,48 @@ var clientLoadTable = map[string]ClientLoad{
 	"z-upload-64k":      LoadHeavy,
 	"z-sse-beside-gets": LoadHeavy, // idle-gap acceptance: SSE fan-out 128 with a GET / saturation load of 64 connections beside it
 
+	// cycle rows (cycle.go), block C: get-simple-512c class burst, light idle rows.
+	"c-cyc-01-a-burst": LoadHeavy,
+	"c-cyc-01-b-idle1": LoadLight,
+	"c-cyc-01-b-idle2": LoadLight,
+	"c-cyc-02-a-burst": LoadHeavy,
+	"c-cyc-02-b-idle1": LoadLight,
+	"c-cyc-02-b-idle2": LoadLight,
+	"c-cyc-03-a-burst": LoadHeavy,
+	"c-cyc-03-b-idle1": LoadLight,
+	"c-cyc-03-b-idle2": LoadLight,
+	"c-cyc-04-a-burst": LoadHeavy,
+	"c-cyc-04-b-idle1": LoadLight,
+	"c-cyc-04-b-idle2": LoadLight,
+
+	// cycle rows (cycle.go), block P: curve-post-4k-64c class burst, light idle rows.
+	"c-cyp-01-a-burst": LoadHeavy,
+	"c-cyp-01-b-idle1": LoadLight,
+	"c-cyp-01-b-idle2": LoadLight,
+	"c-cyp-02-a-burst": LoadHeavy,
+	"c-cyp-02-b-idle1": LoadLight,
+	"c-cyp-02-b-idle2": LoadLight,
+	"c-cyp-03-a-burst": LoadHeavy,
+	"c-cyp-03-b-idle1": LoadLight,
+	"c-cyp-03-b-idle2": LoadLight,
+	"c-cyp-04-a-burst": LoadHeavy,
+	"c-cyp-04-b-idle1": LoadLight,
+	"c-cyp-04-b-idle2": LoadLight,
+
+	// cycle rows (cycle.go), block Q: curve-churn-close-128c class burst, light idle rows.
+	"c-cyq-01-a-burst": LoadLight,
+	"c-cyq-01-b-idle1": LoadLight,
+	"c-cyq-01-b-idle2": LoadLight,
+	"c-cyq-02-a-burst": LoadLight,
+	"c-cyq-02-b-idle1": LoadLight,
+	"c-cyq-02-b-idle2": LoadLight,
+	"c-cyq-03-a-burst": LoadLight,
+	"c-cyq-03-b-idle1": LoadLight,
+	"c-cyq-03-b-idle2": LoadLight,
+	"c-cyq-04-a-burst": LoadLight,
+	"c-cyq-04-b-idle1": LoadLight,
+	"c-cyq-04-b-idle2": LoadLight,
+
 	// curve rows (curves.go): the class of get-simple.
 	"curve-get-simple-16c":  LoadHeavy,
 	"curve-get-simple-32c":  LoadHeavy,

@@ -2,7 +2,7 @@ package servers
 
 import "sort"
 
-// IDLE-GAP ACCEPTANCE COLUMNS: throwaway branch ab/accept-idle-gap-20261230, not for merge. They exist
+// IDLE-GAP ACCEPTANCE COLUMNS: throwaway branches ab/accept-idle-gap-20261230 and ab/accept-cycle-20261231, not for merge. They exist
 // so that a cell can have a FRESH server start: the runner starts ONE server per column and walks the
 // scenarios selected for that column, so a column selected for ONE scenario gives that scenario its own
 // server start, with no change to the ansible or the runner. Every column here is a COPY of the
@@ -39,6 +39,20 @@ import "sort"
 //	celeris-adaptive-h1-async-fx01 .. fx04 (+ -v1511 twin each)   curve-post-4k-32c, curve-post-4k-64c, z-upload-64k,
 //	                                                              z-sse-beside-gets
 //	celeris-adaptive-h1-sync-fx01 .. fx02  (+ -v1511 twin each)   curve-post-4k-32c, curve-post-4k-64c
+//
+// CYCLE set (third scheme, "cy"; branch ab/accept-cycle-20261231, not for merge): the columns of the HARD 9
+// check (the controller must not flap at the lower up points: up, 65 s or more idle, down, repeat, bounded
+// by the oscillation lock). Engine adaptive-h1-async only (adaptive-h1-sync and adaptive-auto+upg-async have
+// none), the same four columns as the GAP set, so the candidate has its v1.5.11 twin next to it:
+//
+//	celeris-adaptive-h1-async-cy              candidate (the celeris-adaptive-h1-async binary)
+//	celeris-adaptive-h1-async-cy-v1511-b1     twin (v1.5.11)
+//	celeris-adaptive-h1-async-cy-v1511-b2     the SAME twin binary again
+//	celeris-adaptive-h1-async-cy-vmain        the candidate binary AGAIN (the A/A), not any other main build
+//
+// Each runs the 36 cycle rows (scenarios/cycle.go: c-cyc-NN, c-cyp-NN, c-cyq-NN, NN = 01..04, three rows a
+// cycle) selected by "c-cy*/<column>". "-cy" sorts after the bare engine column and before "-fr01", so the
+// four columns of the set stay contiguous in Names() order, ahead of the fresh sets.
 //
 // "-fx" sorts after "-fr" and before "-gap", so a pair stays adjacent and the GAP block stays contiguous.
 // fx04 runs z-sse-beside-gets (SSE fan-out together with a GET / load): the runner starts a second loadgen
@@ -122,6 +136,13 @@ func init() {
 		add(n+"-gap-v1511-b1", true)
 		add(n+"-gap-v1511-b2", true)
 		add(n+"-gap-vmain", false)
+		// CYCLE set: adaptive-h1-async only.
+		if e == "adaptive-h1-async" {
+			add(n+"-cy", false)
+			add(n+"-cy-v1511-b1", true)
+			add(n+"-cy-v1511-b2", true)
+			add(n+"-cy-vmain", false)
+		}
 		// FRESH set: 15 columns for adaptive-h1-async, one for adaptive-auto+upg-async, none for
 		// adaptive-h1-sync (its cells are the fx set below).
 		fresh := 1

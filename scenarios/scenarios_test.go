@@ -1,6 +1,7 @@
 package scenarios
 
 import (
+	"slices"
 	"sort"
 	"testing"
 
@@ -47,8 +48,9 @@ var expectedRegistry = append([]string{
 	"get-simple-512c",
 	"get-simple-1024c",
 
-	// curve rows (40), named-only (curves.go): 5 shapes x 8 connection counts
-}, CurveScenarioNames...)
+	// curve rows (40), named-only (curves.go): 5 shapes x 8 connection counts,
+	// then cycle rows (36), named-only (cycle.go): 3 blocks x 4 cycles x 3 rows
+}, append(slices.Clone(CurveScenarioNames), CycleScenarioNames...)...)
 
 func TestRegistryContainsExpectedScenarios(t *testing.T) {
 	t.Parallel()

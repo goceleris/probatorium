@@ -24,7 +24,7 @@ func TestAcceptColumns(t *testing.T) {
 		return reflect.DeepEqual(a, b)
 	}
 
-	var gap, fresh, fx int
+	var gap, fresh, fx, cy int
 	wantAll := map[string]bool{}
 	check := func(name, main string, twin bool) {
 		t.Helper()
@@ -66,6 +66,18 @@ func TestAcceptColumns(t *testing.T) {
 			check(m+s, m, true)
 			gap++
 		}
+		if e == "adaptive-h1-async" {
+			// The CYCLE set: candidate, two twins, candidate again (also pinned by literal name in
+			// TestCycleColumnsByName).
+			for _, s := range []string{"-cy", "-cy-vmain"} {
+				check(m+s, m, false)
+				cy++
+			}
+			for _, s := range []string{"-cy-v1511-b1", "-cy-v1511-b2"} {
+				check(m+s, m, true)
+				cy++
+			}
+		}
 		// The four GAP columns run back to back in Names() order.
 		names := Names()
 		i := slices.Index(names, m+"-gap")
@@ -100,6 +112,9 @@ func TestAcceptColumns(t *testing.T) {
 	if gap != 12 {
 		t.Errorf("gap columns checked: %d, want 12 (4 per engine, 3 engines)", gap)
 	}
+	if cy != 4 {
+		t.Errorf("cycle columns checked: %d, want 4 (adaptive-h1-async only)", cy)
+	}
 	if fx != 12 {
 		t.Errorf("fx columns checked: %d, want 12 (8 for adaptive-h1-async, 4 for adaptive-h1-sync)", fx)
 	}
@@ -120,8 +135,8 @@ func TestAcceptColumns(t *testing.T) {
 	if !slices.IsSorted(got) {
 		t.Errorf("AcceptColumnNames is not sorted: %v", got)
 	}
-	if len(got) != 56 || len(got) != len(wantAll) {
-		t.Errorf("AcceptColumnNames has %d names, want 56 (12 gap + 32 fresh + 12 fx), checked %d", len(got), len(wantAll))
+	if len(got) != 60 || len(got) != len(wantAll) {
+		t.Errorf("AcceptColumnNames has %d names, want 60 (12 gap + 4 cy + 32 fresh + 12 fx), checked %d", len(got), len(wantAll))
 	}
 	for _, n := range got {
 		if !wantAll[n] {
@@ -135,8 +150,8 @@ func TestAcceptColumns(t *testing.T) {
 	}
 	// Every registered column of this shape is in the list (no stray registration).
 	for n := range Registry {
-		if strings.HasPrefix(n, "celeris-adaptive-") && (strings.Contains(n, "-gap") || strings.Contains(n, "-fr") || strings.Contains(n, "-fx") || strings.HasSuffix(n, "-v1511")) && !wantAll[n] {
-			t.Errorf("%s looks like an acceptance column but is not one of the 56", n)
+		if strings.HasPrefix(n, "celeris-adaptive-") && (strings.Contains(n, "-gap") || strings.Contains(n, "-cy") || strings.Contains(n, "-fr") || strings.Contains(n, "-fx") || strings.HasSuffix(n, "-v1511")) && !wantAll[n] {
+			t.Errorf("%s looks like an acceptance column but is not one of the 60", n)
 		}
 	}
 
@@ -289,6 +304,82 @@ func TestSyncColumnsRunTheSyncBuildInBothModules(t *testing.T) {
 		if !strings.Contains(src, `log.Printf("celeris: engine=%s type=%s protocol=%v async_handlers=%v"`) {
 			t.Errorf("servers/%s/server.go has no engine/async log line", dir)
 		}
+	}
+}
+
+// TestCycleColumnsByName lists the CYCLE set (accept_columns.go) by LITERAL name, so a missing candidate or a
+// missing v1.5.11 twin fails here: all four are registered, none is Baseline, the candidate and the vmain
+// column run servers/celeris as celeris, both twins run servers/celeris_v1511 as celeris-baseline (the same
+// binary twice), all have the engine adaptive-h1-async, they sit back to back in Names() order candidate,
+// twin b1, twin b2, vmain, and adaptive-h1-sync and adaptive-auto+upg-async have no cycle column.
+func TestCycleColumnsByName(t *testing.T) {
+	want := []string{
+		"celeris-adaptive-h1-async-cy",
+		"celeris-adaptive-h1-async-cy-v1511-b1",
+		"celeris-adaptive-h1-async-cy-v1511-b2",
+		"celeris-adaptive-h1-async-cy-vmain",
+	}
+	names := Names()
+	if i := slices.Index(names, want[0]); i < 0 || i+len(want) > len(names) || !slices.Equal(names[i:i+len(want)], want) {
+		t.Errorf("the cycle columns are not contiguous in Names() in the order %v", want)
+	}
+	// They follow the bare engine column and precede the fresh set.
+	if i := slices.Index(names, "celeris-adaptive-h1-async"); i < 0 || names[i+1] != want[0] {
+		t.Errorf("%s does not follow celeris-adaptive-h1-async directly", want[0])
+	}
+	if i := slices.Index(names, want[3]); i < 0 || names[i+1] != "celeris-adaptive-h1-async-fr01" {
+		t.Errorf("celeris-adaptive-h1-async-fr01 does not follow %s directly", want[3])
+	}
+	for i, n := range want {
+		a, ok := Registry[n]
+		if !ok {
+			t.Errorf("%s is not registered", n)
+			continue
+		}
+		if a.Baseline {
+			t.Errorf("%s is Baseline: invisible with baseline=false", n)
+		}
+		if a.Engine != "adaptive-h1-async" {
+			t.Errorf("%s engine = %q, want adaptive-h1-async", n, a.Engine)
+		}
+		gb, _ := a.Bin.(GoBinary)
+		if i == 1 || i == 2 {
+			if gb.ModuleDir != BaselineModule || a.Framework != "celeris-baseline" || a.FrameworkVersion != BaselineCelerisVersion {
+				t.Errorf("%s must run %s as celeris-baseline %s, got %q %q %q", n, BaselineModule, BaselineCelerisVersion, gb.ModuleDir, a.Framework, a.FrameworkVersion)
+			}
+		} else if gb.ModuleDir != "servers/celeris" || a.Framework != "celeris" {
+			t.Errorf("%s must run servers/celeris as celeris, got %q %q", n, gb.ModuleDir, a.Framework)
+		}
+	}
+	// The twin is ONE binary run twice, and the vmain column is the candidate binary again (the A/A).
+	b1, b2 := Registry[want[1]], Registry[want[2]]
+	b1.Name, b2.Name = "", ""
+	if !reflect.DeepEqual(b1, b2) {
+		t.Errorf("%s and %s differ in more than the name", want[1], want[2])
+	}
+	c, v := Registry[want[0]], Registry[want[3]]
+	c.Name, v.Name = "", ""
+	if !reflect.DeepEqual(c, v) {
+		t.Errorf("%s and %s differ in more than the name: vmain must be the candidate binary again", want[0], want[3])
+	}
+	for _, n := range []string{
+		"celeris-adaptive-h1-sync-cy", "celeris-adaptive-h1-sync-cy-v1511-b1", "celeris-adaptive-h1-sync-cy-v1511-b2", "celeris-adaptive-h1-sync-cy-vmain",
+		"celeris-adaptive-auto+upg-async-cy", "celeris-adaptive-auto+upg-async-cy-v1511-b1", "celeris-adaptive-auto+upg-async-cy-v1511-b2", "celeris-adaptive-auto+upg-async-cy-vmain",
+		"celeris-adaptive-h1-async-cy-v1511",
+	} {
+		if _, ok := Registry[n]; ok {
+			t.Errorf("%s must not exist", n)
+		}
+	}
+	// Exactly these four carry "-cy" in AcceptColumnNames.
+	var cy []string
+	for _, n := range AcceptColumnNames() {
+		if strings.Contains(n, "-cy") {
+			cy = append(cy, n)
+		}
+	}
+	if !slices.Equal(cy, want) {
+		t.Errorf("AcceptColumnNames with -cy = %v, want %v", cy, want)
 	}
 }
 

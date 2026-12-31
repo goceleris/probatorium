@@ -77,3 +77,48 @@ func TestFxColumnsScheduleExactlyOneCell(t *testing.T) {
 		}
 	}
 }
+
+// The cycle rows (scenarios/cycle.go) run only when a cell glob names them or starts with "c-cy": no routine
+// grid selects one. On each of the four cycle columns (servers/accept_columns.go) "c-cy*/<column>" schedules
+// exactly the 36 rows, in name order, and nothing else; the block globs schedule their 12 rows each. Column
+// names are literals.
+func TestCycleColumnsScheduleTheCycleRows(t *testing.T) {
+	t.Setenv(servers.BaselineEnvVar, "")
+	for _, glob := range []string{"", "*", "*/*", "*/*,!churn-close/lithium", "*/celeris-*", "*/celeris-adaptive-h1-async-cy", "c-*/celeris-*", "post-4k/*,churn-close/*"} {
+		for _, id := range scheduledCells(t, glob) {
+			if strings.HasPrefix(id, scenarios.CyclePrefix) {
+				t.Errorf("glob %q schedules %s", glob, id)
+			}
+		}
+	}
+	for _, col := range []string{
+		"celeris-adaptive-h1-async-cy", "celeris-adaptive-h1-async-cy-v1511-b1",
+		"celeris-adaptive-h1-async-cy-v1511-b2", "celeris-adaptive-h1-async-cy-vmain",
+	} {
+		scs, advs, err := filterCells(scenarios.Registry(), servers.AdaptersSorted(), "c-cy*/"+col)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(advs) != 1 || advs[0].Name != col {
+			t.Errorf("c-cy*/%s selects the columns %v", col, advs)
+		}
+		var got []string
+		for _, s := range scs {
+			got = append(got, s.Name())
+		}
+		if !slices.Equal(got, scenarios.CycleScenarioNames) || len(got) != 36 {
+			t.Errorf("c-cy*/%s selects %v, want the 36 cycle rows in run order", col, got)
+		}
+		if got, want := len(scheduledCells(t, "c-cy*/"+col)), 36; got != want {
+			t.Errorf("c-cy*/%s schedules %d cells, want %d", col, got, want)
+		}
+		for _, blk := range []string{"c-cyc-*", "c-cyp-*", "c-cyq-*"} {
+			if got := scheduledCells(t, blk+"/"+col); len(got) != 12 {
+				t.Errorf("%s/%s schedules %d cells, want 12", blk, col, len(got))
+			}
+		}
+		if got := scheduledCells(t, "c-cyq-01-a-burst/"+col); !slices.Equal(got, []string{"c-cyq-01-a-burst/" + col}) {
+			t.Errorf("c-cyq-01-a-burst/%s: %v", col, got)
+		}
+	}
+}
