@@ -32,13 +32,13 @@ func readFile(t *testing.T, path ...string) string {
 	return string(b)
 }
 
-// TestBaselineColumnsAreOptIn: the eight baseline columns are registry
+// TestBaselineColumnsAreOptIn: the nine baseline columns are registry
 // members, hidden from the default expansion and visible with the switch.
 func TestBaselineColumnsAreOptIn(t *testing.T) {
 	t.Setenv(servers.BaselineEnvVar, "")
 	names := servers.BaselineNames()
-	if len(names) != 8 {
-		t.Fatalf("want 8 baseline columns (epoll x3, iouring x3, adaptive x2), got %d: %v", len(names), names)
+	if len(names) != 9 {
+		t.Fatalf("want 9 baseline columns (epoll x3, iouring x3, adaptive x3), got %d: %v", len(names), names)
 	}
 	if _, ok := servers.Registry[servers.BaselinePrefix+"std-h1"]; ok {
 		t.Error("celeris-std-h1 has no baseline column")
@@ -362,7 +362,7 @@ func TestBaselineNamesMatchTheObserverRuleAndStayOutOfTheCelerisFamily(t *testin
 }
 
 // TestInterleaveBaselinePutsEachBaselineBesideItsTwin: with the full sorted
-// column list the eight baseline columns would run in one block ahead of the
+// column list the nine baseline columns would run in one block ahead of the
 // celeris-* block (about fifteen hours before their twins); InterleaveBaseline
 // puts every one directly beside its twin, alternates which of the two runs
 // first, and changes nothing else.
@@ -394,7 +394,7 @@ func TestInterleaveBaselinePutsEachBaselineBesideItsTwin(t *testing.T) {
 		}
 	}
 	if baseFirst != 4 {
-		t.Errorf("baseline runs first in %d of 8 pairs, want 4 (alternating)", baseFirst)
+		t.Errorf("baseline runs first in %d of 9 pairs, want 4 (alternating)", baseFirst)
 	}
 	for i := 1; i < len(firsts); i++ {
 		if firsts[i] == firsts[i-1] {

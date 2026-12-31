@@ -73,6 +73,7 @@ var clientLoadTable = map[string]ClientLoad{
 	"get-simple-256c":       LoadHeavy, // 1.15M | 423k rps
 	"get-simple-512c":       LoadHeavy, // 1.32M | 427k rps
 	"get-simple-1024c":      LoadHeavy, // 1.39M | 422k rps
+	"a-burst-512c":          LoadHeavy, // idle-gap acceptance: get-simple-512c under a name that sorts first
 	"sw-short":              LoadHeavy, // never measured
 	"sw-mw4-echo":           LoadHeavy, // never measured
 	"ws-echo":               LoadHeavy, // 796k | 224k rps
@@ -85,8 +86,66 @@ var clientLoadTable = map[string]ClientLoad{
 	"tls-concurrency-128c":  LoadHeavy,
 	"tls-concurrency-1024c": LoadHeavy,
 
+	// idle-gap acceptance (accept_rows.go): a 64 KiB POST at 256 connections, bandwidth class of post-4k.
+	"z-upload-64k":      LoadHeavy,
+	"z-sse-beside-gets": LoadHeavy, // idle-gap acceptance: SSE fan-out 128 with a GET / saturation load of 64 connections beside it
+
+	// curve rows (curves.go): the class of get-simple.
+	"curve-get-simple-16c":  LoadHeavy,
+	"curve-get-simple-32c":  LoadHeavy,
+	"curve-get-simple-64c":  LoadHeavy,
+	"curve-get-simple-96c":  LoadHeavy,
+	"curve-get-simple-128c": LoadHeavy,
+	"curve-get-simple-192c": LoadHeavy,
+	"curve-get-simple-256c": LoadHeavy,
+	"curve-get-simple-384c": LoadHeavy,
+
+	// curve rows (curves.go): the class of post-4k.
+	"curve-post-4k-16c":  LoadHeavy,
+	"curve-post-4k-32c":  LoadHeavy,
+	"curve-post-4k-64c":  LoadHeavy,
+	"curve-post-4k-96c":  LoadHeavy,
+	"curve-post-4k-128c": LoadHeavy,
+	"curve-post-4k-192c": LoadHeavy,
+	"curve-post-4k-256c": LoadHeavy,
+	"curve-post-4k-384c": LoadHeavy,
+
+	// curve rows (curves.go): the class of sw-short.
+	"curve-sw-short-16c":  LoadHeavy,
+	"curve-sw-short-32c":  LoadHeavy,
+	"curve-sw-short-64c":  LoadHeavy,
+	"curve-sw-short-96c":  LoadHeavy,
+	"curve-sw-short-128c": LoadHeavy,
+	"curve-sw-short-192c": LoadHeavy,
+	"curve-sw-short-256c": LoadHeavy,
+	"curve-sw-short-384c": LoadHeavy,
+
+	// curve rows (curves.go): the class of sw-mw4-echo.
+	"curve-sw-mw4-echo-16c":  LoadHeavy,
+	"curve-sw-mw4-echo-32c":  LoadHeavy,
+	"curve-sw-mw4-echo-64c":  LoadHeavy,
+	"curve-sw-mw4-echo-96c":  LoadHeavy,
+	"curve-sw-mw4-echo-128c": LoadHeavy,
+	"curve-sw-mw4-echo-192c": LoadHeavy,
+	"curve-sw-mw4-echo-256c": LoadHeavy,
+	"curve-sw-mw4-echo-384c": LoadHeavy,
+
+	// curve rows (curves.go): the class of churn-close.
+	"curve-churn-close-16c":  LoadLight,
+	"curve-churn-close-32c":  LoadLight,
+	"curve-churn-close-64c":  LoadLight,
+	"curve-churn-close-96c":  LoadLight,
+	"curve-churn-close-128c": LoadLight,
+	"curve-churn-close-192c": LoadLight,
+	"curve-churn-close-256c": LoadLight,
+	"curve-churn-close-384c": LoadLight,
+
 	// light rows: p90 <= 150k rps and <= 4 Gbit/s on both arches.
 	"get-simple-1c":         LoadLight, // 22k | 9k rps (one connection)
+	"b-idle-90s-1":          LoadLight, // idle-gap acceptance: one connection, 0.1 rps (1 rps in warmup)
+	"b-idle-90s-2":          LoadLight, // same
+	"b-probe-90s-1":         LoadLight, // idle-gap acceptance: one connection, 0.2 rps (1 rps in warmup)
+	"b-probe-90s-2":         LoadLight, // same
 	"churn-close":           LoadLight, // 140k | 24k rps
 	"ws-hub-broadcast-128":  LoadLight, // 127k | 123k frames/s read, server tick bound
 	"sse-fanout-128":        LoadLight, // 122k | 126k events/s read, server tick bound
@@ -94,6 +153,7 @@ var clientLoadTable = map[string]ClientLoad{
 	"driver-mc-multiget":    LoadLight, // 96k | 25k rps
 	"driver-mc-set":         LoadLight, // 130k | 29k rps
 	"driver-pg-read":        LoadLight, // 82k | 20k rps
+	"driver-pgsql-read":     LoadLight, // SCRZ-D1: database/sql twin of driver-pg-read (same hot row; not measured, classified like it)
 	"driver-pg-read-range":  LoadLight, // 54k | 16k rps, 1.4 | 0.4 Gbit/s
 	"driver-pg-update-tx":   LoadLight, // 10k | 2k rps
 	"driver-pg-write":       LoadLight, // 92k | 22k rps

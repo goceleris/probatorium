@@ -633,6 +633,15 @@ var Registry = map[string]Adapter{
 		Bin:          GoBinary{ModuleDir: "servers/celeris"},
 		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
 	},
+	// adaptive in sync handler mode (AsyncHandlers=false), the sync twin of
+	// celeris-adaptive-h1-async: the idle-gap acceptance run's sync column
+	// (servers/accept_columns.go). Both server modules carry the engine.
+	"celeris-adaptive-h1-sync": {
+		Name: "celeris-adaptive-h1-sync", Category: "celeris", Language: "go", Framework: "celeris",
+		Engine:       "adaptive-h1-sync",
+		Bin:          GoBinary{ModuleDir: "servers/celeris"},
+		Capabilities: Capabilities{Static: true, Drivers: true, Middleware: true, WS: true, SSE: true, TLS: true, StreamWriter: true},
+	},
 	"celeris-adaptive-auto+upg-async": {
 		Name: "celeris-adaptive-auto+upg-async", Category: "celeris", Language: "go", Framework: "celeris",
 		Engine:       "adaptive-auto+upg-async",

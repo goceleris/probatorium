@@ -26,10 +26,10 @@
 //   - nothing else: every Config field set below exists in v1.5.11, so the
 //     main module's server.go compiles against the tag unchanged.
 //
-// Nine runtime configurations are selected by -engine, the same names the
+// Ten runtime configurations are selected by -engine, the same names the
 // registry's baseline-celeris-v1511-* columns pass (servers/baseline.go registers
-// the eight that bench-full benchmarks for the loop engines; celeris-std-h1
-// has no baseline column). The handler set mirrors servers/common.Endpoints.
+// the nine that bench-full benchmarks for the loop engines, adaptive-h1-sync
+// among them; celeris-std-h1 has no baseline column). The handler set mirrors servers/common.Endpoints.
 package main
 
 import (
@@ -91,6 +91,15 @@ var engineSpecs = map[string]engineSpec{
 		protocol:   celeris.Auto,
 		async:      true,
 	},
+	// Adaptive in sync handler mode (AsyncHandlers=false): the idle-gap
+	// acceptance run's sync column. Config.AsyncHandlers reaches both sub-engines
+	// of Adaptive unchanged; only a per-route .Async() (the driver routes) turns
+	// the engine's async dispatch on, as it does for epoll-h1-sync.
+	"adaptive-h1-sync": {
+		engineType: celeris.Adaptive,
+		protocol:   celeris.HTTP1,
+		async:      false,
+	},
 	// Engine × sync/async grid completers so the matrix can isolate the
 	// sync-vs-async axis on a fixed engine (and h2c on epoll, which the
 	// original 4 columns could not express).
@@ -120,6 +129,11 @@ func main() {
 	if !ok {
 		log.Fatalf("celeris: unknown -engine %q", *engineName)
 	}
+	// The mode the process runs in, for server.log: the acceptance run reads
+	// "async_handlers=false" there for a -sync column.
+	log.Printf("celeris: engine=%s type=%s protocol=%v async_handlers=%v", *engineName, spec.engineType, spec.protocol, spec.async)
+	// The celeris version this binary was built against, from the build info.
+	log.Print(celerisModuleLine())
 
 	srv := celeris.New(celeris.Config{
 		Addr:            *bind,
