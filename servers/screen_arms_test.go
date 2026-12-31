@@ -18,6 +18,12 @@ func TestScreenArms(t *testing.T) {
 	for _, n := range AcceptColumnNames() {
 		accept[n] = true
 	}
+	// The DIAG columns (diag_columns.go, throwaway) sort between two arms of celeris-adaptive-h1-async: "-m528-a"
+	// between "-gap-vmain" and "-v1511-b1", "-v528-b" between "-v1511-b2" and "-vmain".
+	diag := map[string]bool{}
+	for _, n := range DiagColumnNames() {
+		diag[n] = true
+	}
 	var arms []string
 	for n := range Registry {
 		if accept[n] {
@@ -65,7 +71,7 @@ func TestScreenArms(t *testing.T) {
 					t.Errorf("%s: not after %s in Names() order (A1 B1 B2 A2)", n, order[i-1])
 				}
 				for _, between := range names[idx[order[i-1]]+1 : max(idx[n], idx[order[i-1]]+1)] {
-					if !accept[between] {
+					if !accept[between] && !diag[between] {
 						t.Errorf("%s: %s sits between %s and %s in Names() order", n, between, order[i-1], n)
 					}
 				}

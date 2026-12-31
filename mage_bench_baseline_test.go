@@ -215,3 +215,23 @@ func TestBaselineHangGuardIsSizedFromTheRealGrid(t *testing.T) {
 		t.Errorf("baseline %s sized for %d scenarios, its twin %d, want 30", auto, got, twin)
 	}
 }
+
+// TestDiagColumnsPublishTheirOwnVersion: the merged document stamps the run's celeris pin (servers/celeris) on
+// Framework=="celeris" columns that carry no registry version; the two DIAG columns (servers/diag_columns.go,
+// throwaway branch) run celeris 528964e6 and keep that version, so the binary proof reads two different labels.
+func TestDiagColumnsPublishTheirOwnVersion(t *testing.T) {
+	cells := map[string]*report.CellResult{"celeris-adaptive-h1-async|get-simple": {}}
+	for _, n := range servers.DiagColumnNames() {
+		cells[n+"|get-simple"] = &report.CellResult{}
+	}
+	const pin = "v1.5.12-0.20261231143330-cec2fa8ea275"
+	meta := clusterServerMeta(cells, pin, "amd64")
+	for _, n := range servers.DiagColumnNames() {
+		if m := meta[n]; m.Framework != "celeris" || m.FrameworkVersion != servers.DiagM528Version {
+			t.Errorf("%s: meta %+v, want framework celeris and framework_version %s", n, m, servers.DiagM528Version)
+		}
+	}
+	if m := meta["celeris-adaptive-h1-async"]; m.FrameworkVersion != pin {
+		t.Errorf("candidate meta %+v, want the run's pin %s", m, pin)
+	}
+}

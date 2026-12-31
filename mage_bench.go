@@ -2207,7 +2207,9 @@ func clusterServerMeta(cells map[string]*report.CellResult, celerisVer, targetAr
 			m.Engine = a.Engine
 			// celeris' version is the benched build, set dynamically; every
 			// other framework's pinned version comes from the registry.
-			if a.Framework == "celeris" {
+			// A column that carries its own pin in the registry (the DIAG
+			// m528 columns, servers/diag_columns.go, throwaway branch) keeps it.
+			if a.Framework == "celeris" && a.FrameworkVersion == "" {
 				m.FrameworkVersion = celerisVer
 			} else {
 				m.FrameworkVersion = a.FrameworkVersion
