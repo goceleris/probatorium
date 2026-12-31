@@ -47,7 +47,6 @@ jobs:
         adapter:
           - celeris
           - celeris_v1511
-          - celeris_m528
           - chi
           - echo
           - fasthttp
@@ -312,7 +311,7 @@ jobs:
         run: |
           fail=0
           n=0
-          for d in . servers/celeris servers/celeris_v1511 servers/celeris_m528 validation/refapp/internal/debugvars validation/refapp/*/; do
+          for d in . servers/celeris servers/celeris_v1511 validation/refapp/internal/debugvars validation/refapp/*/; do
             case "$d" in */internal/) continue ;; esac
             test -f "$d/go.mod" || { echo "::error::$d has no go.mod"; fail=1; continue; }
             n=$((n + 1))
