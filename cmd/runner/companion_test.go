@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,12 +105,17 @@ func TestCompanionFileShape(t *testing.T) {
 	}
 }
 
+// companionServer counts what the in-process server answered; companionCounts is the copy the test reads.
+type companionServer struct{ events, gets atomic.Int64 }
+type companionCounts struct{ events, gets int64 }
+
 // runCompanionCell runs z-sse-beside-gets through executeCell, in rated mode with
 // every cell in the rated scope, against an in-process server: SSE events on
 // /events and GET / answered after getDelay. It returns the outcome and the
 // per-cell JSON.
-func runCompanionCell(t *testing.T, getDelay time.Duration) (cellOutcome, cellResultFile, error) {
+func runCompanionCell(t *testing.T, getDelay time.Duration) (cellOutcome, cellResultFile, companionCounts, error) {
 	t.Helper()
+	var served companionServer
 	mux := http.NewServeMux()
 	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -127,6 +133,7 @@ func runCompanionCell(t *testing.T, getDelay time.Duration) (cellOutcome, cellRe
 					return
 				}
 				fl.Flush()
+				served.events.Add(1)
 			}
 		}
 	})
@@ -139,6 +146,7 @@ func runCompanionCell(t *testing.T, getDelay time.Duration) (cellOutcome, cellRe
 			}
 		}
 		_, _ = io.WriteString(w, "Hello, World!")
+		served.gets.Add(1)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -158,14 +166,14 @@ func runCompanionCell(t *testing.T, getDelay time.Duration) (cellOutcome, cellRe
 	if err := json.Unmarshal(raw, &cf); err != nil {
 		t.Fatal(err)
 	}
-	return oc, cf, xerr
+	return oc, cf, companionCounts{events: served.events.Load(), gets: served.gets.Load()}, xerr
 }
 
 // executeCell with a companion, end to end: the cell's result is the SSE events
 // alone, the GET load is in "companion" above its floor, no rated pass ran and the
 // skip is recorded, and the saturation window ends with the scenario's own run.
 func TestExecuteCellRunsTheCompanionBesideTheScenario(t *testing.T) {
-	oc, cf, err := runCompanionCell(t, 0)
+	oc, cf, served, err := runCompanionCell(t, 0)
 	if err != nil || oc.Status != report.CellOK {
 		t.Fatalf("executeCell: status %q err %v (cell error %q)", oc.Status, err, cf.Error)
 	}
@@ -187,8 +195,14 @@ func TestExecuteCellRunsTheCompanionBesideTheScenario(t *testing.T) {
 	if got := cf.Result.RequestsPerSec; got <= 0 || got > 12800*1.2 {
 		t.Errorf("result requests_per_sec = %.0f: want the SSE events/s alone (at most about 12800)", got)
 	}
-	if cf.Result.Requests >= cf.Companion.Requests {
-		t.Errorf("result requests %d vs companion %d: the GET load must not be counted in the cell's result", cf.Result.Requests, cf.Companion.Requests)
+	// The result counts the SSE events alone: it cannot exceed the events the server
+	// wrote (warmup included), which it would if the GET requests were added to it
+	// (timing-free: it does not compare the two loads with each other).
+	if cf.Result.Requests > served.events {
+		t.Errorf("result requests %d exceed the %d SSE events the server wrote: the GET load (%d answered) was counted in the cell's result", cf.Result.Requests, served.events, served.gets)
+	}
+	if cf.Companion.Requests > served.gets {
+		t.Errorf("companion requests %d exceed the %d GETs the server answered", cf.Companion.Requests, served.gets)
 	}
 	if cf.SaturationModeRPS != cf.Result.RequestsPerSec {
 		t.Errorf("saturation_mode_rps = %v, want the SSE rate %v", cf.SaturationModeRPS, cf.Result.RequestsPerSec)
@@ -222,7 +236,7 @@ func TestExecuteCellRunsTheCompanionBesideTheScenario(t *testing.T) {
 // A companion that stays under its floor fails the cell: with GET / answered
 // after 300 ms, 64 connections reach about 200 requests/s.
 func TestExecuteCellFailsWhenTheCompanionStaysUnderItsFloor(t *testing.T) {
-	oc, cf, err := runCompanionCell(t, 300*time.Millisecond)
+	oc, cf, _, err := runCompanionCell(t, 300*time.Millisecond)
 	if err == nil || oc.Status != report.CellDNF {
 		t.Fatalf("executeCell: status %q err %v, want a DNF error", oc.Status, err)
 	}
