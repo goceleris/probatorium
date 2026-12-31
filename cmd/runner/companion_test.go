@@ -108,7 +108,7 @@ func TestCompanionFileShape(t *testing.T) {
 // every cell in the rated scope, against an in-process server: SSE events on
 // /events and GET / answered after getDelay. It returns the outcome and the
 // per-cell JSON.
-func runCompanionCell(t *testing.T, getDelay time.Duration) (cellOutcome, error, cellResultFile) {
+func runCompanionCell(t *testing.T, getDelay time.Duration) (cellOutcome, cellResultFile, error) {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
@@ -158,14 +158,14 @@ func runCompanionCell(t *testing.T, getDelay time.Duration) (cellOutcome, error,
 	if err := json.Unmarshal(raw, &cf); err != nil {
 		t.Fatal(err)
 	}
-	return oc, xerr, cf
+	return oc, cf, xerr
 }
 
 // executeCell with a companion, end to end: the cell's result is the SSE events
 // alone, the GET load is in "companion" above its floor, no rated pass ran and the
 // skip is recorded, and the saturation window ends with the scenario's own run.
 func TestExecuteCellRunsTheCompanionBesideTheScenario(t *testing.T) {
-	oc, err, cf := runCompanionCell(t, 0)
+	oc, cf, err := runCompanionCell(t, 0)
 	if err != nil || oc.Status != report.CellOK {
 		t.Fatalf("executeCell: status %q err %v (cell error %q)", oc.Status, err, cf.Error)
 	}
@@ -222,7 +222,7 @@ func TestExecuteCellRunsTheCompanionBesideTheScenario(t *testing.T) {
 // A companion that stays under its floor fails the cell: with GET / answered
 // after 300 ms, 64 connections reach about 200 requests/s.
 func TestExecuteCellFailsWhenTheCompanionStaysUnderItsFloor(t *testing.T) {
-	oc, err, cf := runCompanionCell(t, 300*time.Millisecond)
+	oc, cf, err := runCompanionCell(t, 300*time.Millisecond)
 	if err == nil || oc.Status != report.CellDNF {
 		t.Fatalf("executeCell: status %q err %v, want a DNF error", oc.Status, err)
 	}
