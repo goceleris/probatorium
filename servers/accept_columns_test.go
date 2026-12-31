@@ -89,7 +89,7 @@ func TestAcceptColumns(t *testing.T) {
 			fresh += 2
 		}
 		// The fx set: one pair per cell of the extra list of the engine.
-		nx := map[string]int{"adaptive-h1-async": 3, "adaptive-h1-sync": 2}[e]
+		nx := map[string]int{"adaptive-h1-async": 4, "adaptive-h1-sync": 2}[e]
 		for i := 1; i <= nx; i++ {
 			nn := "0" + strconv.Itoa(i)
 			check(m+"-fx"+nn, m, false)
@@ -100,15 +100,15 @@ func TestAcceptColumns(t *testing.T) {
 	if gap != 12 {
 		t.Errorf("gap columns checked: %d, want 12 (4 per engine, 3 engines)", gap)
 	}
-	if fx != 10 {
-		t.Errorf("fx columns checked: %d, want 10 (6 for adaptive-h1-async, 4 for adaptive-h1-sync)", fx)
+	if fx != 12 {
+		t.Errorf("fx columns checked: %d, want 12 (8 for adaptive-h1-async, 4 for adaptive-h1-sync)", fx)
 	}
 	if fresh != 32 {
 		t.Errorf("fresh columns checked: %d, want 32 (15+15 for adaptive-h1-async, 1+1 for adaptive-auto+upg-async)", fresh)
 	}
 	// The auto+upg engine has exactly one fresh column pair, the h1 engine exactly 15.
 	for _, n := range []string{"celeris-adaptive-auto+upg-async-fr02", "celeris-adaptive-auto+upg-async-fr02-v1511", "celeris-adaptive-h1-async-fr16", "celeris-adaptive-h1-async-fr16-v1511",
-		"celeris-adaptive-h1-sync-fr01", "celeris-adaptive-h1-sync-fr01-v1511", "celeris-adaptive-h1-async-fx04", "celeris-adaptive-h1-async-fx04-v1511",
+		"celeris-adaptive-h1-sync-fr01", "celeris-adaptive-h1-sync-fr01-v1511", "celeris-adaptive-h1-async-fx05", "celeris-adaptive-h1-async-fx05-v1511",
 		"celeris-adaptive-h1-sync-fx03", "celeris-adaptive-h1-sync-fx03-v1511", "celeris-adaptive-auto+upg-async-fx01", "celeris-adaptive-auto+upg-async-fx01-v1511"} {
 		if _, ok := Registry[n]; ok {
 			t.Errorf("%s must not exist", n)
@@ -120,8 +120,8 @@ func TestAcceptColumns(t *testing.T) {
 	if !slices.IsSorted(got) {
 		t.Errorf("AcceptColumnNames is not sorted: %v", got)
 	}
-	if len(got) != 54 || len(got) != len(wantAll) {
-		t.Errorf("AcceptColumnNames has %d names, want 54 (12 gap + 32 fresh + 10 fx), checked %d", len(got), len(wantAll))
+	if len(got) != 56 || len(got) != len(wantAll) {
+		t.Errorf("AcceptColumnNames has %d names, want 56 (12 gap + 32 fresh + 12 fx), checked %d", len(got), len(wantAll))
 	}
 	for _, n := range got {
 		if !wantAll[n] {
@@ -136,7 +136,7 @@ func TestAcceptColumns(t *testing.T) {
 	// Every registered column of this shape is in the list (no stray registration).
 	for n := range Registry {
 		if strings.HasPrefix(n, "celeris-adaptive-") && (strings.Contains(n, "-gap") || strings.Contains(n, "-fr") || strings.Contains(n, "-fx") || strings.HasSuffix(n, "-v1511")) && !wantAll[n] {
-			t.Errorf("%s looks like an acceptance column but is not one of the 54", n)
+			t.Errorf("%s looks like an acceptance column but is not one of the 56", n)
 		}
 	}
 
@@ -152,10 +152,11 @@ func TestAcceptColumns(t *testing.T) {
 	}
 
 	// The extra lists: the cells of the fx columns, in name order, as the brief names them.
-	wantAsync := []string{"curve-post-4k-32c", "curve-post-4k-64c", "z-upload-64k"}
+	wantAsync := []string{"curve-post-4k-32c", "curve-post-4k-64c", "z-upload-64k", "z-sse-beside-gets"}
 	wantSync := []string{"curve-post-4k-32c", "curve-post-4k-64c"}
-	if !slices.Equal(AcceptFreshExtraAsync, wantAsync) || !slices.IsSorted(AcceptFreshExtraAsync) {
-		t.Errorf("AcceptFreshExtraAsync = %v, want %v in name order", AcceptFreshExtraAsync, wantAsync)
+	// Not name order: fx03 stays z-upload-64k, fx04 was added after it.
+	if !slices.Equal(AcceptFreshExtraAsync, wantAsync) {
+		t.Errorf("AcceptFreshExtraAsync = %v, want %v", AcceptFreshExtraAsync, wantAsync)
 	}
 	if !slices.Equal(AcceptFreshExtraSync, wantSync) || !slices.IsSorted(AcceptFreshExtraSync) {
 		t.Errorf("AcceptFreshExtraSync = %v, want %v in name order", AcceptFreshExtraSync, wantSync)
@@ -175,7 +176,7 @@ func TestAcceptExtraColumnsByName(t *testing.T) {
 	type pair struct{ cand, twin string }
 	var pairs []pair
 	for _, c := range []string{
-		"celeris-adaptive-h1-async-fx01", "celeris-adaptive-h1-async-fx02", "celeris-adaptive-h1-async-fx03",
+		"celeris-adaptive-h1-async-fx01", "celeris-adaptive-h1-async-fx02", "celeris-adaptive-h1-async-fx03", "celeris-adaptive-h1-async-fx04",
 		"celeris-adaptive-h1-sync-fx01", "celeris-adaptive-h1-sync-fx02",
 	} {
 		pairs = append(pairs, pair{c, c + "-v1511"})
@@ -250,6 +251,7 @@ func TestAcceptExtraColumnsByName(t *testing.T) {
 		"celeris-adaptive-h1-async-fx01", "celeris-adaptive-h1-async-fx01-v1511",
 		"celeris-adaptive-h1-async-fx02", "celeris-adaptive-h1-async-fx02-v1511",
 		"celeris-adaptive-h1-async-fx03", "celeris-adaptive-h1-async-fx03-v1511",
+		"celeris-adaptive-h1-async-fx04", "celeris-adaptive-h1-async-fx04-v1511",
 		"celeris-adaptive-h1-async-gap",
 	}
 	if i := slices.Index(names, wantAsync[0]); i < 0 || i+len(wantAsync) > len(names) || !slices.Equal(names[i:i+len(wantAsync)], wantAsync) {

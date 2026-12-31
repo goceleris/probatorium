@@ -3,7 +3,8 @@ package scenarios
 // Extra acceptance rows for the idle-gap acceptance run (throwaway branch
 // ab/accept-idle-gap-20261230, not for merge).
 //
-//	z-upload-64k   POST /upload, 64 KiB body, 256 connections, keep-alive
+//	z-upload-64k       POST /upload, 64 KiB body, 256 connections, keep-alive
+//	z-sse-beside-gets  SSE fan-out (128 subscribers) with a GET / load beside it (companion.go)
 //
 // The row is post-4k with a 64 KiB body and 256 connections: the method, path,
 // keep-alive mode, applicability and error budget are post-4k's, and the celeris

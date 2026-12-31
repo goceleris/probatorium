@@ -23,27 +23,30 @@ func TestUploadRowIsNamedOnly(t *testing.T) {
 	}
 }
 
-// "z-*/<column>" selects the z- rows on that one column.
+// "z-*/<column>" selects the z- rows (both of them) on that one column; the name globs select exactly one.
 func TestUploadGlobSelectsTheRowOfAColumn(t *testing.T) {
 	t.Setenv(servers.BaselineEnvVar, "")
 	const col = "celeris-adaptive-h1-async-fx03"
-	for _, glob := range []string{"z-*/" + col, "z-upload-64k/" + col, "z-upload-*/" + col} {
+	for _, glob := range []string{"z-upload-64k/" + col, "z-upload-*/" + col} {
 		if got := scheduledCells(t, glob); !slices.Equal(got, []string{"z-upload-64k/" + col}) {
 			t.Errorf("%s: %v", glob, got)
 		}
 	}
-	// With a wildcard beside it the other rows stay out and the z- row comes in only on the named column.
+	if got := scheduledCells(t, "z-*/"+col); !slices.Equal(got, []string{"z-sse-beside-gets/" + col, "z-upload-64k/" + col}) {
+		t.Errorf("z-*/%s: %v", col, got)
+	}
+	// With a wildcard beside it the other rows stay out and the z- rows come in only on the named column.
 	var z int
 	for _, id := range scheduledCells(t, "z-*/"+col+",*/"+col) {
 		if strings.HasPrefix(id, "z-") {
 			z++
-			if id != "z-upload-64k/"+col {
+			if !strings.HasSuffix(id, "/"+col) {
 				t.Errorf("z- row on another column: %s", id)
 			}
 		}
 	}
-	if z != 1 {
-		t.Errorf("%d z- cells, want 1", z)
+	if z != 2 {
+		t.Errorf("%d z- cells, want 2", z)
 	}
 }
 
@@ -56,6 +59,7 @@ func TestFxColumnsScheduleExactlyOneCell(t *testing.T) {
 		{"curve-post-4k-32c", "celeris-adaptive-h1-async-fx01"},
 		{"curve-post-4k-64c", "celeris-adaptive-h1-async-fx02"},
 		{"z-upload-64k", "celeris-adaptive-h1-async-fx03"},
+		{"z-sse-beside-gets", "celeris-adaptive-h1-async-fx04"},
 		{"curve-post-4k-32c", "celeris-adaptive-h1-sync-fx01"},
 		{"curve-post-4k-64c", "celeris-adaptive-h1-sync-fx02"},
 	} {

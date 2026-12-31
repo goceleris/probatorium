@@ -107,14 +107,89 @@ func TestUploadRowIsNamedOnly(t *testing.T) {
 			t.Errorf("%s selected by a z- pattern: %v", n, got)
 		}
 	}
-	// Exactly one registered row has the z- prefix.
+	// The registered rows with the z- prefix: the two acceptance rows, in name order.
 	var z []string
 	for _, n := range registryNames() {
 		if strings.HasPrefix(n, AcceptRowPrefix) {
 			z = append(z, n)
 		}
 	}
-	if !slices.Equal(z, []string{"z-upload-64k"}) {
-		t.Errorf("rows with the z- prefix = %v, want [z-upload-64k]", z)
+	if !slices.Equal(z, []string{"z-sse-beside-gets", "z-upload-64k"}) {
+		t.Errorf("rows with the z- prefix = %v, want [z-sse-beside-gets z-upload-64k]", z)
+	}
+}
+
+// z-sse-beside-gets is sse-fanout-128 (128 subscribers on /events) under its own
+// name with a GET / companion of the get-simple client at 64 connections and a
+// floor of 1000 requests/s; named-only like z-upload-64k.
+func TestSSEBesideGetsIsSSEFanout128WithAGetCompanion(t *testing.T) {
+	const target = "http://10.0.0.2:8080"
+	row := findScenario(t, "z-sse-beside-gets")
+	base := findScenario(t, "sse-fanout-128")
+	cfg, bcfg := row.Workload(target), base.Workload(target)
+	if !reflect.DeepEqual(cfg, bcfg) {
+		t.Errorf("z-sse-beside-gets workload differs from sse-fanout-128:\n got %+v\nwant %+v", cfg, bcfg)
+	}
+	if cfg.Mode != StreamModeSSEFanout || cfg.Connections != 128 || cfg.URL != target+"/events" {
+		t.Errorf("z-sse-beside-gets own load = %+v, want 128 sse-fanout subscribers on /events", cfg)
+	}
+	if row.Category() != base.Category() || ErrorBudgetFor(row) != ErrorBudgetFor(base) {
+		t.Errorf("category/error budget %q/%v, sse-fanout-128 has %q/%v", row.Category(), ErrorBudgetFor(row), base.Category(), ErrorBudgetFor(base))
+	}
+	for _, fs := range []servers.FeatureSet{{}, {HTTP1: true}, {HTTP1: true, SSE: true}, {HTTP1: true, WS: true}, {SSE: true}} {
+		if row.Applicable(fs) != base.Applicable(fs) {
+			t.Errorf("Applicable(%+v) = %v, sse-fanout-128 has %v", fs, row.Applicable(fs), base.Applicable(fs))
+		}
+	}
+	if ClientLoadOf("z-sse-beside-gets") != LoadHeavy {
+		t.Error("z-sse-beside-gets drives a GET saturation load beside the SSE: heavy")
+	}
+	// The companion: get-simple's client (GET /, keep-alive, unpaced) at 64 connections, floor 1000/s.
+	cs, ok := row.(Companion)
+	if !ok {
+		t.Fatalf("z-sse-beside-gets is %T, want a Companion", row)
+	}
+	cc, gs := cs.CompanionWorkload(target), findScenario(t, "get-simple").Workload(target)
+	if cc.Connections != 64 {
+		t.Errorf("companion Connections = %d, want 64", cc.Connections)
+	}
+	cc.Connections, gs.Connections = 0, 0
+	if !reflect.DeepEqual(cc, gs) {
+		t.Errorf("companion differs from get-simple beyond the connection count:\n got %+v\nwant %+v", cc, gs)
+	}
+	if cc.Mode != "" || cc.Rate != 0 || cc.MaxRPS != 0 || cc.HTTP2 || cc.DisableKeepAlive {
+		t.Errorf("companion must be an unpaced keep-alive H1 GET: %+v", cc)
+	}
+	if cs.CompanionMinRPS() != 1000 {
+		t.Errorf("companion floor = %v, want 1000 requests/s", cs.CompanionMinRPS())
+	}
+	// Only this row has a companion.
+	for _, s := range Registry() {
+		if _, ok := s.(Companion); ok && s.Name() != "z-sse-beside-gets" {
+			t.Errorf("%s has a companion", s.Name())
+		}
+	}
+	// Named-only, z- prefix, sorts before z-upload-64k and after every screen row.
+	if !IsNamedOnly(row) {
+		t.Error("z-sse-beside-gets is not named-only")
+	}
+	for _, tc := range []struct {
+		include []string
+		want    int
+	}{
+		{[]string{"*/*"}, 0},
+		{[]string{"sse-*/*"}, 0},
+		{[]string{"*/celeris-adaptive-h1-async-fx04"}, 0},
+		{[]string{"z-sse-beside-gets/celeris-adaptive-h1-async-fx04"}, 1},
+		{[]string{"z-*/celeris-adaptive-h1-async-fx04"}, 1},
+		{[]string{"z-sse-*/*"}, 1},
+	} {
+		if got := SelectablePatterns(row, tc.include); len(got) != tc.want {
+			t.Errorf("SelectablePatterns(z-sse-beside-gets, %v) = %v, want %d pattern(s)", tc.include, got, tc.want)
+		}
+	}
+	names := registryNames()
+	if i, j := slices.Index(names, "z-sse-beside-gets"), slices.Index(names, "z-upload-64k"); i < 0 || i+1 != j || slices.Index(names, "ws-echo") >= i {
+		t.Errorf("z-sse-beside-gets at %d, z-upload-64k at %d, ws-echo at %d: want it right before z-upload-64k and after ws-echo", i, j, slices.Index(names, "ws-echo"))
 	}
 }
