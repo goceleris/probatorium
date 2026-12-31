@@ -1351,9 +1351,11 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 
 	lgCfg := buildCellConfig(cell, lgURL, cfg)
 	// A cell with a companion population has no rated sweep: a rated pass would
-	// drive the scenario's own load without the companion.
+	// drive the scenario's own load without the companion. When such a cell is in
+	// the rated scope the skip is recorded (reason companion_cell), never silent.
 	_, hasCompanion := cell.Scenario.(scenarios.Companion)
-	rated := cfg.ratesCell(cell.Scenario.Name()+"/"+cell.Server.Name()) && !hasCompanion
+	inScope := cfg.ratesCell(cell.Scenario.Name() + "/" + cell.Server.Name())
+	rated := inScope && !hasCompanion
 
 	timeout := 5*cfg.Warmup + 2*cfg.Duration + 60*time.Second
 	cellCtx, cellCancel := context.WithTimeout(parent, timeout)
@@ -1376,6 +1378,7 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 	}
 	satStart := time.Now().UTC()
 	res, err := bm.Run(cellCtx)
+	satEnd := time.Now().UTC() // the saturation window ends with the scenario's own run, not with the companion's tail
 	if comp != nil {
 		// The companion ends with its own duration; a failed or cancelled main
 		// run cuts it short (cellCtx) and its result is read all the same.
@@ -1386,7 +1389,7 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		cellRes.Companion = &cf
 	}
 	cellRes.PassWindows = append(cellRes.PassWindows, passWindowFile{
-		Kind: report.LoadKindSaturation, Start: satStart, End: time.Now().UTC()})
+		Kind: report.LoadKindSaturation, Start: satStart, End: satEnd})
 	if err != nil {
 		cellRes.Error = loadgenRunCellError(parent, err, probeAddr)
 		return cellOutcome{}, errors.New(cellRes.Error)
@@ -1399,7 +1402,8 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 	}
 	// The companion is part of the cell: one that failed or ran under its floor
 	// fails the cell, so it never reads as a plain sse-fanout-128.
-	if cellRes.Companion != nil {
+	// (An interrupted run is not a companion failure: the cancel cut it short.)
+	if cellRes.Companion != nil && parent.Err() == nil {
 		if msg := companionVerdict(*cellRes.Companion); msg != "" {
 			cellRes.Error = msg
 			return oc, errors.New(msg)
@@ -1455,7 +1459,7 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		// just flagged. A cell in the rated scope records each pass it did
 		// not run (probatorium#441): the skip is never silent.
 		fmt.Fprintf(os.Stderr, "  cell flagged: %s\n", v.ErrMsg)
-		if rated {
+		if inScope {
 			oc.RatedPasses = notRunRatedPasses(cfg, report.RatedReasonCellFlagged, v.ErrMsg)
 			cellRes.RatedPassesNotKept = oc.RatedPasses
 		}
@@ -1476,6 +1480,15 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		cellRes.RatedPasses = sw.kept
 		cellRes.RatedPassesNotKept = sw.notKept
 		cellRes.PassWindows = append(cellRes.PassWindows, sw.windows...)
+	} else if inScope && hasCompanion {
+		// In the rated scope, but the cell has a companion population: no rated
+		// pass runs (it would drive the scenario's own load without the
+		// companion). saturation_mode_rps is the scenario's own rate alone (SSE
+		// events a second for z-sse-beside-gets); the companion's is in
+		// "companion", never added.
+		cellRes.SaturationModeRPS = res.RequestsPerSec
+		oc.RatedPasses = notRunRatedPasses(cfg, report.RatedReasonCompanionCell, "the cell has a companion population; a rated pass would run without it")
+		cellRes.RatedPassesNotKept = oc.RatedPasses
 	} else if rated {
 		// In the rated scope, but the saturation pass measured no rate to
 		// take fractions of.

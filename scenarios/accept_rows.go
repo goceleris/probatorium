@@ -6,10 +6,12 @@ package scenarios
 //	z-upload-64k       POST /upload, 64 KiB body, 256 connections, keep-alive
 //	z-sse-beside-gets  SSE fan-out (128 subscribers) with a GET / load beside it (companion.go)
 //
-// The row is post-4k with a 64 KiB body and 256 connections: the method, path,
-// keep-alive mode, applicability and error budget are post-4k's, and the celeris
-// benchmark server answers it on the route it already has (POST /upload in
+// z-upload-64k is post-4k with a 64 KiB body and 256 connections: the method,
+// path, keep-alive mode, applicability and error budget are post-4k's, and the
+// celeris benchmark server answers it on the route it already has (POST /upload in
 // servers/celeris and servers/celeris_v1511 reads the body and replies "OK").
+// z-sse-beside-gets is sse-fanout-128 with a second client population beside it;
+// see companion.go.
 //
 // Name: the prefix is "z-", not "a-". The burst column runs its cells in name
 // order and the burst row must come first, then the screen cells; "a-upload-64k"
@@ -17,8 +19,8 @@ package scenarios
 // cell. "z-" sorts after "ws-echo", the last screen row, so a column that runs it
 // runs it after the screen cells.
 //
-// It is named-only (see [NamedOnly]): "*/*" does not select it, and an include
-// pattern that names it, or starts with [AcceptRowPrefix] ("z-*/celeris-adaptive-
+// Both rows are named-only (see [NamedOnly]): "*/*" does not select them, and an include
+// pattern that names one, or starts with [AcceptRowPrefix] ("z-*/celeris-adaptive-
 // h1-async"), does, through [NamedPrefixer].
 
 // AcceptRowPrefix is the name prefix of the extra acceptance rows, and the
