@@ -373,6 +373,13 @@ type cellResultFile struct {
 	// LoadClass is the scenario's client-load class, heavy or light
 	// (scenarios.ClientLoadOf). Recorded on every cell that drove load.
 	LoadClass string `json:"load_class,omitempty"`
+
+	// Companion is the second client population of a cell whose scenario has one
+	// (scenarios.Companion: z-sse-beside-gets): the GET load that ran beside the
+	// scenario's own. Result and saturation_mode_rps are the scenario's own load
+	// alone (SSE events a second); the companion's rate is reported here and is
+	// never added to them. Absent for every other cell.
+	Companion *companionFile `json:"companion,omitempty"`
 	// ClientLockWaitS is how long the cell waited for the cross-arch client
 	// lock before it started (probatorium#442). started_at is stamped after
 	// the wait, so the per-scenario CPU window never includes it.
@@ -1343,6 +1350,12 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 	}
 
 	lgCfg := buildCellConfig(cell, lgURL, cfg)
+	// A cell with a companion population has no rated sweep: a rated pass would
+	// drive the scenario's own load without the companion. When such a cell is in
+	// the rated scope the skip is recorded (reason companion_cell), never silent.
+	_, hasCompanion := cell.Scenario.(scenarios.Companion)
+	inScope := cfg.ratesCell(cell.Scenario.Name() + "/" + cell.Server.Name())
+	rated := inScope && !hasCompanion
 
 	timeout := 5*cfg.Warmup + 2*cfg.Duration + 60*time.Second
 	cellCtx, cellCancel := context.WithTimeout(parent, timeout)
@@ -1353,10 +1366,30 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		cellRes.Error = "loadgen.New: " + err.Error()
 		return cellOutcome{}, err
 	}
+	// A scenario with a companion population (scenarios.Companion) runs a second
+	// loadgen beside this one, same warmup, duration and context.
+	var comp *companionRun
+	if cs, ok := cell.Scenario.(scenarios.Companion); ok {
+		comp, err = startCompanion(cellCtx, cs, lgURL, cfg)
+		if err != nil {
+			cellRes.Error = "companion loadgen.New: " + err.Error()
+			return cellOutcome{}, err
+		}
+	}
 	satStart := time.Now().UTC()
 	res, err := bm.Run(cellCtx)
+	satEnd := time.Now().UTC() // the saturation window ends with the scenario's own run, not with the companion's tail
+	if comp != nil {
+		// The companion ends with its own duration; a failed or cancelled main
+		// run cuts it short (cellCtx) and its result is read all the same.
+		if err != nil {
+			cellCancel()
+		}
+		cf := comp.wait()
+		cellRes.Companion = &cf
+	}
 	cellRes.PassWindows = append(cellRes.PassWindows, passWindowFile{
-		Kind: report.LoadKindSaturation, Start: satStart, End: time.Now().UTC()})
+		Kind: report.LoadKindSaturation, Start: satStart, End: satEnd})
 	if err != nil {
 		cellRes.Error = loadgenRunCellError(parent, err, probeAddr)
 		return cellOutcome{}, errors.New(cellRes.Error)
@@ -1366,6 +1399,15 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 	if res == nil {
 		cellRes.Error = "loadgen.Run: returned nil result"
 		return oc, errors.New(cellRes.Error)
+	}
+	// The companion is part of the cell: one that failed or ran under its floor
+	// fails the cell, so it never reads as a plain sse-fanout-128.
+	// (An interrupted run is not a companion failure: the cancel cut it short.)
+	if cellRes.Companion != nil && parent.Err() == nil {
+		if msg := companionVerdict(*cellRes.Companion); msg != "" {
+			cellRes.Error = msg
+			return oc, errors.New(msg)
+		}
 	}
 	// res.Histogram is ALREADY the hdr-encoded base64 wire form (loadgen's
 	// EncodeHistogram -> hdrhistogram-go Encode base64-encodes its output), which
@@ -1417,7 +1459,7 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		// just flagged. A cell in the rated scope records each pass it did
 		// not run (probatorium#441): the skip is never silent.
 		fmt.Fprintf(os.Stderr, "  cell flagged: %s\n", v.ErrMsg)
-		if cfg.ratesCell(cell.Scenario.Name() + "/" + cell.Server.Name()) {
+		if inScope {
 			oc.RatedPasses = notRunRatedPasses(cfg, report.RatedReasonCellFlagged, v.ErrMsg)
 			cellRes.RatedPassesNotKept = oc.RatedPasses
 		}
@@ -1430,7 +1472,7 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 	// correction is applied by loadgen itself — never hand-roll a pacer here,
 	// which would defeat the correction. The saturation pass is reused as the
 	// scale anchor, so the targets stay adapter-relative.
-	if cfg.ratesCell(cell.Scenario.Name()+"/"+cell.Server.Name()) && res != nil && res.RequestsPerSec > 0 {
+	if rated && res != nil && res.RequestsPerSec > 0 {
 		cellRes.SaturationModeRPS = res.RequestsPerSec
 		sw := runRatedSweep(parent, cfg, lgCfg, res.RequestsPerSec)
 		oc.RatedSamples = sw.samples
@@ -1438,7 +1480,16 @@ func executeCell(parent context.Context, cfg Config, cell interleave.Cell) (out 
 		cellRes.RatedPasses = sw.kept
 		cellRes.RatedPassesNotKept = sw.notKept
 		cellRes.PassWindows = append(cellRes.PassWindows, sw.windows...)
-	} else if cfg.ratesCell(cell.Scenario.Name() + "/" + cell.Server.Name()) {
+	} else if inScope && hasCompanion {
+		// In the rated scope, but the cell has a companion population: no rated
+		// pass runs (it would drive the scenario's own load without the
+		// companion). saturation_mode_rps is the scenario's own rate alone (SSE
+		// events a second for z-sse-beside-gets); the companion's is in
+		// "companion", never added.
+		cellRes.SaturationModeRPS = res.RequestsPerSec
+		oc.RatedPasses = notRunRatedPasses(cfg, report.RatedReasonCompanionCell, "the cell has a companion population; a rated pass would run without it")
+		cellRes.RatedPassesNotKept = oc.RatedPasses
+	} else if rated {
 		// In the rated scope, but the saturation pass measured no rate to
 		// take fractions of.
 		oc.RatedPasses = notRunRatedPasses(cfg, report.RatedReasonNoSatRate, "the saturation pass measured no requests per second")
@@ -2330,9 +2381,12 @@ func serverMetaFromRegistry(targetArch string) map[string]report.ServerMeta {
 	out := make(map[string]report.ServerMeta, len(servers.Registry))
 	for name, a := range servers.Registry {
 		fwVer := a.FrameworkVersion
-		if a.Framework == "celeris" {
+		if a.Framework == "celeris" && a.FrameworkVersion == "" {
 			// celeris' version is the runner's pinned build, not a registry
 			// constant; modRequireVersion returns "" if absent (acceptable).
+			// A column that carries its own pin in the registry (the CTL
+			// fixed-head columns, servers/ctl_columns.go, throwaway branch)
+			// keeps it: its binary is not the runner's pinned build.
 			fwVer = modRequireVersion("github.com/goceleris/celeris")
 		}
 		m := report.ServerMeta{

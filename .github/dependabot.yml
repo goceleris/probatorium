@@ -10,7 +10,9 @@ updates:
   # tree (run `find . -name go.mod` to verify coverage); the exceptions
   # are .github/tools, which has its own entry below, and
   # /servers/celeris_v1511, the frozen baseline pinned at celeris v1.5.11
-  # (servers/baseline.go), which Dependabot must never move.
+  # (servers/baseline.go), which Dependabot must never move, and
+  # /servers/celeris_fixa, the CTL control module pinned at the fixed celeris
+  # head (servers/ctl_columns.go, throwaway branch ab/ctl-20261231), likewise frozen.
   - package-ecosystem: gomod
     directories:
       - /

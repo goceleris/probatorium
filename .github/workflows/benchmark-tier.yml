@@ -445,6 +445,7 @@ jobs:
           list=",$(printf '%s' "${DEPLOY_COMPETITORS:-all}" | tr -d ' '),"
           want=""
           case "$list" in *,all,*|*,go-only,*|*,celeris,*) want=celeris ;; esac
+          case "$list" in *,all,*|*,go-only,*|*,celeris_fixa,*) want="$want celeris_fixa" ;; esac
           case "$list" in *,celeris_v1511,*) want="$want celeris_v1511" ;; *) case "${BENCH_BASELINE:-}" in 1|true) want="$want celeris_v1511" ;; esac ;; esac
           for n in $want; do for a in amd64 arm64; do need "competitor-$n-$a" "competitor-$n-$a"; done; done
 

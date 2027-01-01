@@ -1,0 +1,79 @@
+package main
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/goceleris/probatorium/scenarios"
+	"github.com/goceleris/probatorium/servers"
+)
+
+// z-upload-64k (the extra acceptance row, scenarios/accept_rows.go) runs only
+// when a cell glob names it, or starts with "z-": the grids the routine tiers
+// and the frozen queues run do not select it.
+func TestUploadRowIsNamedOnly(t *testing.T) {
+	t.Setenv(servers.BaselineEnvVar, "")
+	for _, glob := range []string{"", "*", "*/*", "*/*,!churn-close/lithium", "*/celeris-*", "*/celeris-adaptive-h1-async-fx03", "post-4k/*,churn-close/*", "post-*/celeris-*"} {
+		for _, id := range scheduledCells(t, glob) {
+			if strings.HasPrefix(id, scenarios.AcceptRowPrefix) {
+				t.Errorf("glob %q schedules %s", glob, id)
+			}
+		}
+	}
+}
+
+// "z-*/<column>" selects the z- rows (all three of them: the CTL copy z-sse-beside-gets-256 is one; scheduledCells sorts the ids as strings, so "-256/" sorts before "/") on that one column; the name globs select exactly one.
+func TestUploadGlobSelectsTheRowOfAColumn(t *testing.T) {
+	t.Setenv(servers.BaselineEnvVar, "")
+	const col = "celeris-adaptive-h1-async-fx03"
+	for _, glob := range []string{"z-upload-64k/" + col, "z-upload-*/" + col} {
+		if got := scheduledCells(t, glob); !slices.Equal(got, []string{"z-upload-64k/" + col}) {
+			t.Errorf("%s: %v", glob, got)
+		}
+	}
+	if got := scheduledCells(t, "z-*/"+col); !slices.Equal(got, []string{"z-sse-beside-gets-256/" + col, "z-sse-beside-gets/" + col, "z-upload-64k/" + col}) {
+		t.Errorf("z-*/%s: %v", col, got)
+	}
+	// With a wildcard beside it the other rows stay out and the z- rows come in only on the named column.
+	var z int
+	for _, id := range scheduledCells(t, "z-*/"+col+",*/"+col) {
+		if strings.HasPrefix(id, "z-") {
+			z++
+			if !strings.HasSuffix(id, "/"+col) {
+				t.Errorf("z- row on another column: %s", id)
+			}
+		}
+	}
+	if z != 3 {
+		t.Errorf("%d z- cells, want 3", z)
+	}
+}
+
+// Each fresh-start cell of the fx scheme (accept_columns.go) is exactly one cell
+// on its column and exactly one on its v1.5.11 twin column: the row named by the
+// exact glob on the exact column. Column and cell names are literals.
+func TestFxColumnsScheduleExactlyOneCell(t *testing.T) {
+	t.Setenv(servers.BaselineEnvVar, "")
+	for _, c := range []struct{ row, col string }{
+		{"curve-post-4k-32c", "celeris-adaptive-h1-async-fx01"},
+		{"curve-post-4k-64c", "celeris-adaptive-h1-async-fx02"},
+		{"z-upload-64k", "celeris-adaptive-h1-async-fx03"},
+		{"z-sse-beside-gets", "celeris-adaptive-h1-async-fx04"},
+		{"curve-post-4k-32c", "celeris-adaptive-h1-sync-fx01"},
+		{"curve-post-4k-64c", "celeris-adaptive-h1-sync-fx02"},
+	} {
+		for _, col := range []string{c.col, c.col + "-v1511"} {
+			if got, want := scheduledCells(t, c.row+"/"+col), []string{c.row + "/" + col}; !slices.Equal(got, want) {
+				t.Errorf("%s/%s: %v, want exactly %v", c.row, col, got, want)
+			}
+		}
+		// The curve- prefix glob reaches the curve cells of both columns of a pair.
+		if strings.HasPrefix(c.row, scenarios.CurvePrefix) {
+			got := scheduledCells(t, "curve-*/"+c.col+",curve-*/"+c.col+"-v1511")
+			if len(got) != 40*2 {
+				t.Errorf("curve-*/%s (+ twin): %d cells, want 80", c.col, len(got))
+			}
+		}
+	}
+}

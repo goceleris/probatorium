@@ -79,6 +79,15 @@ var engineSpecs = map[string]engineSpec{
 		protocol:   celeris.Auto,
 		async:      true,
 	},
+	// Adaptive in sync handler mode (AsyncHandlers=false): the idle-gap
+	// acceptance run's sync column. Config.AsyncHandlers reaches both sub-engines
+	// of Adaptive unchanged; only a per-route .Async() (the driver routes) turns
+	// the engine's async dispatch on, as it does for epoll-h1-sync.
+	"adaptive-h1-sync": {
+		engineType: celeris.Adaptive,
+		protocol:   celeris.HTTP1,
+		async:      false,
+	},
 	// Engine × sync/async grid completers so the matrix can isolate the
 	// sync-vs-async axis on a fixed engine (and h2c on epoll, which the
 	// original 4 columns could not express).
@@ -108,6 +117,11 @@ func main() {
 	if !ok {
 		log.Fatalf("celeris: unknown -engine %q", *engineName)
 	}
+	// The mode the process runs in, for server.log: the acceptance run reads
+	// "async_handlers=false" there for a -sync column.
+	log.Printf("celeris: engine=%s type=%s protocol=%v async_handlers=%v", *engineName, spec.engineType, spec.protocol, spec.async)
+	// The celeris version this binary was built against, from the build info.
+	log.Print(celerisModuleLine())
 
 	// gc-option:begin
 	// Opt-in GC target (celeris#756): unset/0 leaves the library, and so the
@@ -118,6 +132,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("celeris: %v", err)
 	}
+	// Opt-in SO_BUSY_POLL (celeris#1227, BP direct test, see busypoll_env.go): unset leaves
+	// Config.SocketBusyPoll 0, the library default (off), so the process is exactly as before.
+	busyPoll, err := busyPollFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("celeris: %v", err)
+	}
+	log.Printf("celeris: Config.SocketBusyPoll=%v (%s=%q)", busyPoll, busyPollEnv, os.Getenv(busyPollEnv))
 	// gc-option:end
 	srv := celeris.New(celeris.Config{
 		Addr:            *bind,
@@ -130,6 +151,8 @@ func main() {
 		ShutdownTimeout: 10 * time.Second,
 		// gc-option:begin
 		GCPercent: gcPercent,
+		// SocketBusyPoll is the one field the CTL busy-poll block moves (-bp-a and -vbp-b only, via the column's SUTEnv).
+		SocketBusyPoll: busyPoll,
 		// gc-option:end
 	})
 	registerRoutes(srv)
