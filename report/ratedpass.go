@@ -45,6 +45,8 @@ const (
 	RatedReasonCellFlagged  = "cell_flagged"       // the saturation pass was flagged (suspect), so no sweep ran
 	RatedReasonNoSatRate    = "no_saturation_rate" // the saturation pass measured no rate to take fractions of
 	RatedReasonBadTarget    = "non_positive_target"
+	// RatedReasonCompanionCell: the cell has a companion client population (scenarios.Companion), so no rated pass ran.
+	RatedReasonCompanionCell = "companion_cell"
 )
 
 // RatedPassRecord is one rated pass of one run of a cell. The first two keys

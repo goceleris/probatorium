@@ -26,6 +26,9 @@ const (
 	DriverRedisPipeline = "driver-redis-pipeline" // GET /cache-pipeline?n=10 — pipelined GETs
 	DriverMCMultiGet    = "driver-mc-multiget"    // GET /mc-multiget?keys=10 — multi-key fetch
 	DriverMCSet         = "driver-mc-set"         // POST /mc — 1 SET (memcached write path)
+
+	// SCRZ-D1 (throwaway screen head, not for merge): the database/sql twin of driver-pg-read.
+	DriverPGSQLRead = "driver-pgsql-read" // GET /db/sql/user/42 — 1 SELECT (hot row) through database/sql (sql.Open("celeris-postgres"))
 )
 
 // DriverKinds is the canonical ordered list of driver scenarios.
@@ -33,6 +36,7 @@ var DriverKinds = []string{
 	DriverPG, DriverRedis, DriverMemcached, DriverSession,
 	DriverPGWrite, DriverPGUpdateTx, DriverPGReadRange,
 	DriverRedisSet, DriverRedisPipeline, DriverMCMultiGet, DriverMCSet,
+	DriverPGSQLRead,
 }
 
 // sessionBody is the 256-byte payload POSTed by driver-session-rw. It is
@@ -100,6 +104,11 @@ func (s *DriverScenario) Workload(target string) loadgen.Config {
 		// buffer cache; the scenario is a bounded-reads-per-second
 		// comparison, not a random-access workload.
 		cfg.URL = target + "/db/user/42"
+	case DriverPGSQLRead:
+		cfg.Method = "GET"
+		// Same hot row as driver-pg-read; the handler reads it through
+		// database/sql (the default a database/sql user gets), not the native Pool.
+		cfg.URL = target + "/db/sql/user/42"
 	case DriverRedis:
 		cfg.Method = "GET"
 		cfg.URL = target + "/cache/" + services.FixtureDemoKey
@@ -165,4 +174,5 @@ func init() {
 	Register(NewDriverScenario(DriverRedisPipeline, DriverRedisPipeline))
 	Register(NewDriverScenario(DriverMCMultiGet, DriverMCMultiGet))
 	Register(NewDriverScenario(DriverMCSet, DriverMCSet))
+	Register(NewDriverScenario(DriverPGSQLRead, DriverPGSQLRead))
 }

@@ -65,6 +65,7 @@ var baselineEngines = []string{
 	"iouring-h1-async",
 	"iouring-auto+upg-async",
 	"adaptive-h1-async",
+	"adaptive-h1-sync",
 	"adaptive-auto+upg-async",
 }
 
@@ -149,7 +150,7 @@ func (a Adapter) visible() bool { return !a.Baseline || BaselineEnabled() }
 // whose celeris twin is also in the list sits directly beside it, and
 // returns the list otherwise unchanged. mage Bench runs the columns in list
 // order (ansible/bench.yml loops competitor_set as given, one column block
-// after another), and the list is sorted by name, which would put the eight
+// after another), and the list is sorted by name, which would put the nine
 // baseline columns about fifteen hours before their twins: same run, but the
 // host would drift between the two arms of every pair. Beside each other the
 // two are one column block apart (about 1.7 h projected). The pair's

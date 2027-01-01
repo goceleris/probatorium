@@ -1,6 +1,7 @@
 package scenarios
 
 import (
+	"slices"
 	"sort"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 // concurrency.go init()s. Chain and driver scenarios are wired in other
 // files and are deliberately excluded here — this test guards the slice
 // we own, not the ones we don't.
-var expectedRegistry = []string{
+var expectedRegistry = append([]string{
 	// static H1 (5) — v1.5.4 cut the NIC-bound 8k/16k/64k GET + 8k/16k/64k
 	// POST rows and the 1 MiB post-1m row (all wire-bound, not ranking signal).
 	"churn-close",
@@ -30,13 +31,26 @@ var expectedRegistry = []string{
 	"get-json-h2",
 	"post-4k-h2",
 
+	// idle-gap acceptance rows (5), idlegap.go
+	"a-burst-512c",
+	"b-idle-90s-1",
+	"b-idle-90s-2",
+	"b-probe-90s-1",
+	"b-probe-90s-2",
+
+	// idle-gap acceptance row (1), accept_rows.go
+	"z-upload-64k",
+
 	// concurrency (5)
 	"get-simple-1c",
 	"get-simple-128c",
 	"get-simple-256c",
 	"get-simple-512c",
 	"get-simple-1024c",
-}
+
+	// curve rows (40), named-only (curves.go): 5 shapes x 8 connection counts,
+	// then cycle rows (36), named-only (cycle.go): 3 blocks x 4 cycles x 3 rows
+}, append(slices.Clone(CurveScenarioNames), CycleScenarioNames...)...)
 
 func TestRegistryContainsExpectedScenarios(t *testing.T) {
 	t.Parallel()
