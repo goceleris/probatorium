@@ -119,6 +119,7 @@ func TestAChangedControllerFailsLoudly(t *testing.T) {
 		{"refusal strictly above", "controller.go", replaceOnce(t, "snap.BytesPerReq >= c.largePayloadBytes", "snap.BytesPerReq > c.largePayloadBytes"), "AT OR ABOVE"},
 		{"snap path not gated", "controller.go", replaceOnce(t, "case !largePayload && cpw >= c.highWatermark:", "case cpw >= c.highWatermark:"), "single-tick snap"},
 		{"sustain path not gated", "controller.go", replaceOnce(t, "case !largePayload && cpw >= c.upThreshold:", "case cpw >= c.upThreshold:"), "sustained path"},
+		{"sustain path not gated (up-point spelling)", "controller.go", replaceOnce(t, "case !largePayload && cpw >= c.upThreshold:", "case cpw >= c.upPoint(snap):"), "sustained path"},
 		{"tick is 2 s", "controller.go", replaceOnce(t, "evalInterval: 1 * time.Second", "evalInterval: 2 * time.Second"), "a tick is 1 s"},
 		{"sustain 3 ticks", "controller.go", replaceOnce(t, "sustainTicks:      2,", "sustainTicks:      3,"), "2 consecutive ticks"},
 		{"up threshold moved", "controller.go", replaceOnce(t, "upThreshold:       24.0,", "upThreshold:       32.0,"), "24 conns per worker"},
@@ -158,6 +159,25 @@ func TestAChangedControllerFailsLoudly(t *testing.T) {
 
 // A measurement that leaves no period in the window is an error, not a
 // rounded-off guess.
+// The v1.6.0 controller picks the sustained up point per tick (upPoint(snap))
+// where the older one compared against the fixed upThreshold: the refusal gates
+// the same path, and the derivation does not change. Both spellings are read.
+func TestTheUpPointSpellingOfTheSustainedPathIsRead(t *testing.T) {
+	want, err := ReadController(celerisTree(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadController(celerisTree(t, map[string]func(string) string{
+		"controller.go": replaceOnce(t, "case !largePayload && cpw >= c.upThreshold:", "case !largePayload && cpw >= c.upPoint(snap):"),
+	}))
+	if err != nil {
+		t.Fatalf("the up-point spelling of the gated sustained path was refused: %v", err)
+	}
+	if got != want {
+		t.Fatalf("the spelling changed what was read: %+v, want %+v", got, want)
+	}
+}
+
 func TestDeriveFailsWhenNoPeriodFits(t *testing.T) {
 	m := Run39560945814
 	m.CellExtraBytesPerTick = 30e6 // a higher floor, 10.65k: the longest period is under the saturating bound
