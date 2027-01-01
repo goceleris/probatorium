@@ -5,6 +5,8 @@ package scenarios
 //
 //	z-upload-64k       POST /upload, 64 KiB body, 256 connections, keep-alive
 //	z-sse-beside-gets  SSE fan-out (128 subscribers) with a GET / load beside it (companion.go)
+//	z-sse-beside-gets-256  the same with the GET companion at 256 connections (CTL control set, throwaway branch
+//	                       ab/ctl-20261231; companion.go)
 //
 // z-upload-64k is post-4k with a 64 KiB body and 256 connections: the method,
 // path, keep-alive mode, applicability and error budget are post-4k's, and the

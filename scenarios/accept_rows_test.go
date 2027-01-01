@@ -107,15 +107,15 @@ func TestUploadRowIsNamedOnly(t *testing.T) {
 			t.Errorf("%s selected by a z- pattern: %v", n, got)
 		}
 	}
-	// The registered rows with the z- prefix: the two acceptance rows, in name order.
+	// The registered rows with the z- prefix: the acceptance rows and the CTL copy of the SSE row, in name order.
 	var z []string
 	for _, n := range registryNames() {
 		if strings.HasPrefix(n, AcceptRowPrefix) {
 			z = append(z, n)
 		}
 	}
-	if !slices.Equal(z, []string{"z-sse-beside-gets", "z-upload-64k"}) {
-		t.Errorf("rows with the z- prefix = %v, want [z-sse-beside-gets z-upload-64k]", z)
+	if !slices.Equal(z, []string{"z-sse-beside-gets", "z-sse-beside-gets-256", "z-upload-64k"}) {
+		t.Errorf("rows with the z- prefix = %v, want [z-sse-beside-gets z-sse-beside-gets-256 z-upload-64k]", z)
 	}
 }
 
@@ -165,11 +165,11 @@ func TestSSEBesideGetsIsSSEFanout128WithAGetCompanion(t *testing.T) {
 	}
 	// Only this row has a companion.
 	for _, s := range Registry() {
-		if _, ok := s.(Companion); ok && s.Name() != "z-sse-beside-gets" {
+		if _, ok := s.(Companion); ok && s.Name() != "z-sse-beside-gets" && s.Name() != "z-sse-beside-gets-256" {
 			t.Errorf("%s has a companion", s.Name())
 		}
 	}
-	// Named-only, z- prefix, sorts before z-upload-64k and after every screen row.
+	// Named-only, z- prefix, sorts before z-sse-beside-gets-256 and z-upload-64k and after every screen row.
 	if !IsNamedOnly(row) {
 		t.Error("z-sse-beside-gets is not named-only")
 	}
@@ -189,7 +189,71 @@ func TestSSEBesideGetsIsSSEFanout128WithAGetCompanion(t *testing.T) {
 		}
 	}
 	names := registryNames()
-	if i, j := slices.Index(names, "z-sse-beside-gets"), slices.Index(names, "z-upload-64k"); i < 0 || i+1 != j || slices.Index(names, "ws-echo") >= i {
-		t.Errorf("z-sse-beside-gets at %d, z-upload-64k at %d, ws-echo at %d: want it right before z-upload-64k and after ws-echo", i, j, slices.Index(names, "ws-echo"))
+	if i, k, j := slices.Index(names, "z-sse-beside-gets"), slices.Index(names, "z-sse-beside-gets-256"), slices.Index(names, "z-upload-64k"); i < 0 || i+1 != k || k+1 != j || slices.Index(names, "ws-echo") >= i {
+		t.Errorf("z-sse-beside-gets at %d, z-sse-beside-gets-256 at %d, z-upload-64k at %d, ws-echo at %d: want it right before its -256 copy, then z-upload-64k, and after ws-echo", i, k, j, slices.Index(names, "ws-echo"))
+	}
+}
+
+// z-sse-beside-gets-256 (CTL control set, companion.go) is z-sse-beside-gets with the GET companion at 256
+// connections: the same own load (128 SSE subscribers on /events, sse-fanout-128's), the same companion client
+// (get-simple's GET /, keep-alive, unpaced), the same floor, named-only, heavy; the original stays at 64.
+func TestSSEBesideGets256IsTheOriginalWithA256ConnectionCompanion(t *testing.T) {
+	const target = "http://10.0.0.2:8080"
+	row, orig := findScenario(t, "z-sse-beside-gets-256"), findScenario(t, "z-sse-beside-gets")
+	if SSEBesideGets256Name != "z-sse-beside-gets-256" || SSEBesideGets256Connections != 256 || SSEBesideGetsConnections != 64 {
+		t.Errorf("constants: %q %d %d", SSEBesideGets256Name, SSEBesideGets256Connections, SSEBesideGetsConnections)
+	}
+	cfg, ocfg := row.Workload(target), orig.Workload(target)
+	if !reflect.DeepEqual(cfg, ocfg) || cfg.Mode != StreamModeSSEFanout || cfg.Connections != 128 || cfg.URL != target+"/events" {
+		t.Errorf("own load differs from the original's:\n got %+v\nwant %+v", cfg, ocfg)
+	}
+	if row.Category() != orig.Category() || ErrorBudgetFor(row) != ErrorBudgetFor(orig) {
+		t.Errorf("category/error budget %q/%v, the original has %q/%v", row.Category(), ErrorBudgetFor(row), orig.Category(), ErrorBudgetFor(orig))
+	}
+	for _, fs := range []servers.FeatureSet{{}, {HTTP1: true}, {HTTP1: true, SSE: true}, {HTTP1: true, WS: true}, {SSE: true}} {
+		if row.Applicable(fs) != orig.Applicable(fs) {
+			t.Errorf("Applicable(%+v) = %v, the original has %v", fs, row.Applicable(fs), orig.Applicable(fs))
+		}
+	}
+	if ClientLoadOf("z-sse-beside-gets-256") != LoadHeavy || ClientLoadOf("z-sse-beside-gets") != LoadHeavy {
+		t.Error("both rows drive a GET saturation load beside the SSE: heavy")
+	}
+	cs, ok := row.(Companion)
+	if !ok {
+		t.Fatalf("z-sse-beside-gets-256 is %T, want a Companion", row)
+	}
+	ocs, _ := orig.(Companion)
+	cc, oc, gs := cs.CompanionWorkload(target), ocs.CompanionWorkload(target), findScenario(t, "get-simple").Workload(target)
+	if cc.Connections != 256 || oc.Connections != 64 {
+		t.Errorf("companion Connections = %d (256 row) and %d (original), want 256 and 64", cc.Connections, oc.Connections)
+	}
+	cc.Connections, oc.Connections, gs.Connections = 0, 0, 0
+	if !reflect.DeepEqual(cc, gs) || !reflect.DeepEqual(oc, gs) {
+		t.Errorf("a companion differs from get-simple beyond the connection count:\n 256 row %+v\n original %+v\n get-simple %+v", cc, oc, gs)
+	}
+	if cs.CompanionMinRPS() != 1000 || ocs.CompanionMinRPS() != 1000 {
+		t.Errorf("companion floors = %v, %v, want 1000 requests/s", cs.CompanionMinRPS(), ocs.CompanionMinRPS())
+	}
+	if !IsNamedOnly(row) {
+		t.Error("z-sse-beside-gets-256 is not named-only")
+	}
+	// An exact name glob selects exactly its own row; the z- and z-sse- prefixes select both SSE rows.
+	for _, tc := range []struct {
+		include         []string
+		wantRow, wantOr int
+	}{
+		{[]string{"*/*"}, 0, 0},
+		{[]string{"sse-*/*"}, 0, 0},
+		{[]string{"z-sse-beside-gets/col"}, 0, 1},
+		{[]string{"z-sse-beside-gets-256/col"}, 1, 0},
+		{[]string{"z-sse-*/col"}, 1, 1},
+		{[]string{"z-*/col"}, 1, 1},
+	} {
+		if got := SelectablePatterns(row, tc.include); len(got) != tc.wantRow {
+			t.Errorf("SelectablePatterns(z-sse-beside-gets-256, %v) = %v, want %d", tc.include, got, tc.wantRow)
+		}
+		if got := SelectablePatterns(orig, tc.include); len(got) != tc.wantOr {
+			t.Errorf("SelectablePatterns(z-sse-beside-gets, %v) = %v, want %d", tc.include, got, tc.wantOr)
+		}
 	}
 }

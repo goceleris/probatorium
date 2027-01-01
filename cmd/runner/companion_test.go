@@ -80,7 +80,7 @@ func TestSSEBesideGetsCells(t *testing.T) {
 	t.Setenv(servers.BaselineEnvVar, "")
 	for _, glob := range []string{"", "*", "*/*", "*/celeris-*", "*/celeris-adaptive-h1-async-fx04", "sse-*/celeris-*"} {
 		for _, id := range scheduledCells(t, glob) {
-			if strings.HasPrefix(id, "z-sse-beside-gets/") {
+			if strings.HasPrefix(id, "z-sse-beside-gets") {
 				t.Errorf("glob %q schedules %s", glob, id)
 			}
 		}
@@ -91,7 +91,7 @@ func TestSSEBesideGetsCells(t *testing.T) {
 		}
 	}
 	got := scheduledCells(t, "z-*/celeris-adaptive-h1-async-fx04")
-	if want := []string{"z-sse-beside-gets/celeris-adaptive-h1-async-fx04", "z-upload-64k/celeris-adaptive-h1-async-fx04"}; !slices.Equal(got, want) {
+	if want := []string{"z-sse-beside-gets-256/celeris-adaptive-h1-async-fx04", "z-sse-beside-gets/celeris-adaptive-h1-async-fx04", "z-upload-64k/celeris-adaptive-h1-async-fx04"}; !slices.Equal(got, want) {
 		t.Errorf("z-*/fx04: %v, want %v", got, want)
 	}
 }

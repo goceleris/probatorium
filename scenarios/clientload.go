@@ -87,8 +87,9 @@ var clientLoadTable = map[string]ClientLoad{
 	"tls-concurrency-1024c": LoadHeavy,
 
 	// idle-gap acceptance (accept_rows.go): a 64 KiB POST at 256 connections, bandwidth class of post-4k.
-	"z-upload-64k":      LoadHeavy,
-	"z-sse-beside-gets": LoadHeavy, // idle-gap acceptance: SSE fan-out 128 with a GET / saturation load of 64 connections beside it
+	"z-upload-64k":          LoadHeavy,
+	"z-sse-beside-gets":     LoadHeavy, // idle-gap acceptance: SSE fan-out 128 with a GET / saturation load of 64 connections beside it
+	"z-sse-beside-gets-256": LoadHeavy, // CTL control set: the same with the GET companion at 256 connections
 
 	// curve rows (curves.go): the class of get-simple.
 	"curve-get-simple-16c":  LoadHeavy,

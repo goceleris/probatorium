@@ -70,6 +70,38 @@ var (
 	_ Companion     = (*SSEBesideGetsScenario)(nil)
 )
 
+// The z-sse-beside-gets-256 row (CTL control set, throwaway branch ab/ctl-20261231, not for merge): a copy of
+// z-sse-beside-gets (128 SSE subscribers on /events) with the GET / companion at 256 connections instead of 64.
+// Everything else is the original's: the scenario's own load, the companion's client (get-simple's), the floor,
+// named-only, the "z-" prefix. The original row stays as it is.
+//
+// Name: "z-sse-beside-gets-256" sorts between z-sse-beside-gets and z-upload-64k. A glob that names the original
+// row exactly ("z-sse-beside-gets/<column>") does not select it; "z-*" and "z-sse-*" select both.
+const (
+	// SSEBesideGets256Name is the row's name.
+	SSEBesideGets256Name = AcceptRowPrefix + "sse-beside-gets-256"
+	// SSEBesideGets256Connections is the connection count of its GET companion.
+	SSEBesideGets256Connections = 256
+)
+
+// SSEBesideGets256Scenario is z-sse-beside-gets with the GET companion at
+// [SSEBesideGets256Connections] connections. NamedOnly, NamePrefix and CompanionMinRPS are the original's.
+type SSEBesideGets256Scenario struct{ SSEBesideGetsScenario }
+
+// CompanionWorkload implements [Companion]: the get-simple row's workload (GET /, keep-alive, unpaced) at 256
+// connections.
+func (s *SSEBesideGets256Scenario) CompanionWorkload(target string) loadgen.Config {
+	return (&StaticScenario{Method: "GET", Path: "/", Connections: SSEBesideGets256Connections}).Workload(target)
+}
+
+var (
+	_ Scenario      = (*SSEBesideGets256Scenario)(nil)
+	_ NamedOnly     = (*SSEBesideGets256Scenario)(nil)
+	_ NamedPrefixer = (*SSEBesideGets256Scenario)(nil)
+	_ Companion     = (*SSEBesideGets256Scenario)(nil)
+)
+
 func init() {
 	Register(&SSEBesideGetsScenario{*NewStreamScenario(SSEBesideGetsName, CategorySSE, StreamModeSSEFanout, "/events", 128, 256)})
+	Register(&SSEBesideGets256Scenario{SSEBesideGetsScenario{*NewStreamScenario(SSEBesideGets256Name, CategorySSE, StreamModeSSEFanout, "/events", 128, 256)}})
 }

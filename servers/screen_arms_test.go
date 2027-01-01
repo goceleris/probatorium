@@ -18,6 +18,13 @@ func TestScreenArms(t *testing.T) {
 	for _, n := range AcceptColumnNames() {
 		accept[n] = true
 	}
+	// The CTL columns (ctl_columns.go, throwaway) sit between two arms of celeris-iouring-h1-async, celeris-epoll-h1-async
+	// and celeris-adaptive-h1-async: "-bp-a" between "<E>" and "-v1511-b1", "-vbp-b" between "-v1511-b2" and "-vmain",
+	// "-ctll-*" and "-ctlo-*" between "<E>" and "-v1511-b1" of the adaptive column. None ends in a screen-arm suffix.
+	ctl := map[string]bool{}
+	for _, n := range CtlColumnNames() {
+		ctl[n] = true
+	}
 	var arms []string
 	for n := range Registry {
 		if accept[n] {
@@ -65,7 +72,7 @@ func TestScreenArms(t *testing.T) {
 					t.Errorf("%s: not after %s in Names() order (A1 B1 B2 A2)", n, order[i-1])
 				}
 				for _, between := range names[idx[order[i-1]]+1 : max(idx[n], idx[order[i-1]]+1)] {
-					if !accept[between] {
+					if !accept[between] && !ctl[between] {
 						t.Errorf("%s: %s sits between %s and %s in Names() order", n, between, order[i-1], n)
 					}
 				}

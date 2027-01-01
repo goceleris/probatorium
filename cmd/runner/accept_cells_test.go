@@ -23,7 +23,7 @@ func TestUploadRowIsNamedOnly(t *testing.T) {
 	}
 }
 
-// "z-*/<column>" selects the z- rows (both of them) on that one column; the name globs select exactly one.
+// "z-*/<column>" selects the z- rows (all three of them: the CTL copy z-sse-beside-gets-256 is one; scheduledCells sorts the ids as strings, so "-256/" sorts before "/") on that one column; the name globs select exactly one.
 func TestUploadGlobSelectsTheRowOfAColumn(t *testing.T) {
 	t.Setenv(servers.BaselineEnvVar, "")
 	const col = "celeris-adaptive-h1-async-fx03"
@@ -32,7 +32,7 @@ func TestUploadGlobSelectsTheRowOfAColumn(t *testing.T) {
 			t.Errorf("%s: %v", glob, got)
 		}
 	}
-	if got := scheduledCells(t, "z-*/"+col); !slices.Equal(got, []string{"z-sse-beside-gets/" + col, "z-upload-64k/" + col}) {
+	if got := scheduledCells(t, "z-*/"+col); !slices.Equal(got, []string{"z-sse-beside-gets-256/" + col, "z-sse-beside-gets/" + col, "z-upload-64k/" + col}) {
 		t.Errorf("z-*/%s: %v", col, got)
 	}
 	// With a wildcard beside it the other rows stay out and the z- rows come in only on the named column.
@@ -45,8 +45,8 @@ func TestUploadGlobSelectsTheRowOfAColumn(t *testing.T) {
 			}
 		}
 	}
-	if z != 2 {
-		t.Errorf("%d z- cells, want 2", z)
+	if z != 3 {
+		t.Errorf("%d z- cells, want 3", z)
 	}
 }
 

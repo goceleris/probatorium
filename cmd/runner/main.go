@@ -2381,9 +2381,12 @@ func serverMetaFromRegistry(targetArch string) map[string]report.ServerMeta {
 	out := make(map[string]report.ServerMeta, len(servers.Registry))
 	for name, a := range servers.Registry {
 		fwVer := a.FrameworkVersion
-		if a.Framework == "celeris" {
+		if a.Framework == "celeris" && a.FrameworkVersion == "" {
 			// celeris' version is the runner's pinned build, not a registry
 			// constant; modRequireVersion returns "" if absent (acceptable).
+			// A column that carries its own pin in the registry (the CTL
+			// fixed-head columns, servers/ctl_columns.go, throwaway branch)
+			// keeps it: its binary is not the runner's pinned build.
 			fwVer = modRequireVersion("github.com/goceleris/celeris")
 		}
 		m := report.ServerMeta{
