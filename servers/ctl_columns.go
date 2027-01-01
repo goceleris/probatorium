@@ -48,9 +48,9 @@ import "sort"
 // CtlFixaVersion is the celeris module version servers/celeris_fixa is built against: it must equal the celeris
 // require line of servers/celeris_fixa/go.mod (TestCtlFixaPinMatchesTheRegistryVersion).
 //
-// PIN TO BE REPLACED by the fixed head pseudo-version. Until then it is the candidate's pin (celeris cec2fa8e), the
-// same as servers/celeris, and the f columns are the candidate twice more.
-const CtlFixaVersion = "v1.5.12-0.20261231143330-cec2fa8ea275"
+// It is the pseudo-version of the fixed head of celeris PR 1879 (commit 7822121c72b7404a6a15247b43175721673cedc8, which
+// counts only the connections a switch would move when it decides to switch up), pinned 1 Jan 2027.
+const CtlFixaVersion = "v1.5.12-0.20270101061924-7822121c72b7"
 
 // CtlFixaModule is the module directory of the fixed head.
 const CtlFixaModule = "servers/celeris_fixa"
