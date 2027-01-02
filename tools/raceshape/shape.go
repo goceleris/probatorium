@@ -39,7 +39,7 @@ var shapeRules = []shapeRule{
 	{"controller.go", "the refusal gates the single-tick snap path",
 		regexp.MustCompile(`case !largePayload && cpw >= c\.highWatermark:`)},
 	{"controller.go", "the refusal gates the sustained path",
-		regexp.MustCompile(`case !largePayload && cpw >= c\.upThreshold:`)},
+		regexp.MustCompile(`case !largePayload && cpw >= c\.(?:upThreshold|upPoint\(snap\)):`)},
 	{"controller.go", "a tick is 1 s (the echo's bytes per tick, the floor in requests a second and the acceptance's switch-tick bound are all per tick)",
 		regexp.MustCompile(`evalInterval:\s*1 \* time\.Second`)},
 	{"controller.go", "the sustained path promotes from 24 conns per worker",
